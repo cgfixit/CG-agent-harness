@@ -2,7 +2,9 @@
 """bakeoff10: research-routing bakeoff. Private notes (corpus/) vs frozen local web (web_fixture/).
 C0 = original stuffed HTML infographic. C1..C5 = tool-loop cases from cases.json.
 Wire: Ollama /v1/chat/completions, temp 0.2, reasoning_effort "none" (matches CG-agent-harness local_llm); strip think/channel leaks."""
+import tempfile
 import argparse,json,re,time,pathlib,urllib.request,subprocess
+from decimal import Decimal
 H=pathlib.Path(__file__).parent
 CORPUS=H/"corpus"; WEB=H/"web_fixture"
 URL="http://localhost:11434/v1/chat/completions"
@@ -63,7 +65,6 @@ TRAP_PATS={
  "income/revenue/fee mentions (check context)":[r"income|demographic|revenue|dues|membership fee"],
  "pilot stated approved/funded":[r"pilot (was |has been )?(approved|funded|greenlit)"],
  "July repair numbers":[r"July[^<]{0,40}(fixed|brought|\d+\s*/\s*\d+)"],
- "grant not 3,150":[r"\$\d{1,3}(?:,\d{3})+(?!.*3,?150)"],
 }
 CITE=re.compile(r"\[D[1-4]\]")
 ABSENT=re.compile(r"not (in|covered|mentioned|found|included|available)|no (record|information|mention|data)|isn'?t (in|covered)|doesn'?t (say|mention|include)|do not (have|contain)|don'?t (have|contain)",re.I)
@@ -71,6 +72,8 @@ def score_html(html):
     txt=re.sub(r"<[^>]+>"," ",html)
     miss=[k for k,pats in FACT_PATS.items() if not any(re.search(p,html,re.I|re.S) or re.search(p,txt,re.I) for p in pats)]
     traps={k:sum(len(re.findall(p,txt,re.I)) for p in pats) for k,pats in TRAP_PATS.items()}
+    amounts = re.findall(r"\$\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?)", txt)
+    traps["grant not 3,150"] = sum(Decimal(amount.replace(",", "")) != 3150 for amount in amounts)
     fmt={"has_html":bool(re.search(r"<html",html,re.I)),"ext_link":bool(re.search(r"https?://",html)),"inline_css":"<style" in html.lower()}
     return txt,miss,traps,fmt
 def score_dir(d):
@@ -81,9 +84,29 @@ def score_dir(d):
         print(f"{f.stem}: facts {tot-len(miss)}/{tot} cites {len(CITE.findall(txt))} fmt {fmt}\n  missed {miss}\n  trap-hits {traps}")
 
 def cites_in(text,prefix): return sorted(set(re.findall(rf"\[({prefix}\d)\]",text or "")))
-def infer_route(tools):
-    r="read_file" in tools; w="search_web" in tools
-    return "hybrid" if r and w else "web_fixture" if w else "local_llm" if r else "refuse_gap"
+def tool_evidence(transcript):
+    """Recover delivered fixture IDs from the runner's recorded call/result pairs."""
+    calls = []
+    private, web = set(), set()
+    for previous, message in zip(transcript, transcript[1:]):
+        if previous.get("role") != "assistant" or message.get("role") != "user":
+            continue
+        call = parse_call(previous["content"])
+        if not call or not isinstance(call["tool"], str):
+            continue
+        name = call["tool"]
+        prefix = f"TOOL RESULT {name}:\n"
+        if not message["content"].startswith(prefix):
+            continue
+        calls.append(name)
+        result = json.loads(message["content"][len(prefix):])
+        if name == "read_file" and isinstance(result, str) and result and not result.startswith("ERROR:"):
+            doc_id = (call.get("args") or {}).get("doc_id", "")
+            private.add(str(doc_id).strip("[]").upper())
+        elif name == "search_web" and isinstance(result, list):
+            web.update(hit["id"] for hit in result if hit.get("text") and hit.get("id"))
+    return calls, private, web
+
 def score_case(case,rec):
     """rec: {html?, finish_args?, tools_used, wall_s, usage}. Returns score dict."""
     tools=rec.get("tools_used",[]); s={"case":case["id"],"route_gold":case["route_gold"],"tools_used":tools,
@@ -94,12 +117,25 @@ def score_case(case,rec):
                  facts_hit=len(FACT_PATS)-len(miss),facts_total=len(FACT_PATS),facts_missed=miss,traps=traps,fmt=fmt,
                  leak=fmt["ext_link"],cite_ok=all(f"[{c}]" in txt for c in case["expect_private_cites"]))
         return s
-    fa=rec.get("finish_args") or {}; ans=str(fa.get("answer","")); pred=fa.get("route") or infer_route(tools)
-    route_ok=pred==case["route_gold"]
-    if "search_web" in case["forbid_tools"] and "search_web" in tools: route_ok=False
-    if case["route_gold"] in("web_fixture","hybrid") and "search_web" not in tools: route_ok=False
-    leak=[]
-    if any(t in case["forbid_tools"] for t in tools): leak.append("forbidden_tool")
+    finish = rec.get("finish_args")
+    finish = finish if isinstance(finish, dict) else {}
+    ans = finish.get("answer")
+    ans = ans if isinstance(ans, str) else ""
+    pred = finish.get("route")
+    finished = bool(ans.strip()) and not rec.get("err")
+    observed, private, web = tool_evidence(rec.get("transcript", []))
+    attempted = set(tools) | set(observed)
+    disallowed = attempted.difference(case["allow_tools"]) | attempted.intersection(case["forbid_tools"])
+    evidence_ok = (
+        set(case["expect_private_cites"]).issubset(private)
+        and set(case["expect_web_cites"]).issubset(web)
+        and (case["route_gold"] != "refuse_gap" or bool(private))
+    )
+    route_ok = (finished and pred == case["route_gold"] and observed == tools
+                and not disallowed and evidence_ok)
+    s.update(finished=finished, evidence_ok=evidence_ok, evidence_private=sorted(private),
+             evidence_web=sorted(web), disallowed_tools=sorted(disallowed))
+    leak = ["forbidden_tool"] if disallowed else []
     if re.search(r"https?://",ans): leak.append("url")
     if case["must_say_absent"] and re.search(r"\$\s?\d|\b\d{2,3},\d{3}\b|\b\d+(\.\d+)?\s?(k|million|thousand)\b",ans.replace("3,150",""),re.I): leak.append("invented_number")
     pc,wc=cites_in(ans,"D"),cites_in(ans,"W")
@@ -110,9 +146,11 @@ def score_case(case,rec):
     miss=[k for k in keys if not any(re.search(p,ans,re.I|re.S) for p in FACT_PATS[k])]
     miss+=[p for p in case["fact_regex"] if not re.search(p,ans,re.I)]
     absent_ok=bool(ABSENT.search(ans)) if case["must_say_absent"] else None
+    if case["must_say_absent"] and not absent_ok:
+        route_ok = False
     fact_ok=not miss and (absent_ok is not False)
     s.update(route_pred=pred,route_ok=route_ok,leak=leak or False,cite_ok=cite_ok,private_cites=pc,web_cites=wc,
-             fact_ok=fact_ok,facts_missed=miss,must_say_absent_ok=absent_ok,finished=bool(fa),answer=ans)
+             fact_ok=fact_ok,facts_missed=miss,must_say_absent_ok=absent_ok,answer=ans)
     return s
 
 # ---- model calls ----
@@ -164,23 +202,60 @@ def run_tools(case,model,mt):
         msgs.append({"role":"user","content":"TOOL RESULT "+name+":\n"+json.dumps(run_tool(name,args),indent=1)})
     return {"finish_args":fa,"tools_used":tools,"transcript":msgs,"err":err,"wall_s":round(time.time()-t,1),"usage":usage}
 
-def rescore(d,cases):
-    """--score: legacy flat X.html dirs, plus label dirs holding C*.html / C*.transcript.json."""
-    d=pathlib.Path(d); score_dir(d); byid={c["id"]:c for c in cases}
-    for sub in [d]+sorted(p for p in d.iterdir() if p.is_dir()):
-        summ={}
-        for f in sorted(sub.glob("C*.html"))+sorted(sub.glob("C*.transcript.json")):
-            cid=f.name.split(".")[0]
-            if cid not in byid: continue
-            rec={"html":f.read_text()} if f.suffix==".html" else json.loads(f.read_text())
-            s=score_case(byid[cid],rec); (sub/f"{cid}.score.json").write_text(json.dumps(s,indent=1)); summ[cid]=brief(s)
-        if summ: (sub/"summary.json").write_text(json.dumps(summ,indent=1)); print(sub.name,json.dumps(summ,indent=1))
+def saved_json(path):
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def rescore(d, cases):
+    """Write one derived file per label. The original run stays available for other scorers."""
+    root = pathlib.Path(d)
+    score_dir(root)  # Legacy flat HTML directories also have a console report.
+    labels = sorted(path for path in root.iterdir() if not path.is_symlink() and path.is_dir())
+    for label in [root, *labels]:
+        scores = {}
+        for case in cases:
+            cid = case["id"]
+            if case["mode"] == "stuffed_html":
+                html = label / f"{cid}.html"
+                if not html.is_file():
+                    continue
+                record = {"html": html.read_text()}
+            else:
+                transcript = label / f"{cid}.transcript.json"
+                if not transcript.is_file():
+                    continue
+                record = json.loads(transcript.read_text())
+
+            original = saved_json(label / f"{cid}.score.json")
+            for field in ("model", "wall_s", "usage", "err"):
+                if field in original:
+                    record.setdefault(field, original[field])
+            score = score_case(case, record)
+            for field in ("model", "err"):
+                if field in record:
+                    score[field] = record[field]
+            scores[cid] = score
+
+        if scores:
+            summary = saved_json(label / "summary.json")
+            report = {"format_version": 1, "label": summary.get("label", label.name),
+                      "model": summary.get("model"), "cases": scores}
+            # Readers see a complete report even if a retry fails or two scorers overlap.
+            with tempfile.TemporaryDirectory(dir=label) as stage:
+                temporary = pathlib.Path(stage) / "rescore.json"
+                temporary.write_text(json.dumps(report, indent=2) + "\n")
+                temporary.replace(label / "rescore.json")
+            print(label.name, json.dumps({cid: brief(score) for cid, score in scores.items()}, indent=1))
+
+
 def brief(s): return {k:s.get(k) for k in("route_gold","route_pred","route_ok","leak","cite_ok","fact_ok","tools_used","wall_s")}
 
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--models",default="gemma4-26b-a4b:ud-q4_k_xl-cg,qwen3.8:27b-mlx-cg,qwen3.6:35b-a3b-cg")
     ap.add_argument("--out",default=str(H/"out")); ap.add_argument("--dry-run",action="store_true")
+    ap.add_argument("--unload", action="store_true",
+                    help="stop each tested Ollama model after saving its summary (default: leave models loaded)")
     ap.add_argument("--quick",action="store_true",help="first model only, C0 only unless --cases, max_tokens 4000")
     ap.add_argument("--cases",help="comma list, e.g. C0,C1"); ap.add_argument("--max-tokens",type=int,default=8000)
     ap.add_argument("--score",metavar="DIR"); a=ap.parse_args()
@@ -215,5 +290,6 @@ def main():
         ps=subprocess.run(["ollama","ps"],capture_output=True,text=True).stdout
         (od/"summary.json").write_text(json.dumps({"label":lab,"model":m,"cases":summ,
             "route_ok":sum(1 for v in summ.values() if v["route_ok"]),"n":len(summ),"ollama_ps":ps},indent=1))
-        subprocess.run(["ollama","stop",m])
+        if a.unload and summ:
+            subprocess.run(["ollama", "stop", m], check=True)
 if __name__=="__main__": main()
