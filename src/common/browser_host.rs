@@ -563,6 +563,33 @@ fn note_operator_requests(from: &Value, outcome: &mut Value) {
     }
 }
 
+/// What the last action left for the operator, once the model has finished:
+/// the sidecar's `drain` op, sent by the host only (fixed name, no args; the
+/// model has no tool for it). Its rows are named as an action's outcome names
+/// them. A failed reply still carries what it queued, beside its `error`.
+fn drain_for_operator(sidecar: &mut dyn Driver) -> Value {
+    let reply = match sidecar.call(json!({"op": "drain"})) {
+        Ok(reply) => reply,
+        Err(err) => return json!({"error": err}),
+    };
+    let mut outcome = json!({});
+    if reply.get("ok") == Some(&Value::Bool(true)) {
+        let result = &reply["result"];
+        note_operator_requests(result, &mut outcome);
+        if !["held", "held_background", "approved"].into_iter().all(|key| {
+            result[key]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(Value::is_string))
+        }) {
+            outcome["error"] = json!("invalid browser drain reply");
+        }
+    } else {
+        note_operator_requests(&reply, &mut outcome);
+        outcome["error"] = reply.get("error").cloned().unwrap_or(reply);
+    }
+    outcome
+}
+
 /// Decide, execute and re-mint one action. A refusal or handoff comes back as
 /// `decision` and a sidecar failure as `error`. Neither ends the session.
 fn step(session: &mut Session, sidecar: &mut dyn Driver, wire: &Value) -> Value {
@@ -1313,6 +1340,25 @@ fn model_loop(
             }
         }
     }
+    // A finish can come before what the last action left for the operator
+    // reached an observation: a click's question still open, or its late form
+    // still to come. Held, that ends the task as it would have mid-turn.
+    if answer.is_some() {
+        let outcome = drain_for_operator(sidecar);
+        transcript.push(format!("drain {}", truncate(&outcome.to_string(), 240)));
+        note_for_operator(&mut for_operator, None, &outcome);
+        // Approved and background rows are listed and the finish stands.
+        if outcome.get("held_for_operator").is_some() {
+            answer = None;
+            stopped = Some("needs the operator: a step was handed off or a request was held".to_string());
+        } else if let Some(err) = outcome.get("error") {
+            // Unknown is not nothing: a finish that cannot be checked is not one.
+            answer = None;
+            stopped = Some(format!(
+                "could not check what the last action left for the operator: {err}"
+            ));
+        }
+    }
     Ok(json!({
         "finished": answer.is_some(),
         "answer": answer,
@@ -1456,7 +1502,8 @@ fn model_wire(name: &str, args: &Value) -> Option<Value> {
         "scroll" => {
             json!({"action":"scroll","dy": if args["direction"] == "up" { -SCROLL_STEP_PX } else { SCROLL_STEP_PX }})
         }
-        "wait" => json!({"action":"wait","timeout_ms": wait_seconds(args).unwrap_or(0) * 1_000}),
+        // Built before `bad_tool_args` is acted on, so a huge `seconds` must not overflow.
+        "wait" => json!({"action":"wait","timeout_ms": wait_seconds(args).unwrap_or(0).saturating_mul(1_000)}),
         "type" => json!({"action":"type","ref_id": args["ref_id"],"text": args["text"]}),
         "select" => json!({"action":"select","ref_id": args["ref_id"],"value": args["option"]}),
         "press_enter" | "click" | "follow_link" => json!({"action": name,"ref_id": args["ref_id"]}),
@@ -4149,14 +4196,23 @@ mod tests {
     }
 
     /// A page with a password field, a button whose POST is held, and a plain
-    /// button. Records every op it is sent.
+    /// button. Records every action op it is sent. `drain` is counted apart,
+    /// and answers `drained` once (nothing left by default).
     #[derive(Default)]
     struct ScriptedPage {
         ops: Vec<String>,
+        drains: usize,
+        drained: Option<Result<Value, String>>,
     }
 
     impl Driver for ScriptedPage {
         fn call(&mut self, op: Value) -> Result<Value, String> {
+            if op == json!({"op": "drain"}) {
+                self.drains += 1;
+                return self.drained.take().unwrap_or_else(|| {
+                    Ok(json!({"ok": true, "result": {"held": [], "held_background": [], "approved": []}}))
+                });
+            }
             let target = op.pointer("/target/ref").and_then(Value::as_str).unwrap_or("");
             self.ops.push(
                 format!("{} {target}", op["op"].as_str().unwrap_or(""))
@@ -4613,6 +4669,114 @@ mod tests {
             (report["finished"].clone(), report["answer"].clone()),
             (json!(true), json!("Python 3.14"))
         );
+    }
+
+    /// Navigate, click After, then finish at once; the drain answers `drained`.
+    fn finish_right_after_a_click(drained: Result<Value, String>) -> (Value, ScriptedPage) {
+        let origins = vec!["https://example.com".to_string()];
+        let mut session = Session::general(&origins).unwrap();
+        let mut page = ScriptedPage {
+            drained: Some(drained),
+            ..ScriptedPage::default()
+        };
+        let mut turn = 0;
+        let mut chat = |messages: &[Value]| {
+            turn += 1;
+            let call = match turn {
+                1 => json!({"name": "navigate", "arguments": {"url": "https://example.com/"}}),
+                2 => {
+                    let seen: Value = messages
+                        .iter()
+                        .rev()
+                        .find(|m| m["role"] == "tool")
+                        .and_then(|m| serde_json::from_str(m["content"].as_str()?).ok())
+                        .unwrap();
+                    let after = seen["elements"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|el| el["name"] == "After")
+                        .unwrap()["ref_id"]
+                        .clone();
+                    json!({"name": "click", "arguments": {"ref_id": after}})
+                }
+                _ => json!({"name": "finish", "arguments": {"answer": "LATE-TASK-DONE"}}),
+            };
+            Ok(json!({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": call}]}}))
+        };
+        let report = model_loop(&mut session, &mut page, &mut chat, &|_| None, "task", &origins, 6).unwrap();
+        (report, page)
+    }
+
+    /// A finish right after a click: the request that click left held (its
+    /// question still open, or a late form) reaches the report and ends the
+    /// task; one the operator approved is listed and the finish stands.
+    #[test]
+    fn a_finish_right_after_an_action_reports_what_it_left_for_the_operator() {
+        let order = "POST https://example.com/api/order";
+        let (report, page) = finish_right_after_a_click(Ok(
+            json!({"ok": true, "result": {"held": [order], "held_background": [], "approved": []}}),
+        ));
+        assert_eq!(page.ops, ["navigate", "click after"]);
+        assert_eq!(page.drains, 1, "{report}");
+        assert_eq!(report["finished"], false, "{report}");
+        assert!(report["answer"].is_null(), "{report}");
+        assert!(
+            report["stopped"].as_str().unwrap().contains("needs the operator"),
+            "{report}"
+        );
+        assert_eq!(report["for_operator"], json!([{"held": order}]), "{report}");
+
+        let (report, _) = finish_right_after_a_click(Ok(
+            json!({"ok": true, "result": {"held": [], "held_background": ["POST https://example.com/beacon"], "approved": [order]}}),
+        ));
+        assert_eq!(report["finished"], true, "{report}");
+        assert_eq!(report["answer"], "LATE-TASK-DONE");
+        assert!(report["stopped"].is_null(), "{report}");
+        assert_eq!(
+            report["for_operator"],
+            json!([{"approved": order}, {"held_background": "POST https://example.com/beacon"}]),
+            "{report}"
+        );
+
+        // Nothing left: the finish stands, as before.
+        let (report, page) = finish_right_after_a_click(Ok(
+            json!({"ok": true, "result": {"held": [], "held_background": [], "approved": []}}),
+        ));
+        assert_eq!((report["finished"].clone(), page.drains), (json!(true), 1), "{report}");
+        assert_eq!(report["for_operator"], json!([]));
+
+        // A drain that fails is not "nothing left"; what it carried is still listed.
+        let (report, _) = finish_right_after_a_click(Err("sidecar closed the pipe".into()));
+        assert_eq!(report["finished"], false, "{report}");
+        assert!(
+            report["stopped"].as_str().unwrap().contains("could not check"),
+            "{report}"
+        );
+        let (report, _) = finish_right_after_a_click(Ok(
+            json!({"ok": false, "error": "approved request timed out", "held": [], "approved": [order]}),
+        ));
+        assert_eq!(report["finished"], false, "{report}");
+        assert_eq!(report["for_operator"], json!([{"approved": order}]), "{report}");
+
+        let (report, _) =
+            finish_right_after_a_click(Ok(json!({"ok": true, "result": {"held": [], "approved": [order]}})));
+        assert_eq!(report["finished"], false, "{report}");
+        assert_eq!(report["for_operator"], json!([{"approved": order}]), "{report}");
+        assert!(report["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("invalid browser drain reply"));
+    }
+
+    /// `wait` is built before its refusal is acted on: a huge value must not
+    /// overflow (debug builds panic), and is still refused.
+    #[test]
+    fn a_huge_wait_does_not_overflow_and_is_refused() {
+        let args = json!({"seconds": 20_000_000_000_000_000u64});
+        let wire = model_wire("wait", &args).unwrap();
+        assert_eq!(wire["timeout_ms"], u64::MAX);
+        assert!(bad_tool_args("wait", &args).is_some());
     }
 
     #[test]
