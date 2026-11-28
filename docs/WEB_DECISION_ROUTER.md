@@ -7,14 +7,13 @@ Use `/goal --web off <goal>` to enforce no web, `fetch` for exact reads and
 `all` for search plus reads. The default is `web.goal_web_default`.
 A turn with uploaded-notes evidence withholds search unless its current
 message asks for outside, web or internet sources. A loop
-inherits its goal's mode. The model decides whether evidence is necessary and
-whether it answers the question. The server decides authority, provenance,
+inherits its goal's mode. The model decides whether evidence is needed and
+sufficient. The server decides authority, provenance,
 time and resource budgets. A prompt asking for no web is advisory. Standalone
 `/web research` is a separate bounded discovery-and-synthesis job.
 
 1. Use supplied or local context when sufficient. For external facts, search
-   only when discovery is needed. Treat results as ranked leads, never as
-   fetched source text.
+   only when discovery is needed. Results are ranked leads, not fetched text.
 2. Select relevant URLs and give `web_fetch` a focused query. Seek primary
    sources and qualifying or conflicting evidence. A small set of bounded
    passages can support a specific claim. Report gaps when coverage is weak.
@@ -32,9 +31,10 @@ When enabled, fallback follows Tavily → keyed SerpAPI → public Google.
 Both fallback switches ship true. Hops share one search slot and
 `web.request_seconds` deadline. Cooling hops give up their time share.
 The public hop gets its outstanding pacing wait plus one second when possible.
-Transport failure, timeout, non-200, paid quota or unavailable units can move
-to a fallback. Clean zero results, valid rows and missing or rejected keys
-end the search. A cooling keyed hop may be skipped.
+Transport/DNS failure (a 0.0.0.0/:: block counts), timeout,
+non-200, paid quota or unavailable units can move to a fallback. Clean zero
+results, valid rows, other private answers and missing or rejected keys end
+the search. A cooling keyed hop may be skipped.
 Public Google requires its generated search URL to be permitted and
 applies a three-second pacing floor. Challenge/block cooldown ships
 600 seconds. Paid quota cooldown defaults to the next clock hour.
@@ -91,7 +91,7 @@ focused query. A single page yields up to three passages. Multi-page ranking
 keeps up to two per page. Deliver receipt IDs and offsets only for complete
 passages. Omitted `refresh` can reuse fresh active-goal evidence. Outside
 that case reads default fresh. `true` refreshes at most once per page per turn
-and `false` permits policy-checked cache reuse.
+and `false` permits policy-checked cache reuse. See [offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation).
 
 A useful changed batch generates a digest of up to 1,024 tokens before the
 next decision. Invalid digest JSON leaves valid passages and a visible
@@ -117,19 +117,20 @@ succeeded. Per-call failures stay visible. A counted loop uses its last turn for
 ### Budgets and verification
 
 At the shipped 32,768-token profile, `web.total_tokens` is 28,000,
-`web.evidence_tokens` is 6,000 and `web.chat_tool_calls` is 30. Plan for local
-reply reservation and restored evidence inside the total.
-The tool loop reserves room for definitions, a reply and minimal results
-before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
+`web.evidence_tokens` is 6,000 and `web.chat_tool_calls` is 30.
+The tool loop reserves room for definitions, a reply, restored evidence and
+minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
-Tool hops can answer directly. The goal digest is a separate bounded
-operation. The first-call usage calibrates the estimate against actual
-prompt size, including restored evidence. Auto-tuning
-tightens below 32,768. Verify the loaded window in [Models](MODELS.md).
+Tool hops can answer directly. The goal digest is separately bounded. First-call
+usage calibrates the estimate, restored evidence included. Auto-tuning
+tightens below 32,768. Trial settings ship off: `web.run_limits` caps a
+run's searches and reads, each counted before it runs (`WEB_RUN_BUDGET`);
+`web.tool_offer: when_asked` and `web.typed_selection` (`web_select`) are
+described in [config](../assets/config.default.yaml). Verify the loaded window in [Models](MODELS.md).
 Standalone research discovery (shipped 1,200 seconds) and synthesis
-(shipped 1,800 seconds) have separate deadlines. Discovery budgets also
-bound pages, bytes, per-origin reads and time. Account, URL policy and
-web enablement rechecks after waits limit both dispatch and delivery. See
+(shipped 1,800 seconds) have separate deadlines; discovery also bounds
+pages, bytes, per-origin reads and time. Account, URL policy and
+web rechecks after waits limit dispatch and delivery. See
 [config](../assets/config.default.yaml) for active defaults and ranges.
 
 Fixtures exercise provider fallback, malformed batches, policy revocation,

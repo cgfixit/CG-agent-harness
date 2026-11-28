@@ -62,6 +62,7 @@ pub mod style;
 pub mod tool_inventory;
 pub mod transport;
 pub mod views;
+mod web_capture;
 mod web_command;
 mod web_firecrawl;
 mod web_google;
@@ -71,7 +72,9 @@ pub mod web_ledger;
 pub mod web_policy;
 mod web_provider;
 pub mod web_research;
+pub mod web_run_budget;
 pub mod web_search;
+pub mod web_select;
 mod web_tavily;
 mod web_units;
 
