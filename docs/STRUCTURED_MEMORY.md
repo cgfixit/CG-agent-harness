@@ -14,8 +14,9 @@ requires a human decision. Retrieval uses lexical FTS5.
 All nine `structured_memory.*` flags ship true. Missing and quoted values are
 off. Opening the store requires `enabled: true` at restart. With the store
 open, administrators can override each sub-gate live via `/memory <name>
-on|off`. `memory/structured_gates.json` persists the override. Malformed
-override state fails startup.
+on|off`. `memory/structured_gates.json` persists the override, saved before it
+takes effect; a failed save changes nothing. Malformed override state fails
+startup.
 
 | YAML gate | Slash name | Additional prerequisite |
 |---|---|---|
