@@ -1,17 +1,26 @@
-//! #772 replay driver (#1208 W1). Runs corpus questions against captured web
-//! inputs so a baseline and its candidates see identical listings and pages.
+//! #772 capture and replay (#1208 W1): record each corpus question's web inputs
+//! once, then run a baseline and its candidates on identical listings and pages.
 //!
-//! `cargo run --locked --example research_replay -- OUTPUT_DIR [--profile baseline|A|B]
-//!  [--repetitions N] [--question ID]... [--live] [--git-sha SHA] [--include-synthetic]`
+//! `cargo run --locked --example research_replay -- capture OUTPUT_DIR [--question ID]... [--git-sha SHA]`
+//! runs each question as a live chat turn in a disposable home (Tavily only,
+//! the configured local model; `TAVILY_API_KEY` must be in the environment),
+//! records each delivered listing, reads every listed URL through the harness's
+//! own fetch (exact allow rules for those URLs only), and writes
+//! `OUTPUT_DIR/<id>.json` in the replay format. Review a capture before copying
+//! it into `tests/fixtures/research-baseline/replay/`. Questions whose corpus
+//! entry needs a hand-made fixture are skipped.
 //!
-//! Each `tests/fixtures/research-baseline/replay/<id>.json` capture is served on
-//! loopback: its listings as the Tavily provider, its documents as their own
-//! hosts (pinned to loopback, so `https://` captures are served as `http://`).
-//! Every other search hop is off and the URL policy starts empty, so a turn can
-//! read only what a replayed listing granted, and nothing leaves loopback. A
-//! query or page the capture lacks is answered empty or 404 and reported as a
-//! miss. Turns go through the real chat route of a disposable in-process server;
-//! `--live` uses the home's configured local model, otherwise a scripted model.
+//! `cargo run --locked --example research_replay -- replay OUTPUT_DIR [--profile baseline|A|B]
+//!  [--repetitions N] [--question ID]... [--captures DIR] [--live] [--git-sha SHA] [--include-synthetic]`
+//! serves each capture on loopback: its listings as the Tavily provider, its
+//! documents as their own hosts (pinned to loopback, so `https://` captures are
+//! served as `http://`). Every other search hop is off and the URL policy holds
+//! one exact rule naming a pinned loopback URL, so a turn reads only what a
+//! replayed listing granted and nothing leaves loopback. A query or page the
+//! capture lacks is answered empty or 404 and reported as a miss; a read the
+//! capture recorded as failed is a 404 and not a miss. Turns go through the
+//! real chat route of a disposable in-process server; `--live` uses the
+//! configured local model, otherwise a scripted model.
 //! Output: one `<profile>/<question>-r<n>.json` per run and `<profile>/manifest.json`.
 use axum::{
     extract::{Request, State},
@@ -29,7 +38,8 @@ use cgagentharness::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Instant,
@@ -68,6 +78,8 @@ struct Replay {
     listings: BTreeMap<String, Vec<Value>>,
     /// (host, path and query) -> (status, content type, body).
     documents: BTreeMap<(String, String), (u16, String, Vec<u8>)>,
+    /// Reads the capture recorded as failed: replayed as 404, not as misses.
+    failures: BTreeSet<(String, String)>,
     hosts: Vec<String>,
 }
 
@@ -75,6 +87,7 @@ struct Replay {
 struct Served {
     searches: usize,
     pages: usize,
+    captured_failures: usize,
     misses: Vec<String>,
 }
 
@@ -106,7 +119,7 @@ fn replayed(raw: &str) -> Option<(url::Url, String, String)> {
 }
 
 impl Replay {
-    fn load(captures: &[Value], fixtures: &Path) -> anyhow::Result<Self> {
+    fn load(captures: &[Value], dir: &Path) -> anyhow::Result<Self> {
         let mut replay = Replay::default();
         for capture in captures {
             for listing in capture["listings"].as_array().into_iter().flatten() {
@@ -132,15 +145,19 @@ impl Replay {
                     replayed(raw).ok_or_else(|| anyhow::anyhow!("capture document URL {raw} is not http(s)"))?;
                 let body = match (document["body"].as_str(), document["body_file"].as_str()) {
                     (Some(body), None) => body.as_bytes().to_vec(),
-                    (None, Some(name)) if !name.contains("..") && !name.contains('/') => {
-                        std::fs::read(fixtures.join("replay").join(name))?
-                    }
+                    (None, Some(name)) if !name.contains("..") && !name.contains('/') => std::fs::read(dir.join(name))?,
                     _ => anyhow::bail!("{raw}: exactly one of body or a plain body_file name"),
                 };
                 let status = document["status"].as_u64().unwrap_or(200) as u16;
                 let content_type = document["content_type"].as_str().unwrap_or("text/plain").to_string();
                 replay.hosts.push(host.clone());
                 replay.documents.insert((host, path), (status, content_type, body));
+            }
+            for failed in capture["failed_reads"].as_array().into_iter().flatten() {
+                if let Some((_, host, path)) = failed["url"].as_str().and_then(replayed) {
+                    replay.hosts.push(host.clone());
+                    replay.failures.insert((host, path));
+                }
             }
         }
         replay.hosts.sort();
@@ -176,13 +193,11 @@ async fn page(State(state): State<ReplayState>, request: Request) -> Response {
         .uri()
         .path_and_query()
         .map_or("/".to_string(), |p| p.as_str().to_string());
-    let document = state
-        .replay
-        .lock()
-        .unwrap()
-        .documents
-        .get(&(host.clone(), path.clone()))
-        .cloned();
+    let key = (host.clone(), path.clone());
+    let (document, failed) = {
+        let replay = state.replay.lock().unwrap();
+        (replay.documents.get(&key).cloned(), replay.failures.contains(&key))
+    };
     let mut served = state.served.lock().unwrap();
     match document {
         Some((status, content_type, body)) => {
@@ -194,6 +209,10 @@ async fn page(State(state): State<ReplayState>, request: Request) -> Response {
             )
                 .into_response()
         }
+        None if failed => {
+            served.captured_failures += 1;
+            axum::http::StatusCode::NOT_FOUND.into_response()
+        }
         None => {
             served.misses.push(format!("page: {host}{path}"));
             axum::http::StatusCode::NOT_FOUND.into_response()
@@ -201,11 +220,29 @@ async fn page(State(state): State<ReplayState>, request: Request) -> Response {
     }
 }
 
-/// The scripted model used without `--live`: search the capture's first query,
-/// read the first listed URL, then answer citing it. It exercises the replay
-/// path, not research quality.
+/// Serve `replay` on loopback: Tavily at `TAVILY_HOST`, every other host's pages.
+async fn serve_world(replay: Replay) -> anyhow::Result<(ReplayState, SocketAddr, tokio::task::JoinHandle<()>)> {
+    let state = ReplayState {
+        replay: Arc::new(Mutex::new(replay)),
+        served: Arc::default(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = Router::new()
+        .route("/search", post(tavily))
+        .fallback(page)
+        .with_state(state.clone());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((state, address, task))
+}
+
+/// The scripted model used without `--live`: search the given query, read the
+/// first listed URL, then answer citing it. It exercises the path, not
+/// research quality.
 #[derive(Clone)]
-struct Script {
+pub struct Script {
     query: String,
     /// Read this URL instead of the first listed one (tests only).
     fetch: Option<String>,
@@ -280,8 +317,299 @@ fn get_path<'a>(config: &'a serde_yaml_ng::Value, dotted: &str) -> Option<&'a se
     dotted.split('.').try_fold(config, |node, part| node.get(part))
 }
 
+fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A disposable in-process server, its listener and what built it.
+struct Booted {
+    server: Arc<AppState>,
+    base: String,
+    client: reqwest::Client,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    config: serde_yaml_ng::Value,
+    config_text: String,
+    home: Home,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Booted {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+/// Boot a disposable server: Tavily as the only search hop, Firecrawl off,
+/// accounts and TLS off. `world` pins the Tavily host and `hosts` to a loopback
+/// listener (replay, or a test standing in for the live web); without it the
+/// real endpoints and DNS are used. `script` replaces the configured model.
+async fn boot(
+    overlay: Vec<(&'static str, Value)>,
+    world: Option<(SocketAddr, Vec<String>)>,
+    script: Option<Script>,
+) -> anyhow::Result<Booted> {
+    let dir = tempfile::tempdir()?;
+    let home = Home::at(dir.path().join("home"));
+    home.ensure_layout()?;
+    let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(AppConfig::embedded_default())?;
+    let mut overrides: Vec<(&str, Value)> = vec![
+        ("auth.enabled", json!(false)),
+        ("tls.enabled", json!(false)),
+        ("models.local_llm.auto_tune", json!(false)),
+        ("web.search.provider", json!("tavily")),
+        ("web.search.fallback_to_serpapi", json!(false)),
+        ("web.search.fallback_to_public_google", json!(false)),
+        ("web.firecrawl.enabled", json!(false)),
+    ];
+    if world.is_some() {
+        overrides.push(("security.allow_plaintext_key_file", json!(true)));
+    }
+    let mut tasks = Vec::new();
+    if let Some(script) = script {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/v1", listener.local_addr()?); // DevSkim: ignore DS137138 because the scripted model binds only to loopback.
+        let app = Router::new()
+            .route("/v1/chat/completions", post(scripted))
+            .route(
+                "/api/show",
+                post(|| async { Json(json!({"details":{"family":"replay"},"capabilities":["completion"]})) }),
+            )
+            .with_state(script);
+        tasks.push(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+        overrides.push(("models.local_llm.base_url", json!(base)));
+    }
+    overrides.extend(overlay);
+    for (key, value) in &overrides {
+        set_path(&mut config, key, value)?;
+    }
+    let config_text = serde_yaml_ng::to_string(&config)?;
+    AppConfig::write_private(&home.config_path(), &config_text)?;
+    let mut app = AppOptions::new(home.clone());
+    app.config = Some(AppConfig::from_str(&config_text, &home.config_path())?);
+    app.credential_store = Some(Arc::new(Memory::default()));
+    if let Some((address, hosts)) = &world {
+        // A stand-in key: the endpoint is a loopback listener, never Tavily.
+        cgagentharness::server::env_keys::write_keys(
+            &home.root.join(".env"),
+            &BTreeMap::from([("TAVILY_API_KEY".to_string(), "replay-fixture-key".to_string())]),
+        )?;
+        app.web_test_resolve = Some((TAVILY_HOST.into(), *address));
+        app.web_test_resolve_extra = hosts.iter().map(|host| (host.clone(), *address)).collect();
+        let endpoint = format!("http://{TAVILY_HOST}/search"); // DevSkim: ignore DS137138 because this host is pinned to the loopback replay listener.
+        app.web_test_tavily_search = Some(url::Url::parse(&endpoint)?);
+    }
+    let (router, server) = build_app(app).await?;
+    server.settings.lock().unwrap().web_enabled = true;
+    // The only rule names one URL on the pinned (or, live, unresolvable)
+    // replay host: an empty allowlist refuses every read, granted or not, and
+    // the seeded Google rule would permit real pages. Reads therefore go only
+    // to URLs a listing granted, and to exact rules a capture adds.
+    let anchor = format!("http://{TAVILY_HOST}/policy-anchor"); // DevSkim: ignore DS137138 because this host is pinned to the loopback replay listener or does not resolve.
+    std::fs::write(
+        server.home.tools_dir().join("web_allowlist.json"),
+        serde_json::to_vec(&json!({"version":1,"rules":[]}))?,
+    )?;
+    server.web.allow_rule(&anchor, "replay", &[], true)?;
+    let transport = Transport::load(&server.home, &server.cfg, "127.0.0.1")?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("{}://{}", transport.scheme(), listener.local_addr()?);
+    tasks.push(tokio::spawn(async move {
+        let _ = transport.serve(listener, router).await;
+    }));
+    Ok(Booted {
+        server,
+        base,
+        client: reqwest::Client::builder().no_proxy().build()?,
+        tasks,
+        config,
+        config_text,
+        home,
+        _dir: dir,
+    })
+}
+
+impl Booted {
+    async fn post(&self, path: &str, body: Value) -> anyhow::Result<reqwest::Response> {
+        Ok(self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header("x-cyclaw-csrf", &self.server.csrf_token)
+            .json(&body)
+            .send()
+            .await?)
+    }
+
+    /// One JSON chat turn in a new session: (status, reply, latency in ms).
+    async fn chat(&self, title: &str, question: &str) -> anyhow::Result<(u16, Value, u64)> {
+        let session: Value = self
+            .post("/api/sessions", json!({"title": title}))
+            .await?
+            .json()
+            .await?;
+        let started = Instant::now();
+        let response = self
+            .post(
+                "/api/chat",
+                json!({"message": question, "session_id": session["session_id"]}),
+            )
+            .await?;
+        let status = response.status().as_u16();
+        let reply: Value = response.json().await.unwrap_or(Value::Null);
+        Ok((status, reply, started.elapsed().as_millis() as u64))
+    }
+}
+
+/// Corpus questions by id, with whether each needs a hand-made fixture.
+fn corpus_questions(corpus: &Value) -> BTreeMap<String, (String, bool)> {
+    corpus["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| {
+            Some((
+                q["id"].as_str()?.to_string(),
+                (
+                    q["question"].as_str()?.to_string(),
+                    q["fixture_needed"].as_bool().unwrap_or(false),
+                ),
+            ))
+        })
+        .collect()
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// A captured page as the HTML a replay serves: its extracted title and text.
+fn page_html(title: &str, text: &str) -> String {
+    format!(
+        "<!doctype html><html><head><title>{}</title></head><body><pre>{}</pre></body></html>",
+        escaped(title),
+        escaped(text)
+    )
+}
+
+// ------------------------------------------------------------------ capture
+
+pub struct CaptureOptions {
+    pub output: PathBuf,
+    /// (id, question text) to capture.
+    pub questions: Vec<(String, String)>,
+    pub git_sha: String,
+    /// Tests only: a loopback stand-in for the live web (a capture directory
+    /// to serve) and a scripted model. Live, both are `None`.
+    pub world: Option<PathBuf>,
+    pub script: Option<Script>,
+    /// Tests only: mark the written captures synthetic.
+    pub synthetic: bool,
+}
+
+/// Capture each question's listings and pages into `OUTPUT_DIR/<id>.json`.
+pub async fn capture(options: &CaptureOptions) -> anyhow::Result<Value> {
+    let mut world_task = None;
+    let world = match &options.world {
+        Some(dir) => {
+            if let Some(key) = PROVIDER_KEYS.iter().find(|key| std::env::var_os(key).is_some()) {
+                anyhow::bail!("{key} is set in this environment and would be sent to the stand-in endpoint; unset it");
+            }
+            let captures = read_captures(dir, &[], true)?
+                .into_iter()
+                .map(|(_, v, _)| v)
+                .collect::<Vec<_>>();
+            let replay = Replay::load(&captures, dir)?;
+            let hosts = replay.hosts.clone();
+            let (_, address, task) = serve_world(replay).await?;
+            world_task = Some(task);
+            Some((address, hosts))
+        }
+        None => {
+            anyhow::ensure!(
+                std::env::var_os("TAVILY_API_KEY").is_some(),
+                "a live capture searches Tavily: set TAVILY_API_KEY in the environment"
+            );
+            None
+        }
+    };
+    let booted = boot(vec![], world, options.script.clone()).await?;
+    std::fs::create_dir_all(&options.output)?;
+    let mut written = Vec::new();
+    for (id, question) in &options.questions {
+        let captured_at = cgagentharness::common::iso_now();
+        let (status, reply, _) = booted.chat(&format!("capture {id}"), question).await?;
+        anyhow::ensure!(status == 200, "{id}: the capture turn returned {status}: {reply}");
+        let tools = reply["web_tools"].as_array().cloned().unwrap_or_default();
+        let mut listings = Vec::new();
+        let mut urls = Vec::new();
+        for tool in tools.iter().filter(|t| t["tool"] == "web_search" && t["ok"] == true) {
+            let result = &tool["result"];
+            let rows: Vec<Value> = result["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    let url = row["url"].as_str()?;
+                    urls.push(url.to_string());
+                    Some(json!({"url":url,"title":row["title"],"snippet":row["snippet"],
+                        "published_date":row.get("source_date").cloned().unwrap_or(Value::Null),
+                        "score":row.get("provider_score").cloned().unwrap_or(Value::Null)}))
+                })
+                .collect();
+            listings.push(json!({"provider":result["provider"],"query":result["query"],
+                "captured_at":captured_at,"results":rows}));
+        }
+        urls.sort();
+        urls.dedup();
+        // Every listed URL, read through the harness's own fetch under an exact
+        // rule for that URL alone, so a candidate that reads a different listed
+        // page still finds it.
+        for chunk in urls.chunks(32) {
+            booted.server.web.allow_rules(chunk, "capture", &[], true)?;
+        }
+        let mut documents = Vec::new();
+        let mut failed = Vec::new();
+        for url in &urls {
+            match booted.server.web.fetch(url, true, &booted.server.audit, "local").await {
+                Ok(page) => documents.push(json!({"url":url,"captured_at":cgagentharness::common::iso_now(),
+                    "status":page["status"],"content_type":"text/html",
+                    "source_content_type":page["content_type"],
+                    "body":page_html(page["title"].as_str().unwrap_or(""), page["text"].as_str().unwrap_or(""))})),
+                Err(error) => failed.push(json!({"url":url,"code":error.code})),
+            }
+        }
+        let mut record = json!({"issue":772,"question":id,"captured_at":captured_at,
+            "note":"Listings are the rows the capture turn was handed after sizing. Each document is the page text the harness extracted, served back as HTML; a PDF's text is replayed as HTML too.",
+            "capture_run":{"git_sha":options.git_sha,"model":get_path(&booted.config, "models.local_llm.model").and_then(|v| v.as_str()),
+                "queries":listings.iter().map(|l| l["query"].clone()).collect::<Vec<_>>()},
+            "listings":listings,"documents":documents,"failed_reads":failed});
+        if options.synthetic {
+            record["synthetic"] = json!(true);
+        }
+        let path = options.output.join(format!("{id}.json"));
+        std::fs::write(&path, serde_json::to_vec_pretty(&record)?)?;
+        written.push(
+            json!({"question":id,"listings":record["listings"].as_array().map_or(0, Vec::len),
+            "documents":record["documents"].as_array().map_or(0, Vec::len),
+            "failed_reads":record["failed_reads"].as_array().map_or(0, Vec::len)}),
+        );
+    }
+    drop(booted);
+    if let Some(task) = world_task {
+        task.abort();
+    }
+    Ok(json!({"captured":written}))
+}
+
+// ------------------------------------------------------------------- replay
+
 pub struct Options {
     pub output: PathBuf,
+    pub captures: PathBuf,
     pub profile: String,
     pub repetitions: usize,
     pub questions: Vec<String>,
@@ -294,45 +622,29 @@ pub struct Options {
     pub script_fetch: Option<String>,
 }
 
-fn parse(args: &[String]) -> anyhow::Result<Options> {
-    let mut options = Options {
-        output: PathBuf::from(
-            args.get(1)
-                .ok_or_else(|| anyhow::anyhow!("provide an output directory"))?,
-        ),
-        profile: "baseline".into(),
-        repetitions: 3,
-        questions: vec![],
-        live: false,
-        git_sha: "unrecorded".into(),
-        include_synthetic: false,
-        script_query: None,
-        script_fetch: None,
-    };
-    let mut rest = args[2..].iter();
-    while let Some(arg) = rest.next() {
-        let mut value = || {
-            rest.next()
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("{arg} needs a value"))
-        };
-        match arg.as_str() {
-            "--profile" => options.profile = value()?,
-            "--repetitions" => options.repetitions = value()?.parse()?,
-            "--question" => options.questions.push(value()?),
-            "--git-sha" => options.git_sha = value()?,
-            "--live" => options.live = true,
-            "--include-synthetic" => options.include_synthetic = true,
-            other => anyhow::bail!("unknown argument {other}"),
+/// (id, capture, sha256 of its file) for each selected capture in `dir`.
+fn read_captures(
+    dir: &Path,
+    questions: &[String],
+    include_synthetic: bool,
+) -> anyhow::Result<Vec<(String, Value, String)>> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut captures = Vec::new();
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let text = std::fs::read(&path)?;
+        let capture: Value = serde_json::from_slice(&text)?;
+        let id = capture["question"].as_str().unwrap_or("").to_string();
+        let wanted = questions.is_empty() || questions.contains(&id);
+        if wanted && (capture["synthetic"] != true || include_synthetic) {
+            captures.push((id, capture, sha256_bytes(&text)));
         }
     }
-    anyhow::ensure!((1..=10).contains(&options.repetitions), "--repetitions must be 1 to 10");
-    Ok(options)
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Ok(captures)
 }
 
 /// Run one profile over every selected capture and write its records.
@@ -342,124 +654,35 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     }
     let corpus_text = std::fs::read_to_string(fixtures.join("corpus.json"))?;
     let corpus: Value = serde_json::from_str(&corpus_text)?;
-    let mut captures = Vec::new();
-    let mut capture_hashes = BTreeMap::new();
-    let mut entries: Vec<_> = std::fs::read_dir(fixtures.join("replay"))?.collect::<Result<_, _>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let text = std::fs::read(&path)?;
-        let capture: Value = serde_json::from_slice(&text)?;
-        let id = capture["question"].as_str().unwrap_or("").to_string();
-        let wanted = options.questions.is_empty() || options.questions.contains(&id);
-        if !wanted || (capture["synthetic"] == true && !options.include_synthetic) {
-            continue;
-        }
-        capture_hashes.insert(id, sha256_bytes(&text));
-        captures.push(capture);
-    }
-    anyhow::ensure!(!captures.is_empty(), "no replay capture matches the selection");
-    let replay = Replay::load(&captures, fixtures)?;
-    let state = ReplayState {
-        replay: Arc::new(Mutex::new(replay)),
-        served: Arc::default(),
-    };
-    let hosts = state.replay.lock().unwrap().hosts.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let replay_address = listener.local_addr()?;
-    let replay_app = Router::new()
-        .route("/search", post(tavily))
-        .fallback(page)
-        .with_state(state.clone());
-    let replay_task = tokio::spawn(async move { axum::serve(listener, replay_app).await });
-
-    let dir = tempfile::tempdir()?;
-    let home = Home::at(dir.path().join("home"));
-    home.ensure_layout()?;
-    let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(AppConfig::embedded_default())?;
-    let mut overrides: Vec<(&str, Value)> = vec![
-        ("auth.enabled", json!(false)),
-        ("tls.enabled", json!(false)),
-        ("models.local_llm.auto_tune", json!(false)),
-        ("security.allow_plaintext_key_file", json!(true)),
-        ("web.search.provider", json!("tavily")),
-        ("web.search.fallback_to_serpapi", json!(false)),
-        ("web.search.fallback_to_public_google", json!(false)),
-        ("web.firecrawl.enabled", json!(false)),
-    ];
-    let mut model_task = None;
-    if !options.live {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let base = format!("http://{}/v1", listener.local_addr()?); // DevSkim: ignore DS137138 because the scripted model binds only to loopback.
-        let query = options
+    let selected = read_captures(&options.captures, &options.questions, options.include_synthetic)?;
+    anyhow::ensure!(!selected.is_empty(), "no replay capture matches the selection");
+    let capture_hashes: BTreeMap<_, _> = selected
+        .iter()
+        .map(|(id, _, hash)| (id.clone(), hash.clone()))
+        .collect();
+    let captures: Vec<Value> = selected.iter().map(|(_, capture, _)| capture.clone()).collect();
+    let replay = Replay::load(&captures, &options.captures)?;
+    let hosts = replay.hosts.clone();
+    let (state, address, world_task) = serve_world(replay).await?;
+    let script = (!options.live).then(|| Script {
+        query: options
             .script_query
             .clone()
-            .unwrap_or_else(|| captures[0]["listings"][0]["query"].as_str().unwrap_or("").to_string());
-        let app = Router::new()
-            .route("/v1/chat/completions", post(scripted))
-            .route(
-                "/api/show",
-                post(|| async { Json(json!({"details":{"family":"replay"},"capabilities":["completion"]})) }),
-            )
-            .with_state(Script {
-                query,
-                fetch: options.script_fetch.clone(),
-            });
-        model_task = Some(tokio::spawn(async move { axum::serve(listener, app).await }));
-        overrides.push(("models.local_llm.base_url", json!(base)));
-    }
-    overrides.extend(profile_overlay(&options.profile)?);
-    for (key, value) in &overrides {
-        set_path(&mut config, key, value)?;
-    }
-    let text = serde_yaml_ng::to_string(&config)?;
-    AppConfig::write_private(&home.config_path(), &text)?;
-    cgagentharness::server::env_keys::write_keys(
-        &home.root.join(".env"),
-        &BTreeMap::from([("TAVILY_API_KEY".to_string(), "replay-fixture-key".to_string())]),
-    )?;
-    let mut app = AppOptions::new(home.clone());
-    app.config = Some(AppConfig::from_str(&text, &home.config_path())?);
-    app.credential_store = Some(Arc::new(Memory::default()));
-    app.web_test_resolve = Some((TAVILY_HOST.into(), replay_address));
-    app.web_test_resolve_extra = hosts.iter().map(|host| (host.clone(), replay_address)).collect();
-    app.web_test_tavily_search = Some(url::Url::parse(&format!("http://{TAVILY_HOST}/search"))?); // DevSkim: ignore DS137138 because this host is pinned to the loopback replay listener.
-    let (router, server) = build_app(app).await?;
-    server.settings.lock().unwrap().web_enabled = true;
-    // The only rule names one pinned loopback URL: an empty allowlist refuses
-    // every read, granted or not, and the seeded Google rule would permit real
-    // pages. Reads therefore go only to URLs a replayed listing granted.
-    let anchor = format!("http://{TAVILY_HOST}/policy-anchor"); // DevSkim: ignore DS137138 because this host is pinned to the loopback replay listener.
-    let rules = json!({"version":1,"rules":[]});
-    std::fs::write(
-        server.home.tools_dir().join("web_allowlist.json"),
-        serde_json::to_vec(&rules)?,
-    )?;
-    server.web.allow_rule(&anchor, "replay", &[], true)?;
-    let transport = Transport::load(&server.home, &server.cfg, "127.0.0.1")?;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("{}://{}", transport.scheme(), listener.local_addr()?);
-    let serve_task = tokio::spawn(async move { transport.serve(listener, router).await });
-    let client = reqwest::Client::builder().no_proxy().build()?;
-
+            .unwrap_or_else(|| captures[0]["listings"][0]["query"].as_str().unwrap_or("").to_string()),
+        fetch: options.script_fetch.clone(),
+    });
+    let booted = boot(profile_overlay(&options.profile)?, Some((address, hosts)), script).await?;
+    let questions = corpus_questions(&corpus);
     let out = options.output.join(&options.profile);
     std::fs::create_dir_all(&out)?;
     let mut runs = Vec::new();
-    for capture in &captures {
-        let id = capture["question"].as_str().unwrap_or("");
-        let question = corpus["questions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|q| q["id"] == id)
-            .and_then(|q| q["question"].as_str())
-            .map(str::to_string)
+    for (id, _, _) in &selected {
+        let question = questions
+            .get(id)
+            .map(|(text, _)| text.clone())
             .unwrap_or_else(|| format!("What does the {id} replay capture say?"));
         for repetition in 1..=options.repetitions {
-            let record = run_one(&server, &client, &base, &state, id, &question, repetition).await?;
+            let record = run_one(&booted, &state, id, &question, repetition).await?;
             std::fs::write(
                 out.join(format!("{id}-r{repetition}.json")),
                 serde_json::to_vec_pretty(&record)?,
@@ -467,22 +690,10 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
             runs.push(record);
         }
     }
-    let manifest = filled_manifest(
-        fixtures,
-        options,
-        &config,
-        &text,
-        &home,
-        &corpus_text,
-        &capture_hashes,
-        &runs,
-    )?;
+    let manifest = filled_manifest(fixtures, options, &booted, &corpus_text, &capture_hashes, &runs)?;
     std::fs::write(out.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
-    serve_task.abort();
-    replay_task.abort();
-    if let Some(task) = model_task {
-        task.abort();
-    }
+    drop(booted);
+    world_task.abort();
     Ok(json!({"profile":options.profile,"runs":runs.len(),
         "misses":runs.iter().map(|r| r["replay"]["misses"].as_array().map_or(0, Vec::len)).sum::<usize>()}))
 }
@@ -500,37 +711,17 @@ const RUN_EVENTS: [&str; 8] = [
 ];
 
 async fn run_one(
-    server: &AppState,
-    client: &reqwest::Client,
-    base: &str,
+    booted: &Booted,
     state: &ReplayState,
     id: &str,
     question: &str,
     repetition: usize,
 ) -> anyhow::Result<Value> {
     *state.served.lock().unwrap() = Served::default();
+    let server = &booted.server;
     server.audit.flush();
     let audit_before = std::fs::read_to_string(server.audit.path()).unwrap_or_default().len();
-    let call = |path: &str, body: Value| {
-        client
-            .post(format!("{base}{path}"))
-            .header("x-cyclaw-csrf", &server.csrf_token)
-            .json(&body)
-            .send()
-    };
-    let session: Value = call("/api/sessions", json!({"title": format!("{id} r{repetition}")}))
-        .await?
-        .json()
-        .await?;
-    let started = Instant::now();
-    let response = call(
-        "/api/chat",
-        json!({"message": question, "session_id": session["session_id"]}),
-    )
-    .await?;
-    let status = response.status().as_u16();
-    let reply: Value = response.json().await.unwrap_or(Value::Null);
-    let latency_ms = started.elapsed().as_millis() as u64;
+    let (status, reply, latency_ms) = booted.chat(&format!("{id} r{repetition}"), question).await?;
     server.audit.flush();
     let audit = std::fs::read_to_string(server.audit.path()).unwrap_or_default();
     let events: Vec<Value> = audit
@@ -550,17 +741,15 @@ async fn run_one(
     Ok(
         json!({"question":id,"repetition":repetition,"status":status,"turn_latency_ms":latency_ms,
         "reply":reply["reply"],"web_tools":tools,"audit":events,
-        "replay":{"searches_served":served.searches,"pages_served":served.pages,"misses":served.misses}}),
+        "replay":{"searches_served":served.searches,"pages_served":served.pages,
+            "captured_failures":served.captured_failures,"misses":served.misses}}),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn filled_manifest(
     fixtures: &Path,
     options: &Options,
-    config: &serde_yaml_ng::Value,
-    config_text: &str,
-    home: &Home,
+    booted: &Booted,
     corpus_text: &str,
     capture_hashes: &BTreeMap<String, String>,
     runs: &[Value],
@@ -568,21 +757,28 @@ fn filled_manifest(
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(fixtures.join("manifest.json"))?)?;
     let file_hash = |name: &str| std::fs::read(fixtures.join(name)).map(|b| sha256_bytes(&b)).ok();
     let exe = std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok());
-    let model = get_path(config, "models.local_llm.model")
+    let model = get_path(&booted.config, "models.local_llm.model")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
     let fixture_model = "scripted replay model (not --live): no Ollama identity";
+    let live_or = |live: &str| {
+        if options.live {
+            json!(live)
+        } else {
+            json!(fixture_model)
+        }
+    };
     let identity = json!({
         "model_tag": if options.live { json!(model) } else { json!("replay-fixture") },
-        "model_digest": if options.live { json!("record from Ollama /api/tags") } else { json!(fixture_model) },
-        "modelfile_sha256": if options.live { json!("record from ollama show --modelfile") } else { json!(fixture_model) },
-        "loaded_context": if options.live { json!("record from /api/ps") } else { json!(fixture_model) },
-        "ollama_version": if options.live { json!("record from /api/version") } else { json!(fixture_model) },
+        "model_digest": live_or("record from Ollama /api/tags"),
+        "modelfile_sha256": live_or("record from ollama show --modelfile"),
+        "loaded_context": live_or("record from /api/ps"),
+        "ollama_version": live_or("record from /api/version"),
         "harness_git_sha": options.git_sha,
         "binary_sha256": exe.map(|b| sha256_bytes(&b)),
-        "config_sha256": sha256_bytes(config_text.as_bytes()),
-        "web_policy_sha256": std::fs::read(home.tools_dir().join("web_allowlist.json")).ok().map(|b| sha256_bytes(&b)),
+        "config_sha256": sha256_bytes(booted.config_text.as_bytes()),
+        "web_policy_sha256": std::fs::read(booted.home.tools_dir().join("web_allowlist.json")).ok().map(|b| sha256_bytes(&b)),
         "corpus_sha256": sha256_bytes(corpus_text.as_bytes()),
         "provenance_sha256": file_hash("provenance.json"),
         "replay_sha256": capture_hashes,
@@ -595,7 +791,7 @@ fn filled_manifest(
         .flatten()
         .filter_map(|key| key.as_str())
         .map(|key| {
-            let value = get_path(config, key)
+            let value = get_path(&booted.config, key)
                 .and_then(|v| serde_json::to_value(v).ok())
                 .unwrap_or(Value::Null);
             (key.to_string(), value)
@@ -614,12 +810,99 @@ fn filled_manifest(
     Ok(manifest)
 }
 
+// ---------------------------------------------------------------------- CLI
+
+fn usage() -> anyhow::Error {
+    anyhow::anyhow!("usage: research_replay capture OUTPUT_DIR [options] | research_replay replay OUTPUT_DIR [options]")
+}
+
+/// Flags after the output directory, as (name, value) pairs; switches get "".
+fn flags(rest: &[String], switches: &[&str]) -> anyhow::Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut iter = rest.iter();
+    while let Some(arg) = iter.next() {
+        if switches.contains(&arg.as_str()) {
+            out.push((arg.clone(), String::new()));
+        } else {
+            let value = iter.next().ok_or_else(|| anyhow::anyhow!("{arg} needs a value"))?;
+            out.push((arg.clone(), value.clone()));
+        }
+    }
+    Ok(out)
+}
+
+fn parse_replay(args: &[String], fixtures: &Path) -> anyhow::Result<Options> {
+    let mut options = Options {
+        output: PathBuf::from(args.first().ok_or_else(usage)?),
+        captures: fixtures.join("replay"),
+        profile: "baseline".into(),
+        repetitions: 3,
+        questions: vec![],
+        live: false,
+        git_sha: "unrecorded".into(),
+        include_synthetic: false,
+        script_query: None,
+        script_fetch: None,
+    };
+    for (flag, value) in flags(&args[1..], &["--live", "--include-synthetic"])? {
+        match flag.as_str() {
+            "--profile" => options.profile = value,
+            "--repetitions" => options.repetitions = value.parse()?,
+            "--question" => options.questions.push(value),
+            "--captures" => options.captures = PathBuf::from(value),
+            "--git-sha" => options.git_sha = value,
+            "--live" => options.live = true,
+            "--include-synthetic" => options.include_synthetic = true,
+            other => anyhow::bail!("unknown replay argument {other}"),
+        }
+    }
+    anyhow::ensure!((1..=10).contains(&options.repetitions), "--repetitions must be 1 to 10");
+    Ok(options)
+}
+
+fn parse_capture(args: &[String], fixtures: &Path) -> anyhow::Result<CaptureOptions> {
+    let output = PathBuf::from(args.first().ok_or_else(usage)?);
+    let mut wanted = Vec::new();
+    let mut git_sha = "unrecorded".to_string();
+    for (flag, value) in flags(&args[1..], &[])? {
+        match flag.as_str() {
+            "--question" => wanted.push(value),
+            "--git-sha" => git_sha = value,
+            other => anyhow::bail!("unknown capture argument {other}"),
+        }
+    }
+    let corpus: Value = serde_json::from_str(&std::fs::read_to_string(fixtures.join("corpus.json"))?)?;
+    let mut questions = Vec::new();
+    for (id, (text, fixture_needed)) in corpus_questions(&corpus) {
+        if !wanted.is_empty() && !wanted.contains(&id) {
+            continue;
+        }
+        if fixture_needed {
+            eprintln!("skip {id}: its corpus entry needs a hand-made fixture, not a live capture");
+            continue;
+        }
+        questions.push((id, text));
+    }
+    anyhow::ensure!(!questions.is_empty(), "no corpus question matches the selection");
+    Ok(CaptureOptions {
+        output,
+        questions,
+        git_sha,
+        world: None,
+        script: None,
+        synthetic: false,
+    })
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    let options = parse(&args)?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
-    let summary = run(&options, &fixtures).await?;
+    let summary = match args.first().map(String::as_str) {
+        Some("capture") => capture(&parse_capture(&args[1..], &fixtures)?).await?,
+        Some("replay") => run(&parse_replay(&args[1..], &fixtures)?, &fixtures).await?,
+        _ => return Err(usage()),
+    };
     eprintln!("{summary}");
     Ok(())
 }
@@ -630,6 +913,33 @@ mod tests {
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURES)
+    }
+
+    fn keys_set() -> bool {
+        let set = PROVIDER_KEYS.iter().any(|key| std::env::var_os(key).is_some());
+        if set {
+            eprintln!("SKIP: a provider key is set in this environment");
+        }
+        set
+    }
+
+    fn replay_options(output: &Path, profile: &str) -> Options {
+        Options {
+            output: output.into(),
+            captures: fixtures().join("replay"),
+            profile: profile.into(),
+            repetitions: 1,
+            questions: vec!["SYNTHETIC".into()],
+            live: false,
+            git_sha: "test".into(),
+            include_synthetic: true,
+            script_query: None,
+            script_fetch: None,
+        }
+    }
+
+    fn run_record(output: &Path, profile: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(output.join(profile).join("SYNTHETIC-r1.json")).unwrap()).unwrap()
     }
 
     #[test]
@@ -657,37 +967,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_captured_page_is_served_as_escaped_html() {
+        assert_eq!(
+            page_html("A <b> & c", "x < y\n> z"),
+            "<!doctype html><html><head><title>A &lt;b&gt; &amp; c</title></head><body><pre>x &lt; y\n&gt; z</pre></body></html>"
+        );
+    }
+
     /// End to end on the synthetic capture: the replayed listing and page are
     /// served from loopback, the turn reads the page under its listing's grant,
     /// nothing misses, and the run record and filled manifest are written.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_synthetic_capture_replays_through_a_real_chat_turn() {
-        if PROVIDER_KEYS.iter().any(|key| std::env::var_os(key).is_some()) {
-            eprintln!("SKIP: a provider key is set in this environment");
+        if keys_set() {
             return;
         }
         let output = tempfile::tempdir().unwrap();
         for profile in ["baseline", "B"] {
-            let options = Options {
-                output: output.path().into(),
-                profile: profile.into(),
-                repetitions: 1,
-                questions: vec!["SYNTHETIC".into()],
-                live: false,
-                git_sha: "test".into(),
-                include_synthetic: true,
-                script_query: None,
-                script_fetch: None,
-            };
-            let summary = run(&options, &fixtures()).await.unwrap();
+            let summary = run(&replay_options(output.path(), profile), &fixtures()).await.unwrap();
             assert_eq!(
                 (summary["runs"].as_u64(), summary["misses"].as_u64()),
                 (Some(1), Some(0)),
                 "{summary}"
             );
-            let record: Value =
-                serde_json::from_slice(&std::fs::read(output.path().join(profile).join("SYNTHETIC-r1.json")).unwrap())
-                    .unwrap();
+            let record = run_record(output.path(), profile);
             assert_eq!(record["status"], 200, "{record}");
             assert_eq!(record["replay"]["searches_served"], 1, "{record}");
             assert_eq!(record["replay"]["pages_served"], 1, "{record}");
@@ -721,27 +1025,15 @@ mod tests {
     /// a replay never reaches a host it does not pin.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_missing_query_is_reported_and_an_unlisted_url_is_never_read() {
-        if PROVIDER_KEYS.iter().any(|key| std::env::var_os(key).is_some()) {
-            eprintln!("SKIP: a provider key is set in this environment");
+        if keys_set() {
             return;
         }
         let output = tempfile::tempdir().unwrap();
-        let mut options = Options {
-            output: output.path().into(),
-            profile: "baseline".into(),
-            repetitions: 1,
-            questions: vec!["SYNTHETIC".into()],
-            live: false,
-            git_sha: "test".into(),
-            include_synthetic: true,
-            script_query: Some("a query nobody captured".into()),
-            script_fetch: None,
-        };
+        let mut options = replay_options(output.path(), "baseline");
+        options.script_query = Some("a query nobody captured".into());
         let summary = run(&options, &fixtures()).await.unwrap();
         assert_eq!(summary["misses"], 1, "{summary}");
-        let record: Value =
-            serde_json::from_slice(&std::fs::read(output.path().join("baseline").join("SYNTHETIC-r1.json")).unwrap())
-                .unwrap();
+        let record = run_record(output.path(), "baseline");
         assert_eq!(
             record["replay"]["misses"],
             json!(["search: a query nobody captured"]),
@@ -752,9 +1044,7 @@ mod tests {
         options.script_fetch = Some("https://example.com/not-listed".into());
         let summary = run(&options, &fixtures()).await.unwrap();
         assert_eq!(summary["misses"], 0, "refused before any request: {summary}");
-        let record: Value =
-            serde_json::from_slice(&std::fs::read(output.path().join("baseline").join("SYNTHETIC-r1.json")).unwrap())
-                .unwrap();
+        let record = run_record(output.path(), "baseline");
         let fetch = &record["web_tools"][1];
         assert_eq!(fetch["ok"], false, "{record}");
         assert_eq!(fetch["code"], "WEB_HOST_DENIED", "{record}");
@@ -766,18 +1056,141 @@ mod tests {
     #[tokio::test]
     async fn a_synthetic_capture_is_skipped_by_default() {
         let output = tempfile::tempdir().unwrap();
-        let options = Options {
-            output: output.path().into(),
-            profile: "baseline".into(),
-            repetitions: 1,
-            questions: vec![],
-            live: false,
-            git_sha: "test".into(),
-            include_synthetic: false,
-            script_query: None,
-            script_fetch: None,
-        };
+        let mut options = replay_options(output.path(), "baseline");
+        options.questions.clear();
+        options.include_synthetic = false;
         let refused = run(&options, &fixtures()).await.unwrap_err().to_string();
         assert!(refused.contains("no replay capture"), "{refused}");
+    }
+
+    /// Capture, then replay what was captured: the synthetic capture stands in
+    /// for the live web. The capture records the turn's listing and reads every
+    /// listed URL through the harness's fetch; replaying the result serves the
+    /// same listing and page with no miss, and the page text survives.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_capture_replays_with_no_miss_and_the_same_page_text() {
+        if keys_set() {
+            return;
+        }
+        let captured = tempfile::tempdir().unwrap();
+        let world = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            fixtures().join("replay/synthetic-example.json"),
+            world.path().join("synthetic-example.json"),
+        )
+        .unwrap();
+        let summary = capture(&CaptureOptions {
+            output: captured.path().into(),
+            questions: vec![("SYNTHETIC".into(), "What does the SYNTHETIC replay capture say?".into())],
+            git_sha: "test".into(),
+            world: Some(world.path().into()),
+            script: Some(Script {
+                query: "synthetic capture format".into(),
+                fetch: None,
+            }),
+            synthetic: true,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            summary["captured"],
+            json!([{"question":"SYNTHETIC","listings":1,"documents":1,"failed_reads":0}]),
+            "{summary}"
+        );
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(captured.path().join("SYNTHETIC.json")).unwrap()).unwrap();
+        assert_eq!(written["listings"][0]["query"], "synthetic capture format");
+        assert!(
+            written["documents"][0].get("sha256").is_none(),
+            "an inline body has no sha256"
+        );
+        assert!(written["documents"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("SYNTHETIC_DOCUMENT: shows the capture format only"));
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "baseline");
+        options.captures = captured.path().into();
+        let summary = run(&options, &fixtures()).await.unwrap();
+        assert_eq!(summary["misses"], 0, "{summary}");
+        let record = run_record(output.path(), "baseline");
+        assert_eq!(record["replay"]["pages_served"], 1, "{record}");
+        assert_eq!(record["web_tools"][1]["ok"], true, "{record}");
+    }
+
+    /// A listed URL the capture could not read is kept as a failed read; its
+    /// replay is a 404 counted as a captured failure, not a miss.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_capture_read_replays_as_a_captured_failure() {
+        if keys_set() {
+            return;
+        }
+        let world = tempfile::tempdir().unwrap();
+        let listing = json!({"provider":"tavily","query":"two rows","captured_at":"2026-11-28T00:00:00Z",
+            "results":[{"url":"https://gone.invalid/missing","title":"Gone","snippet":"no page"},
+                {"url":"https://synthetic.invalid/doc","title":"Here","snippet":"a page"}]});
+        let synthetic: Value =
+            serde_json::from_slice(&std::fs::read(fixtures().join("replay/synthetic-example.json")).unwrap()).unwrap();
+        let mut stand_in = synthetic.clone();
+        stand_in["listings"] = json!([listing]);
+        std::fs::write(world.path().join("world.json"), serde_json::to_vec(&stand_in).unwrap()).unwrap();
+        let captured = tempfile::tempdir().unwrap();
+        let summary = capture(&CaptureOptions {
+            output: captured.path().into(),
+            questions: vec![("SYNTHETIC".into(), "What does the SYNTHETIC replay capture say?".into())],
+            git_sha: "test".into(),
+            world: Some(world.path().into()),
+            script: Some(Script {
+                query: "two rows".into(),
+                fetch: None,
+            }),
+            synthetic: true,
+        })
+        .await
+        .unwrap();
+        assert_eq!(summary["captured"][0]["failed_reads"], 1, "{summary}");
+        assert_eq!(summary["captured"][0]["documents"], 1, "{summary}");
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "baseline");
+        options.captures = captured.path().into();
+        let summary = run(&options, &fixtures()).await.unwrap();
+        assert_eq!(summary["misses"], 0, "{summary}");
+        let record = run_record(output.path(), "baseline");
+        assert_eq!(record["replay"]["captured_failures"], 1, "{record}");
+        assert_eq!(
+            record["web_tools"][1]["ok"], false,
+            "the first listed page is the gone one: {record}"
+        );
+    }
+
+    /// A capture refuses to run live without a Tavily key in the environment,
+    /// rather than booting and failing every search.
+    #[tokio::test]
+    async fn a_live_capture_needs_a_tavily_key() {
+        if std::env::var_os("TAVILY_API_KEY").is_some() {
+            return;
+        }
+        let refused = capture(&CaptureOptions {
+            output: tempfile::tempdir().unwrap().path().into(),
+            questions: vec![("I1".into(), "q?".into())],
+            git_sha: "test".into(),
+            world: None,
+            script: None,
+            synthetic: false,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("TAVILY_API_KEY"), "{refused}");
+    }
+
+    #[test]
+    fn capture_skips_questions_that_need_a_hand_made_fixture() {
+        let options = parse_capture(&["out".into()], &fixtures()).unwrap();
+        let ids: Vec<_> = options.questions.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids.len(), 9, "{ids:?}");
+        for fixture in ["I6", "F4", "F6"] {
+            assert!(!ids.contains(&fixture), "{fixture}");
+        }
     }
 }
