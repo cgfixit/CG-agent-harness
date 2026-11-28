@@ -10,6 +10,9 @@ disposable fixture state, not the operator's home; no cloud LLM is called.
   benchmark on `tests/fixtures/web-research/corpus.json`; requires `OUTPUT.json`.
   Add `--live` for the embedded default local-model configuration; content stays
   on loopback fixtures. Fixture configuration disables account/TLS gates.
+- [`research_replay.rs`](research_replay.rs): #772 replay driver; serves
+  `tests/fixtures/research-baseline/replay/` captures on loopback per profile
+  (`baseline`, `A`, `B`) and writes run records and a filled manifest.
 - [`web_retrieval_benchmark.rs`](web_retrieval_benchmark.rs): offline retrieval
   timing on synthetic cached pages; no network, model or persistent index.
 - [`web_extraction_probe.rs`](web_extraction_probe.rs): extraction acceptance;
