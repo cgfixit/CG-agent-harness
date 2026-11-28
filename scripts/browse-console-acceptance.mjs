@@ -68,9 +68,12 @@ const json = (res, body) => { const data = JSON.stringify(body); res.writeHead(2
 // link to the late page, click "Order later", think while the form posts and
 // the question opens, then navigate away.
 const lateCase = messages => messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('order it later'));
+// The finishing case (its task says "order then finish"): the same clicks,
+// then finish at once, before the late form has posted.
+const finishCase = messages => messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('order then finish'));
 const nextStep = messages => {
   const results = messages.filter(m => m.role === 'tool');
-  if (lateCase(messages)) {
+  if (lateCase(messages) || finishCase(messages)) {
     if (results.length === 0) return {name: 'navigate', arguments: {url: shopOrigin + '/'}};
     if (results.length === 1) return {name: 'navigate', arguments: {url: shopOrigin + '/late'}};
     if (results.length === 2) {
@@ -78,7 +81,7 @@ const nextStep = messages => {
       const button = (seen.elements || []).find(el => el.name === 'Order later');
       if (button) return {name: 'click', arguments: {ref_id: button.ref_id}};
     }
-    if (results.length === 3) return {name: 'navigate', arguments: {url: shopOrigin + '/slow'}};
+    if (results.length === 3 && !finishCase(messages)) return {name: 'navigate', arguments: {url: shopOrigin + '/slow'}};
     return {name: 'finish', arguments: {answer: 'LATE-TASK-DONE'}};
   }
   if (results.length === 0) return {name: 'navigate', arguments: {url: shopOrigin + '/'}};
@@ -319,6 +322,37 @@ try {
   assert.deepEqual(orders, [], 'a withdrawn question sends nothing');
   assert.ok((await streamText()).includes('Held, not sent: POST ' + shopOrigin + '/api/order'), 'the report lists the withdrawn request as held');
   console.log('navigate while a late question waits -> job running again at once; a yes is refused (409); held, not sent');
+
+  // 5c. Finish right after the click: the late form posts after the model has
+  // finished. The task still asks about it, and what the operator decided is
+  // in the report: approved is listed and the finish stands; held stops it.
+  const finishLate = async () => {
+    const before = await cards();
+    await evaluate(`document.getElementById("input").value = ${JSON.stringify('/browse ' + shopOrigin + '/ order then finish')}; onSend()`);
+    await until(`document.querySelectorAll(".fetch-confirm").length > ${before} && ${card}.textContent.includes("It is paused, not sent")`);
+    const job = base + '/api/browser/jobs/' + JSON.parse(await evaluate('sessionStorage.getItem("cgah.browseJob")')).job_id;
+    const state = await (await fetch(job, {headers: {...headers, cookie}})).json();
+    assert.equal(state.status, 'waiting', 'the late form is asked about after the finish: ' + JSON.stringify(state));
+    assert.ok(String(state.pending.url).endsWith('/api/order'), JSON.stringify(state.pending));
+  };
+  const heldOrder = 'Held, not sent: POST ' + shopOrigin + '/api/order';
+  marker = await done();
+  await finishLate();
+  await evaluate(`(() => { const c = ${card}; const r = c.querySelector("input"); r.value = "the late order"; r.dispatchEvent(new Event("input")); c.querySelectorAll("button")[0].click(); })()`);
+  await finished(marker);
+  assert.equal(orders.length, 1, 'approved after the finish: the shop received the order once');
+  // The answer and its meta come before the marker; the request rows after it.
+  let [head, rows] = (await streamText()).split(ENDED).slice(-2);
+  assert.ok(rows.includes('Sent with your approval: POST ' + shopOrigin + '/api/order') && !rows.includes(heldOrder), 'the report lists the order approved after the finish:\n' + rows);
+  assert.ok(head.includes('LATE-TASK-DONE') && !head.includes('not finished'), 'the finish stands:\n' + head);
+  marker = await done();
+  await finishLate();
+  await evaluate(`${card}.querySelectorAll("button")[1].click()`);
+  await finished(marker);
+  assert.equal(orders.length, 1, 'held after the finish: not sent');
+  [head, rows] = (await streamText()).split(ENDED).slice(-2);
+  assert.ok(rows.includes(heldOrder) && head.includes('not finished'), 'the held order stops the task:\n' + head + ENDED + rows);
+  console.log('finish right after a click -> the late form is still asked; approved: sent once and listed, finish stands; held: listed, not finished');
 
   // Phase 4: the tab keeps only {session_id, job_id} (sessionStorage), and
   // finds the task again from the server's record.
