@@ -45,7 +45,8 @@ let allowPrivate = false;
 // approved request fail.
 let rewriteApproved = false;
 // Requests only the operator may send: a page load, or one the model's own
-// action caused. Reported with the next observation; they end the task.
+// action caused. Reported with the next observation, or by `drain` when the
+// model finishes instead; they end the task.
 const held = [];
 // Requests a page sent on its own (autosave, analytics). Never sent either,
 // but listed and the task goes on (#894).
@@ -1149,6 +1150,8 @@ async function loadingAction(run) {
 
 async function handle(message) {
   if (opening.size) await Promise.allSettled([...opening]);
+  // A finish can collect rows even after the last page closed.
+  if (message.op === "drain") return drain();
   await keepPage();
   switch (message.op) {
     case "start":
@@ -1265,6 +1268,31 @@ async function handle(message) {
     default:
       throw new Error("malformed browser action");
   }
+}
+
+// The host sends this, never the model, once the model finishes: no args.
+// What the last action left for the operator, without observing the page. A
+// finish can follow a click whose request is still asked about, or whose
+// late form is still to come, so it waits for the open question, and for
+// the late-submit window to lapse and any question that raised. That is at
+// most LATE_SUBMIT_MS plus one takeover wait, inside the parent's call
+// timeout. Nothing is reported twice: the lists are spliced.
+async function drain() {
+  for (;;) {
+    if (pendingApproval) {
+      await pendingApproval;
+      continue;
+    }
+    const left = lateSubmitUntil - performance.now();
+    if (left <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(left, 100)));
+  }
+  lateSubmitUntil = 0;
+  return {
+    held: held.splice(0),
+    held_background: heldBackground.splice(0),
+    approved: approved.splice(0),
+  };
 }
 
 async function answer(message) {
