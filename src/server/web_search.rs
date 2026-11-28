@@ -97,6 +97,13 @@ pub struct Limits {
     /// restart-only). Ships `all`: search is a read-only listing that grants no URL
     /// permission, so unattended loop turns may search; fetches stay policy-gated.
     pub goal_web_default: super::sessions::GoalWebMode,
+    /// `web.run_limits` (#772 D4, restart-only): web tool calls one run may
+    /// make. Ships 0 (off) for both, a trial profile rather than a default.
+    pub run_limits: super::web_run_budget::RunLimits,
+    /// `web.tool_offer` (#772, from #941; restart-only): ships `always`.
+    pub tool_offer: super::web_select::ToolOffer,
+    /// `web.typed_selection` (#772; literal true, restart-only): ships off.
+    pub typed_selection: bool,
 }
 
 impl Limits {
@@ -135,6 +142,16 @@ impl Limits {
             chat_tool_calls: bound("chat_tool_calls", 30, 1, crate::llm::openai_stream::MAX_TOOL_CALLS)? as usize,
             stale_seconds: bound("stale_seconds", 604800, 60, 31_536_000)?,
             carry_forward_sources: bound("carry_forward_sources", 0, 0, 50)? as usize,
+            run_limits: super::web_run_budget::RunLimits {
+                searches: cfg.u64_in("web.run_limits.searches", 0, 0..=1000)?,
+                reads: cfg.u64_in("web.run_limits.reads", 0, 0..=1000)?,
+            },
+            tool_offer: match cfg.get("web.tool_offer") {
+                None => super::web_select::ToolOffer::Always,
+                Some(serde_yaml_ng::Value::String(s)) => s.parse()?,
+                Some(_) => return Err(HarnessError::config("web.tool_offer must be always or when_asked")),
+            },
+            typed_selection: cfg.flag_is_true("web.typed_selection"),
             goal_web_default: match cfg.get("web.goal_web_default") {
                 None => super::sessions::GoalWebMode::All,
                 Some(serde_yaml_ng::Value::String(s)) => s
@@ -253,6 +270,17 @@ pub fn validate_addresses(addresses: &[SocketAddr]) -> Result<()> {
         return Err(error("WEB_DNS", "DNS returned no addresses"));
     }
     if addresses.len() > crate::common::dns::MAX_PINNED_ADDRESSES || addresses.iter().any(|a| !is_public_ip(a.ip())) {
+        // Refused either way. An answer of only 0.0.0.0 and :: is how a
+        // blocking resolver (Pi-hole, NextDNS) answers a name it blocks; the
+        // detail lets a search provider hop treat that as unreachable
+        // (`web_provider::falls_through`). Any other private answer stays loud.
+        if addresses.iter().all(|a| a.ip().is_unspecified()) {
+            return Err(error(
+                "WEB_SSRF_DENIED",
+                "DNS answered only 0.0.0.0 or ::, as a resolver answers a name it blocks",
+            )
+            .detail("dns_block", true));
+        }
         return Err(error("WEB_SSRF_DENIED", "DNS answer includes prohibited addresses"));
     }
     Ok(())
@@ -1787,6 +1815,38 @@ mod tests {
         server.abort();
     }
 
+    /// #772 D4: `web.run_limits` ships and defaults off, and a value outside
+    /// 0–1000 or of the wrong type refuses the configuration, naming the key.
+    #[test]
+    fn run_limits_default_off_and_refuse_values_outside_their_range() {
+        use super::super::web_run_budget::RunLimits;
+        for yaml in ["{}", include_str!("../../assets/config.default.yaml")] {
+            let cfg = AppConfig::from_str(yaml, Path::new("config.yaml")).unwrap();
+            assert_eq!(Limits::load(&cfg).unwrap().run_limits, RunLimits::default());
+        }
+        for (value, ok) in [
+            ("0", true),
+            ("1", true),
+            ("1000", true),
+            ("1001", false),
+            ("-1", false),
+            ("\"3\"", false),
+            ("2.5", false),
+        ] {
+            for key in ["searches", "reads"] {
+                let yaml = format!("web: {{run_limits: {{{key}: {value}}}}}");
+                let cfg = AppConfig::from_str(&yaml, Path::new("config.yaml")).unwrap();
+                match Limits::load(&cfg) {
+                    Ok(limits) => assert!(ok, "{key}: {value} was accepted as {:?}", limits.run_limits),
+                    Err(e) => {
+                        assert!(!ok, "{key}: {value} was refused");
+                        assert!(e.message.contains(&format!("web.run_limits.{key}")), "{}", e.message);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn chat_tool_call_budget_defaults_to_thirty_and_rejects_out_of_range_values() {
         for yaml in ["{}", include_str!("../../assets/config.default.yaml")] {
@@ -2335,6 +2395,21 @@ mod tests {
     fn mixed_dns_special_ranges_and_unproven_context_are_refused() {
         let public: SocketAddr = "8.8.8.8:443".parse().unwrap();
         assert!(validate_addresses(&[public]).is_ok());
+        // Only an answer made of nothing but 0.0.0.0 and :: is a resolver's
+        // block; still refused, and marked so a search hop can move on.
+        let any4: SocketAddr = "0.0.0.0:443".parse().unwrap();
+        let any6: SocketAddr = "[::]:443".parse().unwrap();
+        for answer in [vec![any4], vec![any6], vec![any4, any6]] {
+            let refused = validate_addresses(&answer).unwrap_err();
+            assert_eq!(refused.code, "WEB_SSRF_DENIED", "{answer:?}");
+            assert_eq!(refused.details["dns_block"], true, "{answer:?}");
+        }
+        let loopback: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        for answer in [vec![any4, public], vec![any4, loopback], vec![loopback]] {
+            let refused = validate_addresses(&answer).unwrap_err();
+            assert_eq!(refused.code, "WEB_SSRF_DENIED", "{answer:?}");
+            assert!(refused.details.get("dns_block").is_none(), "{answer:?}");
+        }
         for ip in [
             "127.0.0.1",
             "10.0.0.1",
