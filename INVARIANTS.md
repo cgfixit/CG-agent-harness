@@ -20,9 +20,9 @@ the server or the shim.
   is admin-only behind literal `browser.enabled` and refused unless `auth.enabled` is
   literal `true` (`BROWSER_AUTH_REQUIRED`); origins come only from the request
   (argv, audit and report keep each URL's origin only; the task travels in a 0600 temp file),
-  the child gets `browser_host::child_environment` (no provider keys), every request
-  but GET and HEAD is held for the operator (page route, and a browser-wide CDP `Fetch`
-  gate that also sees workers), every document carries `worker-src 'none'` so no
+  the child gets `browser_host::child_environment` (no provider keys), the browser-wide
+  CDP `Fetch` gate holds every request but GET and HEAD, including redirects and
+  worker requests, every document carries `worker-src 'none'` so no
   worker or its WebSocket runs, the sidecar proxy answers only its session's Chrome
   (per-session credential), WebRTC sends no UDP past the sidecar proxy
   (session profile; `browser enter` fixture), an origin whose root URL (`{origin}/`)
@@ -669,14 +669,14 @@ a stored report rechecks the block list.
 
 An administrator can let one held request of their own job be sent (takeover,
 #995), behind literal `browser.takeover.enabled` (ships `true`; restart-only).
-Only a job asks; `/api/browser/run` holds every request. The page route pauses a request held as the operator's step; the job
+Only a job asks; `/api/browser/run` holds writes. The CDP gate pauses the operator's request; the job
 reads `waiting`, showing method, whole URL, content type, size, body SHA-256 and
 a text preview for at most `browser.takeover.wait_sec`.
 `POST /api/browser/jobs/{job_id}/approve` needs that request's id and hash,
 `confirm: true` and a `reason` (no defaults); it rechecks both gates, the block
 list for that URL and origin, and that the request still waits, then passes the
-verdict on once. The sidecar's CDP gate uses up a pass of `{method, URL, SHA-256}`
-on the first matching request, after rechecking the block list. A no, a late
+verdict on once. The CDP gate releases only that paused request, with its reviewed
+method, URL and SHA-256, after rechecking the block list. A no, a late
 answer, cancel, a navigate away, a request Chrome cancelled, one while another waits, or an unreadable body
 is held; only a request sent mid-action, or one form posted within 5s of
 a click or Enter, is asked. Each decision

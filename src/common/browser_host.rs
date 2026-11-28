@@ -1774,6 +1774,7 @@ enum Reply {
     Unsized(String),
     Script(&'static str),
     Redirect(String),
+    RedirectPreservingMethod(&'static str),
 }
 
 /// A loopback server that answers fixed routes and records `METHOD /path` for
@@ -1823,6 +1824,12 @@ fn serve_recording(routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, R
                 Some(Reply::Script(body)) => ("200 OK", "text/javascript", (*body).to_string(), String::new()),
                 Some(Reply::Redirect(to)) => (
                     "301 Moved Permanently",
+                    "text/plain",
+                    String::new(),
+                    format!("location: {to}\r\n"),
+                ),
+                Some(Reply::RedirectPreservingMethod(to)) => (
+                    "307 Temporary Redirect",
                     "text/plain",
                     String::new(),
                     format!("location: {to}\r\n"),
@@ -2351,6 +2358,8 @@ const TAKEOVER_PAGE: &str = r#"
 <p>SHOP</p>
 <button onclick="save()">Save</button>
 <button onclick="saveTwice()">Save twice</button>
+<button onclick="redirectSave('qty=2')">Redirect same body</button>
+<button onclick="redirectSave('qty=3')">Redirect different body</button>
 <form method="post" action="/api/order"><input name="item" value="tea"><button>Order</button></form>
 <button onclick="later(4000)">Order later</button>
 <button onclick="later(4000); later(4800)">Order twice later</button>
@@ -2365,6 +2374,7 @@ const show = (text) => { document.getElementById('state').textContent = text; };
 const post = () => fetch('/api/save', {method: 'POST', body: 'qty=2'});
 function save() { post().then((r) => show('saved ' + r.status)).catch(() => show('not saved')); }
 function saveTwice() { post().then(() => post()).then(() => show('saved twice')).catch(() => show('second not saved')); }
+function redirectSave(body) { fetch('/api/redirect-save', {method: 'POST', body}).catch(() => {}); }
 function later(ms) { setTimeout(() => document.forms[0].submit(), ms); }
 function saveAndOpen() { fetch('/api/save', {method: 'POST', body: 'qty=7'}).catch(() => {}); window.open('/submitted'); }
 function saveAndLeave() { fetch('/api/save', {method: 'POST', body: 'qty=9'}).catch(() => {}); location = '/away'; }
@@ -2477,6 +2487,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         ("/autosubmit", Reply::Html(GUARD_AUTOSUBMIT_PAGE.to_string())),
         ("/submitted", Reply::Html("<p>SUBMITTED</p>".to_string())),
         ("/api/save", Reply::Html("SAVED".to_string())),
+        ("/api/redirect-save", Reply::RedirectPreservingMethod("/api/save")),
         ("/api/order", Reply::Html(TAKEOVER_RESULT_PAGE.to_string())),
         ("/api/beacon", Reply::Html(String::new())),
         ("/auto", Reply::Html(TAKEOVER_AUTO_PAGE.to_string())),
@@ -2643,6 +2654,47 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         return Err(format!("a denied POST was sent, or not listed as held: {page}"));
     }
     lines.push("denied -> held, not sent".into());
+
+    // A 307 repeats the POST at its destination with the same method. Two
+    // separate redirects to the just-denied URL must both be held and listed.
+    // Neither can inherit the approval for the redirect's original request.
+    let redirected = format!("POST {base}/api/redirect-save");
+    let asked_before = operator.asked().len();
+    let mut page = page;
+    for name in ["Redirect same body", "Redirect different body"] {
+        operator.plan([Verdict::Allow]);
+        let target = page["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|el| el["name"] == name)
+            .and_then(|el| el["ref"].as_str())
+            .ok_or_else(|| format!("the {name} button was not listed"))?;
+        let (clicked, _) = guard_call(&mut sidecar, &mut lines, json!({"op":"click","target":{"ref": target}}))?;
+        (page, _) = guard_call(&mut sidecar, &mut lines, json!({"op":"observe"}))?;
+        let recorded = |key| [rows(&clicked, key), rows(&page, key)].concat();
+        if recorded("approved") != [redirected.clone()]
+            || [recorded("held"), recorded("held_background")].concat() != [save.clone()]
+        {
+            return Err(format!(
+                "a distinct redirected POST was sent or omitted from the report: {clicked} {page}"
+            ));
+        }
+    }
+    let asked = operator.asked();
+    let previews: Vec<_> = asked[asked_before..]
+        .iter()
+        .map(|question| question["preview"].as_str())
+        .collect();
+    if count("POST /api/redirect-save") != 2
+        || count("POST /api/save") != sent_saves
+        || previews != [Some("qty=2"), Some("qty=3")]
+    {
+        return Err("a 307 POST was not held independently of its approved source request".into());
+    }
+    lines.push(
+        "two 307 redirects to a just-denied POST URL -> each listed once, neither destination request sent".into(),
+    );
 
     // A form the page submits while it parses, with takeover on: navigate
     // still returns the page, the load is held for the operator, and it is

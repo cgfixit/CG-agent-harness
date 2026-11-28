@@ -32,17 +32,15 @@ macOS and Linux use detached jobs. Windows uses the synchronous endpoint.
   The host checks each request and redirect against current block policy. The
   loopback proxy pins public addresses. Private access is fixture-only.
   `navigate` accepts a task URL, granted root, page URL or shown link.
-- Playwright routing holds methods other than GET and HEAD, even mid-load
-  form posts; `navigate` still returns the page. CDP Fetch repeats it
-  browser-wide (unfixtured backup). Text outside the task or page is
-  held. Each observation
-  checks text fields concurrently. Targeting a secret field or one whose
-  attributes could not be read ends the task with a handoff.
+- CDP Fetch holds writes browser-wide, including redirected POSTs and
+  forms submitted mid-load. `navigate` still returns the page.
+  Text outside the task or page is held. Targeting an unreadable or secret
+  text field ends the task with a handoff.
 - With `browser.takeover.enabled` (shipped true), the job owner can approve
   one request sent mid-action, or one form posted within 5s
   after a click or Enter. `POST /api/browser/jobs/{job_id}/approve`
   needs request ID, body SHA-256, confirmation and reason. Approval binds
-  method, URL and body under current policy. Waiting ends at
+  the paused request, method, URL and body under current policy. Waiting ends at
   `browser.takeover.wait_sec` (one per action), the deadline or a `navigate` (held). A
   request Chrome cancels while waiting (the page left or closed) ends as
   a no, closes its prompt and is held. Other holds get no prompt.
