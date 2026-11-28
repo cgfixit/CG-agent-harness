@@ -131,6 +131,7 @@ fn page(path: &str, title: &str, text: &str, policy: &Policy) -> Page {
         url: format!("https://docs.example/{path}"),
         title: title.into(),
         content_hash: sha256_hex(text),
+        original_sha256: None,
         chars: text.chars().count(),
         bytes: text.len(),
         text: text.into(),

@@ -8,7 +8,7 @@ This manual is static text bundled with the build and indexed at startup. It is 
 
 ## readme: capability overview
 
-- Web research: Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, evaluation capture; paid providers have daily caps. Starts: On; one seeded Google rule.
+- Web research: Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and opt-in chat and restored-passage capture. Paid providers have… Starts: On; one seeded Google rule.
 - Goal loops: `/goal` and `/loop` outlive the tab; a counted run ends on its best answer. Starts: 200 turns, 200,000 tokens, two failures; local only.
 - Memory: Pinned and uploaded notes, account-private facts. Starts: On; proposals need review.
 - Local chat: Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models (tags or aliases). Starts: Ollama on loopback.

@@ -29,6 +29,8 @@ pub struct Passage {
     pub end: usize,
     pub fetched_at: f64,
     pub content_hash: String,
+    #[serde(skip)]
+    pub(super) original_sha256: Option<String>,
     pub groups: Vec<String>,
     pub score: f32,
 }
@@ -59,6 +61,7 @@ pub fn passages(page: &Page, policy: &Policy) -> Vec<Passage> {
             end,
             fetched_at: page.fetched_at,
             content_hash: page.content_hash.clone(),
+            original_sha256: page.source_sha256().map(str::to_owned),
             groups: groups.clone(),
             score: 0.0,
         })
@@ -841,6 +844,7 @@ mod tests {
             url: format!("https://example.org/{name}"),
             title: name.into(),
             content_hash: crate::common::sha256_hex(&text),
+            original_sha256: None,
             bytes: text.len(),
             transfer_bytes: text.len(),
             chars: text.chars().count(),
@@ -1190,6 +1194,7 @@ mod tests {
             url: format!("{root}page"),
             title: "Seed".into(),
             content_hash: crate::common::sha256_hex(text),
+            original_sha256: None,
             chars: text.chars().count(),
             text: text.into(),
             links: vec![],
@@ -1328,6 +1333,7 @@ mod tests {
             url: "https://docs.example/nested".into(),
             title: "Widget guide".into(),
             content_hash: crate::common::sha256_hex(&text),
+            original_sha256: None,
             chars: text.chars().count(),
             text,
             links: vec![],
@@ -1376,6 +1382,7 @@ mod tests {
         let long = Page {
             url: "https://docs.example/failover".into(),
             content_hash: crate::common::sha256_hex(&sections),
+            original_sha256: None,
             chars: sections.chars().count(),
             text: sections,
             ..page.clone()
@@ -1453,6 +1460,7 @@ mod tests {
             url: "https://docs.example/guide".into(),
             title: "Guide".into(),
             content_hash: crate::common::sha256_hex(&text),
+            original_sha256: None,
             chars: text.chars().count(),
             text,
             links: vec![],

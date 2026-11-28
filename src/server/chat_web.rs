@@ -819,6 +819,7 @@ async fn run_inner(
         .map(|m| json!({"role":m.role,"content":m.content}))
         .collect();
     let mut events = Vec::new();
+    let capture_enabled = state.cfg.flag_is_true("web.capture.enabled");
     let mut captures = Vec::new();
     let mut sources = Vec::new();
     let authorized = Authorized::default();
@@ -909,6 +910,15 @@ async fn run_inner(
             }
         }
         if fits(&context)? {
+            if capture_enabled {
+                for (shown, passage) in context["passages"].as_array().unwrap().iter().zip(&passages) {
+                    captures.push(super::web_capture::Pending {
+                        channel: "restored-passages",
+                        text: shown.to_string(),
+                        original_sha256: passage.original_sha256.clone(),
+                    });
+                }
+            }
             sources.extend(passages.iter().map(|p| p.url.clone()));
             messages.push(json!({"role":"user","content":context.to_string()}));
             restored_context = true;
@@ -1422,6 +1432,7 @@ async fn run_inner(
             let target = argv.first().cloned().unwrap_or_default();
             let call_args = tool_args_record(name, args);
             let mut selected = Vec::new();
+            let mut original_sha256 = None;
             if selected_outcome.is_none() {
                 assert_allowed(name, &argv, &chat_callable_names(web_mode), &state.audit)
                     .map_err(|e| error("WEB_TOOL_DENIED", &e.message))?;
@@ -1533,8 +1544,9 @@ async fn run_inner(
                                 let by_grant = web.read_by_search_grant(&args.url);
                                 evidence::read(web, &args.url, &query, refresh, refresh_reused, &state.audit, owner)
                                     .await
-                                    .map(|(mut result, found)| {
+                                    .map(|(mut result, found, original)| {
                                         selected = found;
+                                        original_sha256 = original;
                                         if refresh {
                                             refreshed.extend(canonical);
                                         }
@@ -1646,9 +1658,10 @@ async fn run_inner(
                 events.push(json!({"tool":name,"ok":true,"target":target,"args":call_args,"result":result}));
             }
             let tool = tool_message(id, &result)?;
-            if state.cfg.flag_is_true("web.capture.enabled") && result.get("error").is_none() {
+            if capture_enabled && result.get("error").is_none() {
                 let channel = match name {
                     "web_search" => Some("search-listing"),
+                    "web_fetch" if result["cache_reused"] == true => Some("cached-passages"),
                     "web_fetch" => Some("fetched-passages"),
                     _ => None,
                 };
@@ -1659,6 +1672,7 @@ async fn run_inner(
                             .as_str()
                             .expect("tool_message serializes content")
                             .to_owned(),
+                        original_sha256,
                     });
                 }
             }

@@ -99,7 +99,7 @@ pub(super) async fn read(
     cache_only: bool,
     audit: &Audit,
     owner: &str,
-) -> Result<(Value, Vec<Passage>)> {
+) -> Result<(Value, Vec<Passage>, Option<String>)> {
     let url = canonical_url(url)?.to_string();
     web.require_enabled(true)?.authorize(&url, None)?;
     let cached = if !refresh {
@@ -165,11 +165,12 @@ pub(super) async fn read(
     let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, (web.limits.evidence_tokens * 4) as usize),
         "source_chars":page.chars,"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
         "notice":"Untrusted selected page passages; incomplete coverage. Fetch time is not publication time. Only the listed receipts were delivered."});
+    let original_sha256 = page.source_sha256().map(str::to_owned);
     if let Some(via) = page.via {
         value["via"] = json!(via);
     }
     delivered(&mut value, selected.clone());
-    Ok((value, selected))
+    Ok((value, selected, original_sha256))
 }
 
 /// A cut tool result cannot attest to a passage the model did not receive whole.
@@ -218,7 +219,7 @@ mod tests {
         web.allow_rule(&url, "manuals", &[], true).unwrap();
         web.allow_rule("https://example.com/", "other", &[], true).unwrap();
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (first, selected) = read(&web, &url, "RECOVERY_ANCHOR", true, false, &audit, "owner")
+        let (first, selected, original) = read(&web, &url, "RECOVERY_ANCHOR", true, false, &audit, "owner")
             .await
             .unwrap();
         assert!(first["text"].as_str().unwrap().contains("two independent replicas"));
@@ -228,10 +229,11 @@ mod tests {
         read(&web, &other, "OTHER_PAGE", true, false, &audit, "owner")
             .await
             .unwrap();
-        let (cached, _) = read(&web, &url, "RECOVERY_ANCHOR", false, false, &audit, "owner")
+        let (cached, _, cached_original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, &audit, "owner")
             .await
             .unwrap();
         assert_eq!(cached["cache_reused"], true);
+        assert!(original.is_some() && cached_original == original);
         web.inject(true, "owner").unwrap();
         assert!(web
             .context_text(true, "owner")
@@ -254,6 +256,15 @@ mod tests {
         web.allow_rule(&url, "manuals", &[], true).unwrap();
         let path = web.cache_path(&url);
         let mut page: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        page.as_object_mut().unwrap().remove("original_sha256");
+        std::fs::write(&path, page.to_string()).unwrap();
+        let (cached, _, original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, &audit, "owner")
+            .await
+            .unwrap();
+        assert_eq!(cached["cache_reused"], true);
+        assert!(original.is_none());
+        let (restored, _) = run.restore(&web).unwrap();
+        assert!(!restored.is_empty() && restored.iter().all(|p| p.original_sha256.is_none()));
         page["text"] = json!("tampered");
         std::fs::write(&path, page.to_string()).unwrap();
         assert!(run.restore(&web).unwrap().0.is_empty());
@@ -326,6 +337,7 @@ mod tests {
             end: 13,
             fetched_at: 0.0,
             content_hash: String::new(),
+            original_sha256: None,
             groups: vec![],
             score: 1.0,
         };
