@@ -1150,6 +1150,8 @@ async function loadingAction(run) {
 
 async function handle(message) {
   if (opening.size) await Promise.allSettled([...opening]);
+  // A finish can collect rows even after the last page closed.
+  if (message.op === "drain") return drain();
   await keepPage();
   switch (message.op) {
     case "start":
@@ -1263,8 +1265,6 @@ async function handle(message) {
     case "wait":
       await page.waitForTimeout(Math.max(0, Math.min(MAX_WAIT_MS, Number(message.timeout_ms) || 0)));
       return observe();
-    case "drain":
-      return drain();
     default:
       throw new Error("malformed browser action");
   }

@@ -39,8 +39,9 @@ macOS and Linux use detached jobs. Windows uses the synchronous endpoint.
   check text fields concurrently. Targeting a secret field or one whose
   attributes are unreadable ends the task with a handoff.
 - With `browser.takeover.enabled` (shipped true), the job owner can approve
-  one request sent mid-action, or one form posted within 5s
-  after a click or Enter; `finish` waits for both. `POST /api/browser/jobs/{job_id}/approve`
+  a mid-action request or a form posted within 5s of click or Enter.
+  Finish awaits decisions and submits.
+  `POST /api/browser/jobs/{job_id}/approve`
   needs request ID, body SHA-256, confirmation and reason. Approval binds
   method, URL and body under current policy. Waiting ends at
   `browser.takeover.wait_sec` (one per action), the deadline or a `navigate` (held). A

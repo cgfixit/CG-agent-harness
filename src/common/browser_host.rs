@@ -574,7 +574,15 @@ fn drain_for_operator(sidecar: &mut dyn Driver) -> Value {
     };
     let mut outcome = json!({});
     if reply.get("ok") == Some(&Value::Bool(true)) {
-        note_operator_requests(&reply["result"], &mut outcome);
+        let result = &reply["result"];
+        note_operator_requests(result, &mut outcome);
+        if !["held", "held_background", "approved"].into_iter().all(|key| {
+            result[key]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(Value::is_string))
+        }) {
+            outcome["error"] = json!("invalid browser drain reply");
+        }
     } else {
         note_operator_requests(&reply, &mut outcome);
         outcome["error"] = reply.get("error").cloned().unwrap_or(reply);
@@ -4698,6 +4706,15 @@ mod tests {
         ));
         assert_eq!(report["finished"], false, "{report}");
         assert_eq!(report["for_operator"], json!([{"approved": order}]), "{report}");
+
+        let (report, _) =
+            finish_right_after_a_click(Ok(json!({"ok": true, "result": {"held": [], "approved": [order]}})));
+        assert_eq!(report["finished"], false, "{report}");
+        assert_eq!(report["for_operator"], json!([{"approved": order}]), "{report}");
+        assert!(report["stopped"]
+            .as_str()
+            .unwrap()
+            .contains("invalid browser drain reply"));
     }
 
     /// `wait` is built before its refusal is acted on: a huge value must not
