@@ -307,7 +307,9 @@ async function observe(view = {}) {
   for (;;) {
     // A renderer write is visible on Network before it reaches Fetch. Wait
     // for writes the action already started, then for any question they made.
-    const writes = [...(networks.get(page)?.actions.values() ?? [])].filter(({ acting }) => acting);
+    const network = networks.get(page);
+    if (network?.attaching.size) await Promise.all(network.attaching);
+    const writes = [...(network?.actions.values() ?? [])].filter(({ acting }) => acting);
     if (writes.length) await bounded(Promise.all(writes.map(({ gated }) => gated)), "action's network writes");
     if (pendingApproval) {
       await pendingApproval;
@@ -677,12 +679,14 @@ function writeKey(frameId, networkId) {
 
 async function trackNetwork(owner) {
   try {
-    const network = await context.newCDPSession(owner);
-    const { frameTree } = await network.send("Page.getFrameTree");
+    const root = await context.newCDPSession(owner);
+    const { frameTree } = await root.send("Page.getFrameTree");
     const main = frameTree.frame.id;
     const frames = new Set();
     const actions = new Map();
-    const scope = { owner, main, actions, forget };
+    const attaching = new Set();
+    const frameSessions = new WeakSet();
+    const scope = { owner, main, actions, attaching, forget };
     function addFrame(frameId) {
       frames.add(frameId);
       frameNetworks.set(frameId, scope);
@@ -699,15 +703,6 @@ async function trackNetwork(owner) {
       const request = decidingRequest;
       return request?.owner === owner && request.networkId === requestId ? request : null;
     }
-    network.on("Page.frameAttached", ({ frameId }) => addFrame(frameId));
-    network.on("Page.frameDetached", ({ frameId, reason }) => {
-      if (reason !== "remove") return;
-      removeFrame(frameId);
-      if (decidingRequest?.frameId === frameId) decidingRequest.lost();
-    });
-    network.on("Page.frameNavigated", ({ frame }) => {
-      if (withdrawQuestion && decidingRequest?.frameId === frame.id) decidingRequest.lost();
-    });
     function forget(requestId) {
       const action = actions.get(requestId);
       action?.registered();
@@ -724,39 +719,69 @@ async function trackNetwork(owner) {
       if (cancelledWrites.size >= MAX_TRACKED_WRITES) cancelledWrites.delete(cancelledWrites.values().next().value);
       cancelledWrites.add(writeKey(frameId, requestId));
     }
-    network.on("Network.loadingFailed", ({ requestId }) => {
-      cancelled(requestId);
-      current(requestId)?.lost();
-    });
-    network.on("Network.loadingFinished", ({ requestId }) => {
-      forget(requestId);
-    });
-    network.on("Network.responseReceived", ({ requestId }) => current(requestId)?.responded());
-    network.on("Network.requestWillBeSent", ({ requestId, frameId, request, redirectResponse, type }) => {
-      if (redirectResponse) {
-        current(requestId)?.responded();
-      } else if (frameId && request.method !== "GET" && request.method !== "HEAD" &&
-          allowed(request.url) && actions.size < MAX_TRACKED_WRITES) {
-        // A navigation can clear `acting` before a preceding write reaches
-        // Fetch. This event identifies that write at the time it starts.
-        let registered;
-        const gated = new Promise((resolve) => { registered = resolve; });
-        actions.set(requestId, {
-          frameId, acting, gated, registered,
-          method: request.method, url: request.url, document: type === "Document",
-        });
-        if (acting) actionWrites += 1;
-      }
-    });
-    await network.send("Page.enable");
-    await network.send("Network.enable");
+    async function watch(network) {
+      network.on("Page.frameAttached", ({ frameId }) => addFrame(frameId));
+      network.on("Page.frameDetached", ({ frameId, reason }) => {
+        if (reason !== "remove") return;
+        removeFrame(frameId);
+        if (decidingRequest?.frameId === frameId) decidingRequest.lost();
+      });
+      network.on("Page.frameNavigated", ({ frame }) => {
+        addFrame(frame.id);
+        if (withdrawQuestion && decidingRequest?.frameId === frame.id) decidingRequest.lost();
+      });
+      network.on("Network.loadingFailed", ({ requestId }) => {
+        cancelled(requestId);
+        current(requestId)?.lost();
+      });
+      network.on("Network.loadingFinished", ({ requestId }) => forget(requestId));
+      network.on("Network.responseReceived", ({ requestId }) => current(requestId)?.responded());
+      network.on("Network.requestWillBeSent", ({ requestId, frameId, request, redirectResponse, type }) => {
+        if (redirectResponse) {
+          current(requestId)?.responded();
+        } else if (frameId && request.method !== "GET" && request.method !== "HEAD" &&
+            allowed(request.url) && actions.size < MAX_TRACKED_WRITES && !actions.has(requestId)) {
+          // Capture action ownership before a later navigation can clear it.
+          let registered;
+          const gated = new Promise((resolve) => { registered = resolve; });
+          actions.set(requestId, {
+            frameId, acting, gated, registered,
+            method: request.method, url: request.url, document: type === "Document",
+          });
+          if (acting) actionWrites += 1;
+        }
+      });
+      await network.send("Page.enable");
+      await network.send("Network.enable");
+    }
+    function watchFrame(frame) {
+      if (!frame.parentFrame() || frameSessions.has(frame)) return;
+      frameSessions.add(frame);
+      // Cross-site frames have their own Network domain. Same-process frames
+      // already use the parent's session, so Playwright declines a new one.
+      const ready = context.newCDPSession(frame).then(async (network) => {
+        network.once("close", () => frameSessions.delete(frame));
+        try {
+          await watch(network);
+          const { frameTree } = await network.send("Page.getFrameTree");
+          add(frameTree);
+        } catch {
+          await network.detach().catch(() => {});
+        }
+      }).catch(() => frameSessions.delete(frame)).finally(() => attaching.delete(ready));
+      attaching.add(ready);
+    }
+    await watch(root);
     add(frameTree);
     networks.set(owner, scope);
+    owner.on("framenavigated", watchFrame);
+    for (const frame of owner.frames()) watchFrame(frame);
     owner.once("close", () => {
       if (decidingRequest?.owner === owner) decidingRequest.lost();
       for (const requestId of actions.keys()) cancelled(requestId);
       for (const frameId of frames) removeFrame(frameId);
     });
+    await Promise.all(attaching);
   } catch {
     // A page without a known CDP owner is held without an approval prompt.
   }
@@ -832,12 +857,12 @@ async function gateWrite(cdp, event, local) {
   const owner = network?.owner ?? null;
   const active = networks.get(page);
   const popup = active && popupOpeners.get(frameId) === active.main;
-  const topLevel = pageLoad && (frameId === network?.main || popup);
+  const topLevel = pageLoad && ((network && frameId === network.main) || popup);
   const action = network?.actions.get(event.networkId);
   const startedHere = action && action.frameId === frameId;
   if (startedHere) network.forget(event.networkId);
   const actedHere = startedHere ? action.acting : acting;
-  const late = pageLoad && frameId === active?.main && performance.now() < lateSubmitUntil;
+  const late = pageLoad && active && frameId === active.main && performance.now() < lateSubmitUntil;
   if (late) lateSubmitUntil = 0;
   const waitMs = questionWindow();
   // A redirect is another network request. Only an original request of a
