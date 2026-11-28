@@ -11,16 +11,23 @@
 //! entry needs a hand-made fixture are skipped.
 //!
 //! `cargo run --locked --example research_replay -- replay OUTPUT_DIR [--profile baseline|A|B]
-//!  [--repetitions N] [--question ID]... [--captures DIR] [--live] [--git-sha SHA] [--include-synthetic]`
-//! serves each capture on loopback: its listings as the Tavily provider, its
+//!  [--entry loop|chat] [--loop-turns N] [--repetitions N] [--question ID]... [--captures DIR] [--live]
+//!  [--git-sha SHA] [--include-synthetic]`
+//! serves each question only its own capture on loopback (one at a time, so
+//! two questions sharing a query or URL never see each other's evidence; a
+//! `body_file` whose bytes do not match its declared sha256 is refused before
+//! any turn): its listings as the Tavily provider, its
 //! documents as their own hosts (pinned to loopback, so `https://` captures are
 //! served as `http://`). Every other search hop is off and the URL policy holds
 //! one exact rule naming a pinned loopback URL, so a turn reads only what a
 //! replayed listing granted and nothing leaves loopback. A query or page the
 //! capture lacks is answered empty or 404 and reported as a miss; a read the
-//! capture recorded as failed is a 404 and not a miss. Turns go through the
-//! real chat route of a disposable in-process server; `--live` uses the
-//! configured local model, otherwise a scripted model.
+//! capture recorded as failed is a 404 and not a miss. Each repetition is a
+//! server-run `/loop` of `--loop-turns` turns (default 3) on a disposable
+//! in-process server, so `web.run_limits` spans its turns as #772 D4 compares;
+//! `--entry chat` sends one `/api/chat` turn instead (turn-local limits: a
+//! smoke test, not the scored comparison). `--live` uses the configured local
+//! model, otherwise a scripted model.
 //! Output: one `<profile>/<question>-r<n>.json` per run and `<profile>/manifest.json`.
 use axum::{
     extract::{Request, State},
@@ -72,7 +79,9 @@ fn profile_overlay(profile: &str) -> anyhow::Result<Vec<(&'static str, Value)>> 
 }
 
 /// A capture's documents and listings, keyed the way replayed requests arrive.
-#[derive(Default)]
+/// A replay run serves one capture at a time (the active question's), so two
+/// questions that share a query or URL never see each other's evidence.
+#[derive(Default, Clone)]
 struct Replay {
     /// Normalized query -> Tavily rows, with each URL already rewritten to `http`.
     listings: BTreeMap<String, Vec<Value>>,
@@ -119,9 +128,32 @@ fn replayed(raw: &str) -> Option<(url::Url, String, String)> {
 }
 
 impl Replay {
-    fn load(captures: &[Value], dir: &Path) -> anyhow::Result<Self> {
+    /// One capture's world. A `body_file` must carry the sha256 of its exact
+    /// bytes and match it, so a changed body is refused before any replay
+    /// (the capture file's own hash does not cover an external body).
+    fn load(capture: &Value, dir: &Path) -> anyhow::Result<Self> {
+        let mut replay = Replay::default();
+        replay.absorb(capture, dir)?;
+        replay.hosts.sort();
+        replay.hosts.dedup();
+        Ok(replay)
+    }
+
+    /// Every capture in one world: only a capture's stand-in for the live web,
+    /// where one query or URL has one answer. Never used to replay.
+    fn merged(captures: &[Value], dir: &Path) -> anyhow::Result<Self> {
         let mut replay = Replay::default();
         for capture in captures {
+            replay.absorb(capture, dir)?;
+        }
+        replay.hosts.sort();
+        replay.hosts.dedup();
+        Ok(replay)
+    }
+
+    fn absorb(&mut self, capture: &Value, dir: &Path) -> anyhow::Result<()> {
+        let replay = self;
+        {
             for listing in capture["listings"].as_array().into_iter().flatten() {
                 let rows = listing["results"]
                     .as_array()
@@ -145,7 +177,15 @@ impl Replay {
                     replayed(raw).ok_or_else(|| anyhow::anyhow!("capture document URL {raw} is not http(s)"))?;
                 let body = match (document["body"].as_str(), document["body_file"].as_str()) {
                     (Some(body), None) => body.as_bytes().to_vec(),
-                    (None, Some(name)) if !name.contains("..") && !name.contains('/') => std::fs::read(dir.join(name))?,
+                    (None, Some(name)) if !name.contains("..") && !name.contains('/') => {
+                        let bytes = std::fs::read(dir.join(name))?;
+                        let declared = document["sha256"].as_str().unwrap_or("");
+                        anyhow::ensure!(
+                            declared == sha256_bytes(&bytes),
+                            "{raw}: body_file {name} does not match its declared sha256; refusing to replay it"
+                        );
+                        bytes
+                    }
                     _ => anyhow::bail!("{raw}: exactly one of body or a plain body_file name"),
                 };
                 let status = document["status"].as_u64().unwrap_or(200) as u16;
@@ -160,9 +200,7 @@ impl Replay {
                 }
             }
         }
-        replay.hosts.sort();
-        replay.hosts.dedup();
-        Ok(replay)
+        Ok(())
     }
 }
 
@@ -243,9 +281,19 @@ async fn serve_world(replay: Replay) -> anyhow::Result<(ReplayState, SocketAddr,
 /// research quality.
 #[derive(Clone)]
 pub struct Script {
-    query: String,
+    /// The active question's query: a replay sets it before each question.
+    query: Arc<Mutex<String>>,
     /// Read this URL instead of the first listed one (tests only).
     fetch: Option<String>,
+}
+
+impl Script {
+    fn new(query: &str, fetch: Option<String>) -> Self {
+        Self {
+            query: Arc::new(Mutex::new(query.to_string())),
+            fetch,
+        }
+    }
 }
 
 async fn scripted(State(script): State<Script>, Json(request): Json<Value>) -> Json<Value> {
@@ -257,10 +305,11 @@ async fn scripted(State(script): State<Script>, Json(request): Json<Value>) -> J
     if request.get("response_format").is_some() {
         return reply(json!({"role":"assistant","content":"{}"}));
     }
-    let tools: Vec<Value> = request["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    // Only this turn's tool results: a loop turn's history holds earlier turns.
+    let messages = request["messages"].as_array().cloned().unwrap_or_default();
+    let turn_start = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+    let tools: Vec<Value> = messages[turn_start..]
+        .iter()
         .filter(|m| m["role"] == "tool")
         .filter_map(|m| serde_json::from_str(m["content"].as_str()?).ok())
         .collect();
@@ -269,14 +318,20 @@ async fn scripted(State(script): State<Script>, Json(request): Json<Value>) -> J
             "type":"function","function":{"name":name,"arguments":args.to_string()}}]})
     };
     match tools.len() {
-        0 if request.get("tools").is_some() => reply(call("web_search", json!({"query":script.query}))),
+        0 if request.get("tools").is_some() => {
+            let query = script.query.lock().unwrap().clone();
+            reply(call("web_search", json!({"query":query})))
+        }
         1 => match script.fetch.as_deref().or(tools[0]["results"][0]["url"].as_str()) {
             Some(url) => reply(call("web_fetch", json!({"url":url}))),
             None => reply(json!({"role":"assistant","content":"The replayed listing was empty."})),
         },
         _ => {
             let cited = tools.iter().find_map(|t| t["url"].as_str()).unwrap_or("no page");
-            reply(json!({"role":"assistant","content":format!("Answered from {cited}.")}))
+            // The history length varies the reply, so a loop's turns are not a stall.
+            reply(
+                json!({"role":"assistant","content":format!("Answered from {cited} after {} messages.", messages.len())}),
+            )
         }
     }
 }
@@ -464,6 +519,69 @@ impl Booted {
     }
 }
 
+impl Booted {
+    async fn get(&self, path: &str) -> anyhow::Result<Value> {
+        Ok(self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header("x-cyclaw-csrf", &self.server.csrf_token)
+            .send()
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// One server-run `/loop` on the question in a new session, polled to its
+    /// end: (start status, `{reply, run, replies}`, latency in ms). Its web
+    /// calls are charged to the run, so `web.run_limits` spans its turns.
+    async fn run_loop(&self, title: &str, question: &str, turns: u64, live: bool) -> anyhow::Result<(u16, Value, u64)> {
+        let session: Value = self
+            .post("/api/sessions", json!({"title": title}))
+            .await?
+            .json()
+            .await?;
+        let session_id = session["session_id"].as_str().unwrap_or("").to_string();
+        let started = Instant::now();
+        let response = self
+            .post(
+                "/api/loop/start",
+                json!({"session_id": session_id, "goal": question, "web_mode": "all",
+                    "max_turns": turns, "cooldown_ms": 0}),
+            )
+            .await?;
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        if status != 200 {
+            return Ok((status, body, started.elapsed().as_millis() as u64));
+        }
+        let run_id = body["run"]["run_id"].as_str().unwrap_or("").to_string();
+        let deadline = std::time::Duration::from_secs(if live { 3600 } else { 120 });
+        let run = loop {
+            let polled = self.get(&format!("/api/loop/status?run_id={run_id}")).await?;
+            anyhow::ensure!(polled["ok"] == true, "{title}: loop status refused: {polled}");
+            if polled["run"]["state"] != "running" {
+                break polled["run"].clone();
+            }
+            anyhow::ensure!(
+                started.elapsed() < deadline,
+                "{title}: loop run {run_id} did not finish in {deadline:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        let latency = started.elapsed().as_millis() as u64;
+        let transcript = self.get(&format!("/api/sessions/{session_id}")).await?;
+        let replies: Vec<Value> = transcript["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["role"] == "assistant")
+            .map(|m| m["content"].clone())
+            .collect();
+        let reply = replies.last().cloned().unwrap_or(Value::Null);
+        Ok((status, json!({"reply": reply, "run": run, "replies": replies}), latency))
+    }
+}
+
 /// Corpus questions by id, with whether each needs a hand-made fixture.
 fn corpus_questions(corpus: &Value) -> BTreeMap<String, (String, bool)> {
     corpus["questions"]
@@ -522,7 +640,7 @@ pub async fn capture(options: &CaptureOptions) -> anyhow::Result<Value> {
                 .into_iter()
                 .map(|(_, v, _)| v)
                 .collect::<Vec<_>>();
-            let replay = Replay::load(&captures, dir)?;
+            let replay = Replay::merged(&captures, dir)?;
             let hosts = replay.hosts.clone();
             let (_, address, task) = serve_world(replay).await?;
             world_task = Some(task);
@@ -607,8 +725,31 @@ pub async fn capture(options: &CaptureOptions) -> anyhow::Result<Value> {
 
 // ------------------------------------------------------------------- replay
 
+/// How each repetition reaches the model.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Entry {
+    /// A server-run `/loop` (`/api/loop/start`): `web.run_limits` spans its
+    /// turns, as #772 D4 compares. The scored entry.
+    Loop,
+    /// One `/api/chat` turn: the limits count per turn. A smoke test of the
+    /// replay path, not the D4 comparison.
+    Chat,
+}
+
+impl Entry {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Loop => "loop",
+            Self::Chat => "chat",
+        }
+    }
+}
+
 pub struct Options {
     pub output: PathBuf,
+    pub entry: Entry,
+    /// `max_turns` of each server-run loop.
+    pub loop_turns: u64,
     pub captures: PathBuf,
     pub profile: String,
     pub repetitions: usize,
@@ -660,29 +801,43 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
         .iter()
         .map(|(id, _, hash)| (id.clone(), hash.clone()))
         .collect();
-    let captures: Vec<Value> = selected.iter().map(|(_, capture, _)| capture.clone()).collect();
-    let replay = Replay::load(&captures, &options.captures)?;
-    let hosts = replay.hosts.clone();
-    let (state, address, world_task) = serve_world(replay).await?;
-    let script = (!options.live).then(|| Script {
-        query: options
-            .script_query
-            .clone()
-            .unwrap_or_else(|| captures[0]["listings"][0]["query"].as_str().unwrap_or("").to_string()),
-        fetch: options.script_fetch.clone(),
-    });
-    let booted = boot(profile_overlay(&options.profile)?, Some((address, hosts)), script).await?;
+    // Every capture is loaded (and its body files verified) before any turn
+    // runs; each question is then served only its own capture.
+    let mut worlds = Vec::new();
+    for (id, capture, _) in &selected {
+        let replay = Replay::load(capture, &options.captures).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
+        worlds.push(replay);
+    }
+    let mut hosts: Vec<String> = worlds.iter().flat_map(|w| w.hosts.clone()).collect();
+    hosts.sort();
+    hosts.dedup();
+    let (state, address, world_task) = serve_world(Replay::default()).await?;
+    let script = (!options.live).then(|| Script::new("", options.script_fetch.clone()));
+    let booted = boot(
+        profile_overlay(&options.profile)?,
+        Some((address, hosts)),
+        script.clone(),
+    )
+    .await?;
     let questions = corpus_questions(&corpus);
     let out = options.output.join(&options.profile);
     std::fs::create_dir_all(&out)?;
     let mut runs = Vec::new();
-    for (id, _, _) in &selected {
+    for ((id, capture, _), world) in selected.iter().zip(worlds) {
+        *state.replay.lock().unwrap() = world;
+        if let Some(script) = &script {
+            let query = options
+                .script_query
+                .clone()
+                .unwrap_or_else(|| capture["listings"][0]["query"].as_str().unwrap_or("").to_string());
+            *script.query.lock().unwrap() = query;
+        }
         let question = questions
             .get(id)
             .map(|(text, _)| text.clone())
             .unwrap_or_else(|| format!("What does the {id} replay capture say?"));
         for repetition in 1..=options.repetitions {
-            let record = run_one(&booted, &state, id, &question, repetition).await?;
+            let record = run_one(&booted, &state, options, id, &question, repetition).await?;
             std::fs::write(
                 out.join(format!("{id}-r{repetition}.json")),
                 serde_json::to_vec_pretty(&record)?,
@@ -713,6 +868,7 @@ const RUN_EVENTS: [&str; 8] = [
 async fn run_one(
     booted: &Booted,
     state: &ReplayState,
+    options: &Options,
     id: &str,
     question: &str,
     repetition: usize,
@@ -721,7 +877,15 @@ async fn run_one(
     let server = &booted.server;
     server.audit.flush();
     let audit_before = std::fs::read_to_string(server.audit.path()).unwrap_or_default().len();
-    let (status, reply, latency_ms) = booted.chat(&format!("{id} r{repetition}"), question).await?;
+    let title = format!("{id} r{repetition}");
+    let (status, reply, latency_ms) = match options.entry {
+        Entry::Chat => booted.chat(&title, question).await?,
+        Entry::Loop => {
+            booted
+                .run_loop(&title, question, options.loop_turns, options.live)
+                .await?
+        }
+    };
     server.audit.flush();
     let audit = std::fs::read_to_string(server.audit.path()).unwrap_or_default();
     let events: Vec<Value> = audit
@@ -739,8 +903,8 @@ async fn run_one(
         .collect();
     let served = state.served.lock().unwrap().clone();
     Ok(
-        json!({"question":id,"repetition":repetition,"status":status,"turn_latency_ms":latency_ms,
-        "reply":reply["reply"],"web_tools":tools,"audit":events,
+        json!({"question":id,"repetition":repetition,"entry":options.entry.label(),"status":status,
+        "latency_ms":latency_ms,"reply":reply["reply"],"web_tools":tools,"loop":reply.get("run"),"audit":events,
         "replay":{"searches_served":served.searches,"pages_served":served.pages,
             "captured_failures":served.captured_failures,"misses":served.misses}}),
     )
@@ -802,7 +966,14 @@ fn filled_manifest(
         "repetitions": options.repetitions,
         "identity": identity,
         "settings": settings,
-        "permissions": {"account_role":"local (accounts off in the disposable home)","web_enabled":true,"goal_web_mode":"none (a plain chat turn per question)"},
+        "permissions": {"account_role":"local (accounts off in the disposable home)","web_enabled":true,
+            "goal_web_mode":match options.entry {Entry::Loop => "all (a server-run /loop per repetition)", Entry::Chat => "none (a plain chat turn per repetition)"}},
+        "entry": options.entry.label(),
+        "budget_scope": match options.entry {
+            Entry::Loop => "run-wide: web.run_limits spans the server-run loop's turns (#772 D4)",
+            Entry::Chat => "turn-local: each /api/chat turn counts on its own; a smoke test, not the D4 comparison",
+        },
+        "loop_turns": (options.entry == Entry::Loop).then_some(options.loop_turns),
         "provider_usage": "not applicable: replay spends no provider units",
         "runs": runs.len(),
         "replay_misses": runs.iter().map(|r| r["replay"]["misses"].as_array().map_or(0, Vec::len)).sum::<usize>(),
@@ -834,6 +1005,8 @@ fn flags(rest: &[String], switches: &[&str]) -> anyhow::Result<Vec<(String, Stri
 fn parse_replay(args: &[String], fixtures: &Path) -> anyhow::Result<Options> {
     let mut options = Options {
         output: PathBuf::from(args.first().ok_or_else(usage)?),
+        entry: Entry::Loop,
+        loop_turns: 3,
         captures: fixtures.join("replay"),
         profile: "baseline".into(),
         repetitions: 3,
@@ -847,6 +1020,14 @@ fn parse_replay(args: &[String], fixtures: &Path) -> anyhow::Result<Options> {
     for (flag, value) in flags(&args[1..], &["--live", "--include-synthetic"])? {
         match flag.as_str() {
             "--profile" => options.profile = value,
+            "--entry" => {
+                options.entry = match value.as_str() {
+                    "loop" => Entry::Loop,
+                    "chat" => Entry::Chat,
+                    other => anyhow::bail!("unknown entry {other}: use loop or chat"),
+                }
+            }
+            "--loop-turns" => options.loop_turns = value.parse()?,
             "--repetitions" => options.repetitions = value.parse()?,
             "--question" => options.questions.push(value),
             "--captures" => options.captures = PathBuf::from(value),
@@ -857,6 +1038,7 @@ fn parse_replay(args: &[String], fixtures: &Path) -> anyhow::Result<Options> {
         }
     }
     anyhow::ensure!((1..=10).contains(&options.repetitions), "--repetitions must be 1 to 10");
+    anyhow::ensure!((1..=20).contains(&options.loop_turns), "--loop-turns must be 1 to 20");
     Ok(options)
 }
 
@@ -926,6 +1108,8 @@ mod tests {
     fn replay_options(output: &Path, profile: &str) -> Options {
         Options {
             output: output.into(),
+            entry: Entry::Chat,
+            loop_turns: 3,
             captures: fixtures().join("replay"),
             profile: profile.into(),
             repetitions: 1,
@@ -1084,10 +1268,7 @@ mod tests {
             questions: vec![("SYNTHETIC".into(), "What does the SYNTHETIC replay capture say?".into())],
             git_sha: "test".into(),
             world: Some(world.path().into()),
-            script: Some(Script {
-                query: "synthetic capture format".into(),
-                fetch: None,
-            }),
+            script: Some(Script::new("synthetic capture format", None)),
             synthetic: true,
         })
         .await
@@ -1140,10 +1321,7 @@ mod tests {
             questions: vec![("SYNTHETIC".into(), "What does the SYNTHETIC replay capture say?".into())],
             git_sha: "test".into(),
             world: Some(world.path().into()),
-            script: Some(Script {
-                query: "two rows".into(),
-                fetch: None,
-            }),
+            script: Some(Script::new("two rows", None)),
             synthetic: true,
         })
         .await
@@ -1192,5 +1370,135 @@ mod tests {
         for fixture in ["I6", "F4", "F6"] {
             assert!(!ids.contains(&fixture), "{fixture}");
         }
+    }
+
+    /// Two questions whose captures share a query and a URL but disagree:
+    /// each question is served only its own listing and page, so neither
+    /// question's evidence (or captured failure) reaches the other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_questions_sharing_a_url_each_replay_only_their_own_capture() {
+        if keys_set() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let listing = json!([{"provider":"tavily","query":"shared query","captured_at":"2026-11-28T00:00:00Z",
+            "results":[{"url":"https://shared.invalid/doc","title":"Shared","snippet":"one URL"}]}]);
+        let first = json!({"question":"Q1","synthetic":true,"listings":listing,"documents":[{"url":"https://shared.invalid/doc",
+            "captured_at":"2026-11-28T00:00:00Z","status":200,"content_type":"text/plain","body":"FIRST_QUESTION_BODY"}]});
+        let second = json!({"question":"Q2","synthetic":true,"listings":listing,"documents":[],
+            "failed_reads":[{"url":"https://shared.invalid/doc"}]});
+        std::fs::write(dir.path().join("q1.json"), serde_json::to_vec(&first).unwrap()).unwrap();
+        std::fs::write(dir.path().join("q2.json"), serde_json::to_vec(&second).unwrap()).unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "baseline");
+        options.captures = dir.path().into();
+        options.questions = vec!["Q1".into(), "Q2".into()];
+        let summary = run(&options, &fixtures()).await.unwrap();
+        assert_eq!(summary["misses"], 0, "{summary}");
+        let read = |id: &str| -> Value {
+            serde_json::from_slice(
+                &std::fs::read(output.path().join("baseline").join(format!("{id}-r1.json"))).unwrap(),
+            )
+            .unwrap()
+        };
+        let (q1, q2) = (read("Q1"), read("Q2"));
+        assert_eq!(q1["replay"]["pages_served"], 1, "{q1}");
+        assert_eq!(q1["web_tools"][1]["ok"], true, "{q1}");
+        assert_eq!(q2["replay"]["pages_served"], 0, "Q1's page never reaches Q2: {q2}");
+        assert_eq!(q2["replay"]["captured_failures"], 1, "{q2}");
+        assert_eq!(q2["web_tools"][1]["ok"], false, "{q2}");
+    }
+
+    /// A body_file whose bytes changed after capture (or that declares no
+    /// sha256) is refused before any turn runs, naming the file.
+    #[tokio::test]
+    async fn a_changed_body_file_is_refused_before_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("body.txt"), b"captured bytes").unwrap();
+        let declared = sha256_bytes(b"captured bytes");
+        let capture = |sha: Value| {
+            json!({"question":"SYNTHETIC","synthetic":true,"listings":[],"documents":[{"url":"https://synthetic.invalid/doc",
+                "captured_at":"2026-11-28T00:00:00Z","status":200,"content_type":"text/plain","body_file":"body.txt","sha256":sha}]})
+        };
+        assert!(Replay::load(&capture(json!(declared)), dir.path()).is_ok());
+        std::fs::write(dir.path().join("body.txt"), b"changed bytes").unwrap();
+        for sha in [json!(declared), Value::Null] {
+            let refused = Replay::load(&capture(sha), dir.path()).err().unwrap().to_string();
+            assert!(refused.contains("body.txt") && refused.contains("sha256"), "{refused}");
+        }
+        std::fs::write(
+            dir.path().join("c.json"),
+            serde_json::to_vec(&capture(json!(declared))).unwrap(),
+        )
+        .unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "baseline");
+        options.captures = dir.path().into();
+        let refused = run(&options, &fixtures()).await.unwrap_err().to_string();
+        assert!(refused.contains("does not match its declared sha256"), "{refused}");
+        assert!(!output.path().join("baseline").exists(), "nothing ran: {refused}");
+    }
+
+    /// The scored entry is a server-run loop: profile A's three searches are
+    /// spent across the run's turns, so a fourth turn's search is refused
+    /// with a run-wide `web_run_budget` event. The chat entry never is,
+    /// because each turn counts on its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_loop_entry_spends_profile_a_across_its_turns() {
+        if keys_set() {
+            return;
+        }
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "A");
+        options.entry = Entry::Loop;
+        options.loop_turns = 4;
+        run(&options, &fixtures()).await.unwrap();
+        let record = run_record(output.path(), "A");
+        assert_eq!(record["entry"], "loop", "{record}");
+        assert_eq!(record["status"], 200, "{record}");
+        assert_eq!(record["loop"]["stats"]["turns_completed"], 4, "{record}");
+        assert_eq!(record["replay"]["searches_served"], 3, "{record}");
+        let budget: Vec<&Value> = record["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "web_run_budget")
+            .collect();
+        assert!(
+            budget
+                .iter()
+                .any(|e| e["server_run"] == true && e["kind"] == "searches"),
+            "{record}"
+        );
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(output.path().join("A").join("manifest.json")).unwrap()).unwrap();
+        assert!(
+            manifest["filled"]["budget_scope"]
+                .as_str()
+                .unwrap()
+                .starts_with("run-wide"),
+            "{manifest}"
+        );
+        options.entry = Entry::Chat;
+        run(&options, &fixtures()).await.unwrap();
+        let record = run_record(output.path(), "A");
+        assert!(
+            !record["audit"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["event"] == "web_run_budget"),
+            "one turn never meets the run limit: {record}"
+        );
+    }
+
+    #[test]
+    fn replay_defaults_to_the_loop_entry() {
+        let options = parse_replay(&["out".into()], &fixtures()).unwrap();
+        assert_eq!((options.entry, options.loop_turns), (Entry::Loop, 3));
+        let options = parse_replay(&["out".into(), "--entry".into(), "chat".into()], &fixtures()).unwrap();
+        assert_eq!(options.entry, Entry::Chat);
+        assert!(parse_replay(&["out".into(), "--entry".into(), "turn".into()], &fixtures()).is_err());
+        assert!(parse_replay(&["out".into(), "--loop-turns".into(), "0".into()], &fixtures()).is_err());
     }
 }
