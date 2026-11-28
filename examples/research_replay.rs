@@ -1510,7 +1510,7 @@ mod tests {
             serde_json::from_slice(&std::fs::read(fixtures.join("synthetic-example.json")).unwrap()).unwrap();
         let replay = Replay::load(&capture, &fixtures).unwrap();
         let hosts = replay.hosts.clone();
-        let (state, address, world_task) = serve_world(replay).await.unwrap();
+        let (state, address, _world_task) = serve_world(replay).await.unwrap();
         let script = Script::new(capture["listings"][0]["query"].as_str().unwrap(), None);
         for (cap, expected_reason) in [
             (
@@ -1538,6 +1538,5 @@ mod tests {
             let served = state.served.lock().unwrap();
             assert_eq!((served.searches, served.pages), (1, 1), "{reply}");
         }
-        world_task.abort();
     }
 }
