@@ -1613,10 +1613,8 @@ mod tests {
         assert!(!output.path().join("baseline").exists(), "nothing ran: {refused}");
     }
 
-    /// The scored entry is a server-run loop: profile A's three searches are
-    /// spent across the run's turns, so a fourth turn's search is refused
-    /// with a run-wide `web_run_budget` event. The chat entry never is,
-    /// because each turn counts on its own.
+    /// Profile A spends three searches across three turns. The fourth turn
+    /// keeps the authorized evidence and offers no tools, even with time left.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_loop_entry_spends_profile_a_across_its_turns() {
         if keys_set() {
@@ -1625,23 +1623,23 @@ mod tests {
         let output = tempfile::tempdir().unwrap();
         let mut options = replay_options(output.path(), "A");
         options.entry = Entry::Loop;
-        options.loop_turns = 4;
+        options.loop_turns = 6;
         run(&options, &fixtures()).await.unwrap();
         let record = run_record(output.path(), "A");
         assert_eq!(record["entry"], "loop", "{record}");
         assert_eq!(record["status"], 200, "{record}");
         assert_eq!(record["loop"]["stats"]["turns_completed"], 4, "{record}");
+        assert_eq!(record["loop"]["reason"], "web budget spent (web.run_limits.searches)");
         assert_eq!(record["replay"]["searches_served"], 3, "{record}");
-        let budget: Vec<&Value> = record["audit"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| e["event"] == "web_run_budget")
-            .collect();
+        let events = record["audit"].as_array().unwrap();
+        let model_calls: Vec<_> = events.iter().filter(|e| e["event"] == "chat_model_call").collect();
+        assert_eq!(model_calls.last().unwrap()["tools_offered"], 0, "{record}");
         assert!(
-            budget
+            events
                 .iter()
-                .any(|e| e["server_run"] == true && e["kind"] == "searches"),
+                .rev()
+                .find(|e| e["event"] == "web_decision")
+                .is_some_and(|e| e["action"] == "answer_evidence" && e["reads"].as_u64().unwrap_or(0) > 0),
             "{record}"
         );
         let manifest: Value =
@@ -1675,5 +1673,45 @@ mod tests {
         assert_eq!(options.entry, Entry::Chat);
         assert!(parse_replay(&["out".into(), "--entry".into(), "turn".into()], &fixtures()).is_err());
         assert!(parse_replay(&["out".into(), "--loop-turns".into(), "0".into()], &fixtures()).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spending_the_read_limit_synthesizes_within_the_outer_turn_cap() {
+        if keys_set() {
+            return;
+        }
+        let fixtures = fixtures().join("replay");
+        let capture: Value =
+            serde_json::from_slice(&std::fs::read(fixtures.join("synthetic-example.json")).unwrap()).unwrap();
+        let replay = Replay::load(&capture, &fixtures).unwrap();
+        let hosts = replay.hosts.clone();
+        let (state, address, _world_task) = serve_world(replay).await.unwrap();
+        let script = Script::new(capture["listings"][0]["query"].as_str().unwrap(), None);
+        for (cap, expected_reason) in [
+            (
+                1,
+                "web budget spent (web.run_limits.reads); loop turn limit reached before synthesis",
+            ),
+            (4, "web budget spent (web.run_limits.reads)"),
+        ] {
+            *state.served.lock().unwrap() = Served::default();
+            let booted = boot(
+                vec![("web.run_limits.reads", json!(1))],
+                Some((address, hosts.clone())),
+                Some(script.clone()),
+            )
+            .await
+            .unwrap();
+            let (status, reply, _) = booted
+                .run_loop("read cap", "Read the fixture and answer", cap, false)
+                .await
+                .unwrap();
+            assert_eq!(status, 200, "{reply}");
+            assert_eq!(reply["run"]["reason"], expected_reason, "{reply}");
+            assert_eq!(reply["run"]["stats"]["turns_completed"], cap.min(2), "{reply}");
+            assert_eq!(reply["run"]["stats"]["tool_failures"], 0, "{reply}");
+            let served = state.served.lock().unwrap();
+            assert_eq!((served.searches, served.pages), (1, 1), "{reply}");
+        }
     }
 }

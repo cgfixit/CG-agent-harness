@@ -1025,6 +1025,7 @@ pub(super) async fn live_pins(state: &Arc<AppState>, owner: &str, pinned: Vec<St
 pub(crate) struct LoopTurn<'a> {
     pub goal: &'a str,
     pub sign_ins: Option<u64>,
+    pub web_synthesis: bool,
 }
 
 pub(crate) async fn chat_inner(
@@ -1113,7 +1114,11 @@ pub(crate) async fn chat_inner(
         && !req.loop_turn
         && session.goal.trim().is_empty()
         && !crate::server::web_select::could_use_web(&req.message);
-    let chat_web_mode = if offer_gated {
+    let web_synthesis = loop_turn.as_ref().is_some_and(|turn| turn.web_synthesis);
+    // Keep the evidence restore and live permission checks for synthesis,
+    // even though its prompt and request offer no web tools.
+    let web_turn = chat_web_mode.enabled() && !offer_gated;
+    let chat_web_mode = if offer_gated || web_synthesis {
         crate::server::sessions::GoalWebMode::Off
     } else {
         chat_web_mode
@@ -1454,7 +1459,7 @@ pub(crate) async fn chat_inner(
     };
     // Earlier reads from the session's ledger, for web turns only (off unless
     // web.carry_forward_sources is above 0).
-    let web_reads = if !cloud_selected && chat_tools {
+    let web_reads = if !cloud_selected && web_turn {
         crate::server::web_ledger::carried_web_reads(&web, &session, web.limits.carry_forward_sources).await
     } else {
         None
@@ -1551,7 +1556,7 @@ pub(crate) async fn chat_inner(
         };
         // A diagnostic turn runs under the same web budget (`chat_diag::run`),
         // so it is planned and compacted against it too (#1036 review).
-        let web_chat = chat_tools || diag_tools;
+        let web_chat = web_turn || diag_tools;
         // The trigger's floor counts one reply, like its projection below.
         let (threshold, limit_source) = crate::server::compaction::turn_prompt_limit(
             configured_threshold,
@@ -1792,7 +1797,7 @@ pub(crate) async fn chat_inner(
     // Compaction can take a while: the window must still allow what this turn
     // was sized for before the reply is requested, even if tuning was cleared.
     if !cloud_selected {
-        let web_total = if chat_tools || diag_tools { web.limits.total_tokens } else { 0 };
+        let web_total = if web_turn || diag_tools { web.limits.total_tokens } else { 0 };
         state
             .ensure_window_allows(&model, turn_prompt_limit, web_total, sized_tuned)
             .await
@@ -1873,7 +1878,7 @@ pub(crate) async fn chat_inner(
             })?;
         cloud_spend = Some(spend);
         (reply, Vec::new())
-    } else if chat_tools {
+    } else if web_turn {
         let active_loop = if req.loop_turn { state.loops.active_for_session(&owner, &session.session_id) } else { None };
         crate::server::chat_web::run_stream(
             &state,
