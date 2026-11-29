@@ -687,33 +687,30 @@ writes one `browser.approval` audit line (never path or body).
   `src/common/process.rs` unit tests;
   `tests/secure_portal.rs::https_bootstrap_roles_revocation_and_private_web_context`.
 
-Local `/loop` turns, console or detached, are local-only (cloud refuses
-`CLOUD_CHAT_LOOP`), need a session goal and take the loop rate limit. They reuse
-owned attachments and permitted read-only web tools; goal modes `off`/`fetch`/`all`
-restrict those tools without granting URLs, and a goal set without a mode takes
-restart-only `web.goal_web_default` (ships `all`; withhold unattended search with
-`fetch` or `off`). A goal-less console loop takes the session's last prompt as its
-goal; a turn needing compaction continues automatically.
+`/loop` requires a goal, uses the loop rate limit and refuses cloud
+(`CLOUD_CHAT_LOOP`). It reuses owned attachments and permitted web tools.
+Modes `off`/`fetch`/`all` restrict tools without granting URLs. Restart-only
+`web.goal_web_default` ships `all`. The console can take its last prompt as
+the goal. Turns resume after compaction.
 
-`POST /api/loop/start` runs those turns in a server task that outlives the
-browser; the session stores each as `Loop turn N of M.` (N counts completed
-turns), not the goal reminder. Each turn goes through `chat_inner` (`loop_turn: true`) after re-reading
-the starting account: deleted, disabled, password-pending, or no longer
-operator/admin ends the run `failed`; a role or password change mid-turn withholds its reply. `auditor` cannot start one. Start,
-stop, status and events are bound to the starting owner; a foreign run reads as
-`LOOP_RUN_NOT_FOUND`. A session holds one live run (`LOOP_IN_FLIGHT`). A run ends
-on stop, a changed or cleared session goal (`LOOP_GOAL_CHANGED`), `loop.max_turns`,
-`loop.max_total_completion_tokens`, `loop.max_failures`
-consecutive failed turns or failed web rounds, unverified `GOAL_DONE`, a
-near-repeat reply, or a web refusal every later turn would repeat. A turn waits
-(stoppable, at most two hours) for a busy model without counting a failure. Both budgets
-ship finite, 200 turns and 200,000 completion tokens (#675); `0` is an explicit
-opt-in to unlimited, and a home whose file lacks the key keeps the code fallback
-`0`. With both budgets zero, startup and transitions into unbounded on reload
-warn and audit `loop_budgets_unlimited`; unchanged or finite reloads do not.
+`POST /api/loop/start` outlives the tab. The session stores `Loop turn N of M.`
+Each `chat_inner` turn (`loop_turn: true`) re-reads the owner. Deletion, disable,
+pending password or loss of operator/admin access fails the run. Role or password
+changes mid-turn withhold replies. Start, stop, status and events are owner-bound
+(`LOOP_RUN_NOT_FOUND` for foreign runs). A session holds one run (`LOOP_IN_FLIGHT`).
+Runs end on stop, goal changes (`LOOP_GOAL_CHANGED`), `loop.max_turns`,
+`loop.max_total_completion_tokens`, `loop.max_failures` consecutive failed turns or
+web rounds, unverified `GOAL_DONE`, a near-repeat or persistent web refusal.
+A busy-model wait is stoppable and lasts at most two hours, without a failure.
+The budgets ship 200 turns and 200,000 completion tokens (#675). Zero or absent
+means unlimited. With both unlimited, startup and transitions into unbounded
+warn and audit `loop_budgets_unlimited`.
 `/api/status.loop.unbounded` is authoritative (audit is best effort); console
 `/status` and `/loop` preflight only warn.
-`loop_run_started.unbounded` describes the effective per-run caps.
+`loop_run_started.unbounded` describes the effective per-run caps. Reaching a
+configured `web.run_limits` cap schedules one final server-run turn with web
+tools withdrawn and only still-authorized evidence restored. Its reason names
+the spent web limit. Turn/token caps, cancellation and authority still apply.
 Runs live in process memory: a restart ends them without resuming, and
 `loops/<run_id>.json` is a record, not a resume point. Audits hold start and
 finish metadata, never replies.

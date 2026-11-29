@@ -920,7 +920,7 @@ async fn run_inner(
     }
     let mut evidence_changed = false;
     let mut peak_extra = 0u64;
-    let mut tools_withheld = false;
+    let mut tools_withheld = !web_mode.enabled();
     let mut initial_prompt_tools = false;
     let mut initial_extra = 0u64;
     let mut answer_now_sent = false;
