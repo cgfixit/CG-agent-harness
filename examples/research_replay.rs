@@ -14,7 +14,8 @@
 //!  [--entry loop|chat] [--loop-turns N] [--repetitions N] [--question ID]... [--captures DIR] [--live]
 //!  [--corpus FILE] [--git-sha SHA] [--include-synthetic]`
 //! serves each question only its own capture on loopback (one at a time, so
-//! two questions sharing a query or URL never see each other's evidence; a
+//! two questions sharing a query or URL never see each other's evidence;
+//! distinct origins that would become the same replay URL are refused; a
 //! `body_file` whose bytes do not match its declared sha256 is refused before
 //! any turn): its listings as the Tavily provider, its
 //! documents as their own hosts (pinned to loopback, so `https://` captures are
@@ -89,9 +90,9 @@ struct Replay {
     /// Normalized query -> Tavily rows, with each URL already rewritten to `http`.
     listings: BTreeMap<String, Vec<Value>>,
     /// (host, path and query) -> (status, content type, body).
-    documents: BTreeMap<(String, String), (u16, String, Vec<u8>)>,
+    documents: BTreeMap<ReplayKey, (u16, String, Vec<u8>)>,
     /// Reads the capture recorded as failed: replayed as 404, not as misses.
-    failures: BTreeSet<(String, String)>,
+    failures: BTreeSet<ReplayKey>,
     hosts: Vec<String>,
 }
 
@@ -113,13 +114,21 @@ fn normalized(query: &str) -> String {
     query.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// The replayed form of a captured URL: the same host, path and query over
-/// plain `http`, since the host is pinned to a loopback listener.
-fn replayed(raw: &str) -> Option<(url::Url, String, String)> {
+type ReplayKey = (String, String);
+
+struct ReplayAddress {
+    url: url::Url,
+    key: ReplayKey,
+    origin: url::Origin,
+}
+
+/// The replayed form of a captured URL and the source origin it came from.
+fn replayed(raw: &str) -> Option<ReplayAddress> {
     let mut url = url::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
+    let origin = url.origin();
     url.set_scheme("http").ok()?;
     url.set_port(None).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
@@ -127,7 +136,32 @@ fn replayed(raw: &str) -> Option<(url::Url, String, String)> {
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_string(),
     };
-    Some((url, host, path))
+    Some(ReplayAddress {
+        url,
+        key: (host, path),
+        origin,
+    })
+}
+
+#[derive(Default)]
+struct ReplayOrigins(BTreeMap<ReplayKey, (url::Origin, String)>);
+
+impl ReplayOrigins {
+    fn check(&mut self, address: &ReplayAddress, position: impl std::fmt::Display) -> anyhow::Result<()> {
+        match self.0.entry(address.key.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((address.origin.clone(), position.to_string()));
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let (origin, first_position) = entry.get();
+                anyhow::ensure!(
+                    origin == &address.origin,
+                    "replay URL collision: {first_position} and {position} have different source origins"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Replay {
@@ -136,7 +170,7 @@ impl Replay {
     /// (the capture file's own hash does not cover an external body).
     fn load(capture: &Value, dir: &Path) -> anyhow::Result<Self> {
         let mut replay = Replay::default();
-        replay.absorb(capture, dir)?;
+        replay.absorb(capture, dir, &mut ReplayOrigins::default())?;
         replay.hosts.sort();
         replay.hosts.dedup();
         Ok(replay)
@@ -146,38 +180,44 @@ impl Replay {
     /// where one query or URL has one answer. Never used to replay.
     fn merged(captures: &[Value], dir: &Path) -> anyhow::Result<Self> {
         let mut replay = Replay::default();
+        let mut origins = ReplayOrigins::default();
         for capture in captures {
-            replay.absorb(capture, dir)?;
+            replay.absorb(capture, dir, &mut origins)?;
         }
         replay.hosts.sort();
         replay.hosts.dedup();
         Ok(replay)
     }
 
-    fn absorb(&mut self, capture: &Value, dir: &Path) -> anyhow::Result<()> {
+    fn absorb(&mut self, capture: &Value, dir: &Path, origins: &mut ReplayOrigins) -> anyhow::Result<()> {
         let replay = self;
+        let id = capture["question"].as_str().unwrap_or("capture");
         {
-            for listing in capture["listings"].as_array().into_iter().flatten() {
-                let rows = listing["results"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|row| {
-                        let (url, host, _) = replayed(row["url"].as_str()?)?;
-                        replay.hosts.push(host);
-                        Some(json!({"title":row["title"],"url":url.as_str(),"content":row["snippet"],
+            for (listing_index, listing) in capture["listings"].as_array().into_iter().flatten().enumerate() {
+                let mut rows = Vec::new();
+                for (row_index, row) in listing["results"].as_array().into_iter().flatten().enumerate() {
+                    if let Some(address) = row["url"].as_str().and_then(replayed) {
+                        origins.check(
+                            &address,
+                            format_args!("{id} listings[{listing_index}].results[{row_index}]"),
+                        )?;
+                        replay.hosts.push(address.key.0);
+                        rows.push(
+                            json!({"title":row["title"],"url":address.url.as_str(),"content":row["snippet"],
                             "published_date":row.get("published_date").cloned().unwrap_or(Value::Null),
-                            "score":row.get("score").cloned().unwrap_or(Value::Null)}))
-                    })
-                    .collect();
+                            "score":row.get("score").cloned().unwrap_or(Value::Null)}),
+                        );
+                    }
+                }
                 replay
                     .listings
                     .insert(normalized(listing["query"].as_str().unwrap_or("")), rows);
             }
-            for document in capture["documents"].as_array().into_iter().flatten() {
+            for (index, document) in capture["documents"].as_array().into_iter().flatten().enumerate() {
                 let raw = document["url"].as_str().unwrap_or("");
-                let (_, host, path) =
-                    replayed(raw).ok_or_else(|| anyhow::anyhow!("capture document URL {raw} is not http(s)"))?;
+                let address =
+                    replayed(raw).ok_or_else(|| anyhow::anyhow!("{id} documents[{index}] URL requires http(s)"))?;
+                origins.check(&address, format_args!("{id} documents[{index}]"))?;
                 let body = match (document["body"].as_str(), document["body_file"].as_str()) {
                     (Some(body), None) => body.as_bytes().to_vec(),
                     (None, Some(name))
@@ -199,13 +239,14 @@ impl Replay {
                 };
                 let status = document["status"].as_u64().unwrap_or(200) as u16;
                 let content_type = document["content_type"].as_str().unwrap_or("text/plain").to_string();
-                replay.hosts.push(host.clone());
-                replay.documents.insert((host, path), (status, content_type, body));
+                replay.hosts.push(address.key.0.clone());
+                replay.documents.insert(address.key, (status, content_type, body));
             }
-            for failed in capture["failed_reads"].as_array().into_iter().flatten() {
-                if let Some((_, host, path)) = failed["url"].as_str().and_then(replayed) {
-                    replay.hosts.push(host.clone());
-                    replay.failures.insert((host, path));
+            for (index, failed) in capture["failed_reads"].as_array().into_iter().flatten().enumerate() {
+                if let Some(address) = failed["url"].as_str().and_then(replayed) {
+                    origins.check(&address, format_args!("{id} failed_reads[{index}]"))?;
+                    replay.hosts.push(address.key.0.clone());
+                    replay.failures.insert(address.key);
                 }
             }
         }
@@ -1219,10 +1260,93 @@ mod tests {
 
     #[test]
     fn a_captured_url_is_replayed_over_http_on_its_own_host() {
-        let (url, host, path) = replayed("HTTPS://Example.ORG:8443/a/b?q=1").unwrap();
-        assert_eq!(url.as_str(), "http://example.org/a/b?q=1"); // DevSkim: ignore DS137138 because this asserts the replay rewrite of a synthetic URL.
-        assert_eq!((host.as_str(), path.as_str()), ("example.org", "/a/b?q=1"));
+        let address = replayed("HTTPS://Example.ORG:8443/a/b?q=1").unwrap();
+        assert_eq!(address.url.as_str(), "http://example.org/a/b?q=1"); // DevSkim: ignore DS137138 because this asserts the replay rewrite of a synthetic URL.
+        assert_eq!(
+            (address.key.0.as_str(), address.key.1.as_str()),
+            ("example.org", "/a/b?q=1")
+        );
         assert!(replayed("ftp://example.org/").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_replay_url_collision_stops_before_any_trial_output() {
+        if keys_set() {
+            return;
+        }
+        let captures = tempfile::tempdir().unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "baseline");
+        options.captures = captures.path().into();
+        let https = "https://collision.invalid/doc";
+        let http = "http://collision.invalid/doc"; // DevSkim: ignore DS137138 because the synthetic collision is refused before dispatch.
+        let alternate = "https://collision.invalid:8443/doc";
+        let page = |url| json!({"url":url,"body":"synthetic body"});
+        let listing = |urls: &[&str]| json!([{"query":"fixture", "results":urls.iter().map(|url| json!({"url":url})).collect::<Vec<_>>()}]);
+        for (listings, documents, failures, positions) in [
+            (
+                listing(&[https, http]),
+                json!([]),
+                json!([]),
+                ["results[0]", "results[1]"],
+            ),
+            (
+                listing(&[https]),
+                json!([page(alternate)]),
+                json!([]),
+                ["results[0]", "documents[0]"],
+            ),
+            (
+                json!([]),
+                json!([page(https), page(alternate)]),
+                json!([]),
+                ["documents[0]", "documents[1]"],
+            ),
+            (
+                json!([]),
+                json!([page(https)]),
+                json!([{"url":http}]),
+                ["documents[0]", "failed_reads[0]"],
+            ),
+            (
+                listing(&[https]),
+                json!([]),
+                json!([{"url":http}]),
+                ["results[0]", "failed_reads[0]"],
+            ),
+        ] {
+            let capture = json!({"question":"SYNTHETIC","synthetic":true,"listings":listings,
+                "documents":documents,"failed_reads":failures});
+            std::fs::write(
+                captures.path().join("SYNTHETIC.json"),
+                serde_json::to_vec(&capture).unwrap(),
+            )
+            .unwrap();
+            let error = run(&options, &fixtures()).await.unwrap_err().to_string();
+            assert!(
+                error.contains("replay URL collision") && positions.iter().all(|position| error.contains(position)),
+                "{error}"
+            );
+            assert!(!output.path().join("baseline").exists());
+        }
+    }
+
+    #[test]
+    fn origin_identity_is_per_world_and_keeps_distinct_request_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = json!({"question":"Q1","listings":[{"query":"example","results":[
+            {"url":"https://collision.invalid:443/doc#section"},
+            {"url":"https://collision.invalid:8443/doc?different"}
+        ]}],"documents":[{"url":"https://collision.invalid/doc","body":"first"}]});
+        let second =
+            json!({"question":"Q2","documents":[{"url":"https://collision.invalid:8443/doc","body":"second"}]});
+        assert!(Replay::load(&first, dir.path()).is_ok());
+        assert!(Replay::load(&second, dir.path()).is_ok());
+        let refused = Replay::merged(&[first, second], dir.path()).err().unwrap().to_string();
+        assert!(
+            refused.contains("Q1 listings[0].results[0]") && refused.contains("Q2 documents[0]"),
+            "{refused}"
+        );
     }
 
     #[test]
