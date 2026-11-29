@@ -225,14 +225,14 @@ reason and terminal marker; tool calls validate before network dispatch.
 
 ### Local history compaction
 
-Local chat and loops summarize middle turns above the estimated prompt
-trigger. The goal, first user message and whole recent exchanges survive.
-Optional `chat.compact_follow_window` scales the trigger on a tuned larger
-window. Shipped defaults are a 24,000-token trigger, up to 10 recent
-messages and a 25% verbatim tail budget. That trigger is an estimate, not
-the hard limit. Summary failures keep history and calibration intact.
-`compaction.summary_max_tokens` ships 2048 (768 if absent). Uncompacted
-fallback within budget reports `compaction_skipped`.
+Local chat and loops summarize middle turns above the estimated trigger.
+The goal, first user message and recent whole exchanges survive.
+`chat.compact_follow_window` scales the trigger for tuned larger windows.
+Defaults are 24,000 tokens, up to 10 recent messages and a 25% tail budget.
+Briefs group repetitive examples and carry bounded blockquote lines from
+assistant replies as untrusted notes. `compaction.summary_max_tokens` ships
+2048 (768 if absent). Summary failures preserve history and calibration.
+Within-budget uncompacted fallback reports `compaction_skipped`.
 
 The hard limit reserves one reply for resolved Ollama with explicit
 `reasoning_effort: none` and two otherwise. Counting includes dynamic turn

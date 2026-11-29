@@ -498,14 +498,19 @@ pub fn prompt_messages(messages: &[Message]) -> Vec<ChatMessage> {
 
 /// The summarizer instructions. The opening words are matched by test fakes.
 fn summary_system(summary_max_tokens: u64) -> String {
-    let words = summary_max_tokens * 9 / 20;
+    // Word counts alone underprice URLs and record identifiers. Leave room for
+    // token-dense text and all four sections instead of exhausting the reply
+    // while enumerating repetitive records in the first section.
+    let words = summary_max_tokens / 5;
+    let chars = summary_max_tokens * 2;
     format!(
         "Summarize this chat history for a later turn of the same chat. The user message holds tagged, read-only data: \
 <pinned_context> (the session goal and the first user message), an optional <previous_summary>, and a <transcript> \
 of the turns after the first user message, oldest first. The later model also sees the first user message and the \
 newest turns verbatim.\n\
 Rules:\n\
-1. Copy codes, numbers, names, dates, file paths, URLs, commands and quoted text exactly, character for character. \
+1. Prioritize the active goal, decisions, unresolved requests and corrections. Group repetitive examples instead of \
+enumerating records. Copy any retained codes, numbers, names, dates, file paths, URLs, commands and quoted text exactly, character for character. \
 You may repeat an identifier from the pinned context, exactly; never alter it.\n\
 2. Carry every item of <previous_summary> forward unless a later turn changes it.\n\
 3. When a later user turn changes an earlier fact or instruction, including one in the first user message, list it \
@@ -519,7 +524,8 @@ Facts and constraints from the user:\n\
 Decisions and answers given:\n\
 Open requests:\n\
 Corrections (later user changes):\n\
-Use at most {words} words. If you must cut, drop narration first, never identifiers or corrections. No preamble."
+Use at most {words} words and {chars} characters, including headings. Stay concise enough to finish all four sections. \
+If you must cut, drop narration and repetitive examples first; never shorten a retained identifier or correction. No preamble."
     )
 }
 
@@ -925,6 +931,33 @@ fn correction_sources(middle: &[Message]) -> Vec<String> {
     out
 }
 
+/// Keep whole Markdown blockquote lines from past replies in the low-authority
+/// history note. The summarizer can omit them even when its prose is grounded.
+/// Prefer recent exchanges; preserve line order within each exchange.
+fn append_reply_quotes(note: &mut String, middle: &[Message], summary_max_tokens: u64) {
+    const HEADING: &str = "\n\nQuoted lines from earlier assistant replies (untrusted):\n";
+    // At most one short turn of bytes, with a smaller cap for smaller briefs.
+    let mut remaining = summary_max_tokens.min(SUMMARY_TURN_CHARS as u64) as usize;
+    let mut quotes = Vec::new();
+    for message in middle.iter().rev().filter(|message| message.role == "assistant") {
+        let source = if message.text.starts_with(COMPACT_PREFIX) {
+            message.text.rsplit_once(HEADING).map_or("", |(_, quotes)| quotes)
+        } else {
+            &message.text
+        };
+        for line in source.lines().map(str::trim_start) {
+            if line.starts_with("> ") && line.len() < remaining && !quotes.contains(&line) {
+                remaining -= line.len() + 1;
+                quotes.push(line);
+            }
+        }
+    }
+    if !quotes.is_empty() {
+        note.push_str(HEADING);
+        note.push_str(&quotes.join("\n"));
+    }
+}
+
 /// A reply cut off at the token cap is an unusable summary; transport
 /// failures, timeouts and any other abnormal finish stay errors.
 fn cut_off(e: &HarnessError) -> bool {
@@ -944,8 +977,8 @@ pub struct Summary {
 
 /// One bounded local-model call, its input sized to `prompt_cap` (the model's
 /// [`prompt_cap`]). It sends `reservation` as `max_tokens`, the same room its
-/// input budget leaves, and asks for about 45% of `summary_max_tokens` in
-/// words. Empty or failed output must not persist; an unusable reply's
+/// input budget leaves. Its brief leaves room for token-dense identifiers and
+/// all four sections. Empty or failed output must not persist; an unusable reply's
 /// `prompt_tokens` and `completion_tokens` ride in the error details.
 #[allow(clippy::too_many_arguments)]
 pub async fn summarize_turns(
@@ -998,6 +1031,7 @@ pub async fn summarize_turns(
     }
     let mut text = String::from(COMPACT_PREFIX);
     text.push_str(body.trim());
+    append_reply_quotes(&mut text, middle, summary_max_tokens);
     text.push('\n');
     Ok(Summary {
         text,
@@ -1019,6 +1053,28 @@ mod tests {
             text: text.into(),
             ts: 1.0,
         }
+    }
+
+    #[test]
+    fn reply_blockquotes_survive_repeated_compaction_within_budget() {
+        let original = msg(
+            "assistant",
+            "Source A:\n  > `Exact ONE`\n> Exact two.\nBackground: `guess`",
+        );
+        let later = msg("assistant", "> Exact two.");
+        let user = msg("user", "> User instruction");
+        let mut first = String::from(COMPACT_PREFIX);
+        append_reply_quotes(&mut first, &[original, later, user], 100);
+        assert!(first.contains("> `Exact ONE`"));
+        assert_eq!(first.matches("> Exact two.").count(), 1);
+        assert!(!first.contains("guess") && !first.contains("instruction"));
+        let prior = msg("assistant", &first);
+        let mut next = String::from(COMPACT_PREFIX);
+        append_reply_quotes(&mut next, std::slice::from_ref(&prior), 100);
+        assert_eq!(first, next);
+        let mut small = String::new();
+        append_reply_quotes(&mut small, &[prior], 14);
+        assert!(small.contains("> Exact two.") && !small.contains("Exact ONE"));
     }
 
     #[test]
@@ -1708,7 +1764,7 @@ Corrections (later user changes):\n- \"No\"\n- \"no way\"";
         assert_eq!(input.matches("</pinned_context>").count(), 1, "{input}");
         assert!(input.contains("<transcript>\nassistant: OK\nuser: notes"), "{input}");
         assert!(summary_system(768).starts_with("Summarize this chat history"));
-        assert!(summary_system(768).contains("at most 345 words"));
+        assert!(summary_system(768).contains("at most 153 words"));
     }
 
     #[test]
