@@ -5,10 +5,10 @@
   "repetitions": {
     "min": 3,
     "rule": "Declared before the baseline runs. Baseline and candidate run the same count on the same replay inputs; no run is added after any candidate result is seen.",
-    "variability_rule": null,
-    "pending_on": "operator approval of a variability rule before the baseline runs"
+    "variability_rule": "Run three repeats in each arm. If any baseline label metric has spread above 0.2, add two repeats to every arm before scoring any candidate."
   },
   "thresholds": {
+    "rule": "Coverage and support may fall by at most the baseline spread d. Every provenance row must match exactly. Web calls or provider units must fall by the predeclared percentage.",
     "values": null,
     "pending_on": "operator approval after the baseline and before any candidate is scored"
   },
@@ -21,12 +21,12 @@
     {"field": "harness_git_sha", "how": "git rev-parse HEAD of the built tree"},
     {"field": "binary_sha256", "how": "sha256 of the cgagentharness binary that served the run"},
     {"field": "config_sha256", "how": "sha256 of the run home's config.yaml"},
-    {"field": "web_policy_sha256", "how": "sha256 of the run home's data/tools/web_allowlist.json"},
-    {"field": "corpus_sha256", "how": "sha256 of tests/fixtures/research-baseline/corpus.json at the frozen version"},
+    {"field": "web_policy_sha256", "how": "sha256 of tools/web_allowlist.json in the run home"},
+    {"field": "corpus_sha256", "how": "sha256 of the chosen corpus file, pinned to the approved frozen version for scoring"},
     {"field": "provenance_sha256", "how": "sha256 of tests/fixtures/research-baseline/provenance.json"},
     {"field": "replay_sha256", "how": "sha256 of each replay capture the run served, by question id"},
-    {"field": "home", "how": "a disposable CGAGENTHARNESS_HOME created for the run, never the operator's"},
-    {"field": "cache_state", "how": "empty at start: no data/web cache carried from another run"}
+    {"field": "home", "how": "a new disposable CGAGENTHARNESS_HOME for each trial"},
+    {"field": "cache_state", "how": "empty at the start of each trial"}
   ],
   "settings": [
     "models.local_llm.max_tokens",
@@ -71,7 +71,7 @@
   },
   "replay": {
     "format": "one capture file per question under replay/, named <question id>.json: question, captured_at, listings (provider, query, captured_at, results of url, title, snippet) and documents (url, captured_at, status, content_type, and an inline body or a body_file with the sha256 of its exact bytes). An inline body is pinned by the capture's own replay_sha256",
-    "rule": "Baseline and candidate are served the same capture files. A changed capture is a new replay_sha256 and a new baseline"
+    "rule": "Baseline and candidate use the same complete capture set. A changed capture requires a new baseline. A replay miss is missing evidence, not a real empty search or failed read."
   },
   "metrics": [
     {"name": "tools_offered", "source": "audit", "event": "chat_model_call", "field": "tools_offered"},
