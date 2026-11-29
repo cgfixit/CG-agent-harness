@@ -118,11 +118,11 @@ The tool loop reserves room for definitions, a reply, restored evidence and
 minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
 Tool hops can answer directly. The goal digest is separately bounded. First-call
-usage calibrates the estimate, restored evidence included. Auto-tuning
-tightens below 32,768. Trial settings ship off: `web.run_limits` caps a
-run's searches and reads, each counted before it runs (`WEB_RUN_BUDGET`);
-`web.tool_offer: when_asked` and `web.typed_selection` (`web_select`) are
-described in [config](../assets/config.default.yaml). Verify the loaded window in [Models](MODELS.md).
+usage calibrates the estimate, including restored evidence. Auto-tuning tightens
+below 32,768. Off by default, `web.run_limits` counts searches and reads before
+dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
+reserve one answer turn within their caps. See [config](../assets/config.default.yaml)
+for `when_asked` and `web_select`. Verify the loaded window in [Models](MODELS.md).
 Standalone research discovery (shipped 1,200 seconds) and synthesis
 (shipped 1,800 seconds) have separate deadlines; discovery also bounds
 pages, bytes, per-origin reads and time. Account, URL policy and

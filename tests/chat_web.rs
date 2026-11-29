@@ -3605,13 +3605,13 @@ async fn run_limits_count_failed_and_repeated_calls_before_they_run() {
 }
 
 /// #772 D4: a server-run `/loop` spends `web.run_limits` across its turns.
-/// Turn 1's search spends the one search; turn 2's is `WEB_RUN_BUDGET`, and
-/// the model is handed that refusal instead of a second listing.
+/// The first attempt spends the one search. A second call in that batch is
+/// refused, then the loop runs one tools-off answer turn and stops.
 #[tokio::test]
 async fn a_server_loop_run_spends_its_run_limits_across_turns() {
     let (address, _reads, task) = listing_fixture().await;
-    let refused = Arc::new(AtomicBool::new(false));
-    let saw = refused.clone();
+    let synthesized = Arc::new(AtomicBool::new(false));
+    let saw = synthesized.clone();
     let model_router = common::ollama_router()
         .route(
             "/v1/models",
@@ -3627,15 +3627,13 @@ async fn a_server_loop_run_spends_its_run_limits_across_turns() {
                     let second = messages.iter().any(|m| {
                         m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("Loop turn 2"))
                     });
-                    if second
-                        && results
-                            .iter()
-                            .any(|m| m["content"].as_str().is_some_and(|c| c.contains("WEB_RUN_BUDGET")))
-                    {
-                        saw.store(true, Ordering::SeqCst);
-                    }
-                    Json(if results.is_empty() {
-                        tool_call_reply("web_search", r#"{"query":"listed page"}"#, "loop_search")
+                    Json(if second {
+                        let tools_off = body["tools"].as_array().is_none_or(Vec::is_empty);
+                        saw.store(tools_off && results.is_empty(), Ordering::SeqCst);
+                        common::ok_reply("Final answer from the evidence already gathered.", 10, 3)
+                    } else if results.is_empty() {
+                        let call = ("web_search", r#"{"query":"listed page"}"#);
+                        tool_batch(&[call, call])
                     } else {
                         common::ok_reply("Noted.", 10, 3)
                     })
@@ -3666,7 +3664,7 @@ async fn a_server_loop_run_spends_its_run_limits_across_turns() {
     let (status, started) = s
         .post_json(
             "/api/loop/start",
-            json!({"session_id":sid, "max_turns":2, "cooldown_ms":0}),
+            json!({"session_id":sid, "max_turns":4, "cooldown_ms":0}),
         )
         .await;
     assert_eq!(status, 200, "{started}");
@@ -3674,13 +3672,16 @@ async fn a_server_loop_run_spends_its_run_limits_across_turns() {
     let mut run = Value::Null;
     for _ in 0..400 {
         run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
-        if run["stats"]["turns_completed"] == 2 {
+        if run["state"] != "running" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(run["stats"]["turns_completed"], 2, "{run}");
-    assert!(refused.load(Ordering::SeqCst), "turn 2's search was refused, not run");
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(run["reason"], "web budget spent (web.run_limits.searches)", "{run}");
+    assert_eq!(run["stats"]["tool_failures"], 0, "{run}");
+    assert!(synthesized.load(Ordering::SeqCst), "turn 2 received no tools");
     let audit = s.audit_log();
     let refusals: Vec<Value> = audit
         .lines()

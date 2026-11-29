@@ -12,7 +12,7 @@
 //!
 //! `cargo run --locked --example research_replay -- replay OUTPUT_DIR [--profile baseline|A|B]
 //!  [--entry loop|chat] [--loop-turns N] [--repetitions N] [--question ID]... [--captures DIR] [--live]
-//!  [--git-sha SHA] [--include-synthetic]`
+//!  [--corpus FILE] [--git-sha SHA] [--include-synthetic]`
 //! serves each question only its own capture on loopback (one at a time, so
 //! two questions sharing a query or URL never see each other's evidence; a
 //! `body_file` whose bytes do not match its declared sha256 is refused before
@@ -23,12 +23,15 @@
 //! replayed listing granted and nothing leaves loopback. A query or page the
 //! capture lacks is answered empty or 404 and reported as a miss; a read the
 //! capture recorded as failed is a 404 and not a miss. Each repetition is a
-//! server-run `/loop` of `--loop-turns` turns (default 3) on a disposable
+//! server-run `/loop` of `--loop-turns` turns (default 3) in a fresh home on a disposable
 //! in-process server, so `web.run_limits` spans its turns as #772 D4 compares;
 //! `--entry chat` sends one `/api/chat` turn instead (turn-local limits: a
 //! smoke test, not the scored comparison). `--live` uses the configured local
 //! model, otherwise a scripted model.
+//! With no question filter, replay expects every ID from the chosen corpus.
+//! `--question` selects a diagnostic subset; `--include-synthetic` permits test fixtures.
 //! Output: one `<profile>/<question>-r<n>.json` per run and `<profile>/manifest.json`.
+//! Use a fresh profile output directory for each invocation.
 use axum::{
     extract::{Request, State},
     response::{IntoResponse, Response},
@@ -177,7 +180,13 @@ impl Replay {
                     replayed(raw).ok_or_else(|| anyhow::anyhow!("capture document URL {raw} is not http(s)"))?;
                 let body = match (document["body"].as_str(), document["body_file"].as_str()) {
                     (Some(body), None) => body.as_bytes().to_vec(),
-                    (None, Some(name)) if !name.contains("..") && !name.contains('/') => {
+                    (None, Some(name))
+                        if !name.contains(['/', '\\'])
+                            && matches!(
+                                Path::new(name).components().next(),
+                                Some(std::path::Component::Normal(_))
+                            ) =>
+                    {
                         let bytes = std::fs::read(dir.join(name))?;
                         let declared = document["sha256"].as_str().unwrap_or("");
                         anyhow::ensure!(
@@ -259,7 +268,7 @@ async fn page(State(state): State<ReplayState>, request: Request) -> Response {
 }
 
 /// Serve `replay` on loopback: Tavily at `TAVILY_HOST`, every other host's pages.
-async fn serve_world(replay: Replay) -> anyhow::Result<(ReplayState, SocketAddr, tokio::task::JoinHandle<()>)> {
+async fn serve_world(replay: Replay) -> anyhow::Result<(ReplayState, SocketAddr, tokio::task::JoinSet<()>)> {
     let state = ReplayState {
         replay: Arc::new(Mutex::new(replay)),
         served: Arc::default(),
@@ -270,7 +279,8 @@ async fn serve_world(replay: Replay) -> anyhow::Result<(ReplayState, SocketAddr,
         .route("/search", post(tavily))
         .fallback(page)
         .with_state(state.clone());
-    let task = tokio::spawn(async move {
+    let mut task = tokio::task::JoinSet::new();
+    task.spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
     Ok((state, address, task))
@@ -578,7 +588,11 @@ impl Booted {
             .map(|m| m["content"].clone())
             .collect();
         let reply = replies.last().cloned().unwrap_or(Value::Null);
-        Ok((status, json!({"reply": reply, "run": run, "replies": replies}), latency))
+        Ok((
+            status,
+            json!({"reply": reply, "run": run, "replies": replies, "web_sources":transcript["web_sources"]}),
+            latency,
+        ))
     }
 }
 
@@ -636,9 +650,9 @@ pub async fn capture(options: &CaptureOptions) -> anyhow::Result<Value> {
             if let Some(key) = PROVIDER_KEYS.iter().find(|key| std::env::var_os(key).is_some()) {
                 anyhow::bail!("{key} is set in this environment and would be sent to the stand-in endpoint; unset it");
             }
-            let captures = read_captures(dir, &[], true)?
-                .into_iter()
-                .map(|(_, v, _)| v)
+            let captures = read_captures(dir, true)?
+                .into_values()
+                .map(|(v, _)| v)
                 .collect::<Vec<_>>();
             let replay = Replay::merged(&captures, dir)?;
             let hosts = replay.hosts.clone();
@@ -717,9 +731,7 @@ pub async fn capture(options: &CaptureOptions) -> anyhow::Result<Value> {
         );
     }
     drop(booted);
-    if let Some(task) = world_task {
-        task.abort();
-    }
+    drop(world_task);
     Ok(json!({"captured":written}))
 }
 
@@ -751,6 +763,7 @@ pub struct Options {
     /// `max_turns` of each server-run loop.
     pub loop_turns: u64,
     pub captures: PathBuf,
+    pub corpus: PathBuf,
     pub profile: String,
     pub repetitions: usize,
     pub questions: Vec<String>,
@@ -763,15 +776,11 @@ pub struct Options {
     pub script_fetch: Option<String>,
 }
 
-/// (id, capture, sha256 of its file) for each selected capture in `dir`.
-fn read_captures(
-    dir: &Path,
-    questions: &[String],
-    include_synthetic: bool,
-) -> anyhow::Result<Vec<(String, Value, String)>> {
+/// Capture and sha256 of its file for each eligible, unique question ID.
+fn read_captures(dir: &Path, include_synthetic: bool) -> anyhow::Result<BTreeMap<String, (Value, String)>> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|entry| entry.file_name());
-    let mut captures = Vec::new();
+    let mut captures = BTreeMap::new();
     for entry in entries {
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "json") {
@@ -779,11 +788,23 @@ fn read_captures(
         }
         let text = std::fs::read(&path)?;
         let capture: Value = serde_json::from_slice(&text)?;
-        let id = capture["question"].as_str().unwrap_or("").to_string();
-        let wanted = questions.is_empty() || questions.contains(&id);
-        if wanted && (capture["synthetic"] != true || include_synthetic) {
-            captures.push((id, capture, sha256_bytes(&text)));
+        if capture["synthetic"] == true && !include_synthetic {
+            continue;
         }
+        let id = capture["question"].as_str().unwrap_or("").to_string();
+        anyhow::ensure!(
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
+            "invalid replay question ID in {}",
+            path.display()
+        );
+        anyhow::ensure!(
+            captures.insert(id.clone(), (capture, sha256_bytes(&text))).is_none(),
+            "duplicate replay capture for {id}"
+        );
     }
     Ok(captures)
 }
@@ -793,10 +814,41 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     if let Some(key) = PROVIDER_KEYS.iter().find(|key| std::env::var_os(key).is_some()) {
         anyhow::bail!("{key} is set in this environment and would be sent to the replay endpoint; unset it");
     }
-    let corpus_text = std::fs::read_to_string(fixtures.join("corpus.json"))?;
+    let corpus_text = std::fs::read_to_string(&options.corpus)?;
     let corpus: Value = serde_json::from_str(&corpus_text)?;
-    let selected = read_captures(&options.captures, &options.questions, options.include_synthetic)?;
-    anyhow::ensure!(!selected.is_empty(), "no replay capture matches the selection");
+    let questions = corpus_questions(&corpus);
+    let mut captures = read_captures(&options.captures, options.include_synthetic)?;
+    anyhow::ensure!(!captures.is_empty(), "no replay capture matches the selection");
+    let full_corpus = options.questions.is_empty() && !options.include_synthetic;
+    let ids: Vec<_> = if full_corpus {
+        anyhow::ensure!(
+            !questions.is_empty()
+                && corpus["questions"]
+                    .as_array()
+                    .is_some_and(|rows| rows.len() == questions.len()),
+            "corpus must contain unique, valid questions"
+        );
+        anyhow::ensure!(
+            captures.keys().all(|id| questions.contains_key(id)),
+            "unexpected replay captures outside the corpus"
+        );
+        questions.keys().cloned().collect()
+    } else if options.questions.is_empty() {
+        captures.keys().cloned().collect()
+    } else {
+        options.questions.clone()
+    };
+    let mut selected = Vec::new();
+    for id in ids {
+        anyhow::ensure!(
+            options.include_synthetic || questions.contains_key(&id),
+            "question {id} is outside the corpus"
+        );
+        let (capture, hash) = captures
+            .remove(&id)
+            .ok_or_else(|| anyhow::anyhow!("missing or repeated replay question {id}"))?;
+        selected.push((id, capture, hash));
+    }
     let capture_hashes: BTreeMap<_, _> = selected
         .iter()
         .map(|(id, _, hash)| (id.clone(), hash.clone()))
@@ -811,18 +863,18 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     let mut hosts: Vec<String> = worlds.iter().flat_map(|w| w.hosts.clone()).collect();
     hosts.sort();
     hosts.dedup();
-    let (state, address, world_task) = serve_world(Replay::default()).await?;
+    let (state, address, _world_task) = serve_world(Replay::default()).await?;
     let script = (!options.live).then(|| Script::new("", options.script_fetch.clone()));
-    let booted = boot(
-        profile_overlay(&options.profile)?,
-        Some((address, hosts)),
-        script.clone(),
-    )
-    .await?;
-    let questions = corpus_questions(&corpus);
+    let mut overlay = profile_overlay(&options.profile)?;
+    // This replay-only allowance exceeds even 20 turns with 30 web calls each.
+    // Each trial still exercises D4 and uses a separate cache, ledger and home.
+    overlay.push(("web.search.tavily_units_per_day", json!(1000)));
     let out = options.output.join(&options.profile);
-    std::fs::create_dir_all(&out)?;
+    std::fs::create_dir_all(&options.output)?;
+    std::fs::create_dir(&out)
+        .map_err(|err| anyhow::anyhow!("creating fresh replay output {}: {err}", out.display()))?;
     let mut runs = Vec::new();
+    let mut manifest = None;
     for ((id, capture, _), world) in selected.iter().zip(worlds) {
         *state.replay.lock().unwrap() = world;
         if let Some(script) = &script {
@@ -837,24 +889,45 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
             .map(|(text, _)| text.clone())
             .unwrap_or_else(|| format!("What does the {id} replay capture say?"));
         for repetition in 1..=options.repetitions {
+            let booted = boot(overlay.clone(), Some((address, hosts.clone())), script.clone()).await?;
             let record = run_one(&booted, &state, options, id, &question, repetition).await?;
             std::fs::write(
                 out.join(format!("{id}-r{repetition}.json")),
                 serde_json::to_vec_pretty(&record)?,
             )?;
             runs.push(record);
+            if manifest.is_none() {
+                manifest = Some(filled_manifest(
+                    fixtures,
+                    options,
+                    &booted,
+                    &corpus_text,
+                    &capture_hashes,
+                )?);
+            }
         }
     }
-    let manifest = filled_manifest(fixtures, options, &booted, &corpus_text, &capture_hashes, &runs)?;
+    let mut manifest = manifest.ok_or_else(|| anyhow::anyhow!("no replay trials ran"))?;
+    let misses = runs
+        .iter()
+        .map(|r| r["replay"]["misses"].as_array().map_or(0, Vec::len))
+        .sum::<usize>();
+    let incomplete = runs.iter().filter(|r| r["replay_complete"] != true).count();
+    manifest["filled"]["runs"] = json!(runs.len());
+    manifest["filled"]["replay_misses"] = json!(misses);
+    manifest["filled"]["incomplete_runs"] = json!(incomplete);
+    manifest["filled"]["full_corpus"] = json!(full_corpus);
     std::fs::write(out.join("manifest.json"), serde_json::to_vec_pretty(&manifest)?)?;
-    drop(booted);
-    world_task.abort();
-    Ok(json!({"profile":options.profile,"runs":runs.len(),
-        "misses":runs.iter().map(|r| r["replay"]["misses"].as_array().map_or(0, Vec::len)).sum::<usize>()}))
+    anyhow::ensure!(
+        !full_corpus || !options.live || options.entry != Entry::Loop || incomplete == 0,
+        "{incomplete} replay trials had incomplete evidence or failed; inspect {} before scoring",
+        out.display()
+    );
+    Ok(json!({"profile":options.profile,"runs":runs.len(),"misses":misses,"incomplete_runs":incomplete}))
 }
 
 /// The audit events a run's manifest metrics read.
-const RUN_EVENTS: [&str; 8] = [
+const RUN_EVENTS: [&str; 10] = [
     "chat_model_call",
     "chat_web_turn",
     "web_decision",
@@ -863,6 +936,8 @@ const RUN_EVENTS: [&str; 8] = [
     "web_run_budget",
     "web_select",
     "loop_run_finished",
+    "chat_session_compacted",
+    "chat_compaction_skipped",
 ];
 
 async fn run_one(
@@ -902,11 +977,27 @@ async fn run_one(
         .map(|t| json!({"tool":t["tool"],"ok":t["ok"],"code":t["code"],"target":t["target"]}))
         .collect();
     let served = state.served.lock().unwrap().clone();
+    let web_turns: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "chat_web_turn")
+        .collect();
+    let quota_refusals = events
+        .iter()
+        .filter(|event| event["event"] == "web_units_refused")
+        .count();
+    let completed = if options.entry == Entry::Loop {
+        reply["run"]["state"] == "done"
+    } else {
+        reply["reply"].is_string()
+    };
+    let replay_complete = status == 200 && completed && quota_refusals == 0 && served.misses.is_empty();
     Ok(
         json!({"question":id,"repetition":repetition,"entry":options.entry.label(),"status":status,
-        "latency_ms":latency_ms,"reply":reply["reply"],"web_tools":tools,"loop":reply.get("run"),"audit":events,
+        "latency_ms":latency_ms,"reply":reply["reply"],"replies":reply["replies"],"web_tools":tools,
+        "web_turns":web_turns,"web_sources":reply["web_sources"],"loop":reply.get("run"),"audit":events,
+        "replay_complete":replay_complete,
         "replay":{"searches_served":served.searches,"pages_served":served.pages,
-            "captured_failures":served.captured_failures,"misses":served.misses}}),
+            "captured_failures":served.captured_failures,"quota_refusals":quota_refusals,"misses":served.misses}}),
     )
 }
 
@@ -916,7 +1007,6 @@ fn filled_manifest(
     booted: &Booted,
     corpus_text: &str,
     capture_hashes: &BTreeMap<String, String>,
-    runs: &[Value],
 ) -> anyhow::Result<Value> {
     let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(fixtures.join("manifest.json"))?)?;
     let file_hash = |name: &str| std::fs::read(fixtures.join(name)).map(|b| sha256_bytes(&b)).ok();
@@ -946,8 +1036,8 @@ fn filled_manifest(
         "corpus_sha256": sha256_bytes(corpus_text.as_bytes()),
         "provenance_sha256": file_hash("provenance.json"),
         "replay_sha256": capture_hashes,
-        "home": "disposable tempdir, removed after the run",
-        "cache_state": "empty at start",
+        "home": "separate disposable tempdir for each trial",
+        "cache_state": "empty at the start of each trial",
     });
     let settings: serde_json::Map<String, Value> = manifest["settings"]
         .as_array()
@@ -974,9 +1064,7 @@ fn filled_manifest(
             Entry::Chat => "turn-local: each /api/chat turn counts on its own; a smoke test, not the D4 comparison",
         },
         "loop_turns": (options.entry == Entry::Loop).then_some(options.loop_turns),
-        "provider_usage": "not applicable: replay spends no provider units",
-        "runs": runs.len(),
-        "replay_misses": runs.iter().map(|r| r["replay"]["misses"].as_array().map_or(0, Vec::len)).sum::<usize>(),
+        "provider_usage": "loopback fixture allowance only; no external provider units",
     });
     Ok(manifest)
 }
@@ -1008,6 +1096,7 @@ fn parse_replay(args: &[String], fixtures: &Path) -> anyhow::Result<Options> {
         entry: Entry::Loop,
         loop_turns: 3,
         captures: fixtures.join("replay"),
+        corpus: fixtures.join("corpus.json"),
         profile: "baseline".into(),
         repetitions: 3,
         questions: vec![],
@@ -1031,6 +1120,7 @@ fn parse_replay(args: &[String], fixtures: &Path) -> anyhow::Result<Options> {
             "--repetitions" => options.repetitions = value.parse()?,
             "--question" => options.questions.push(value),
             "--captures" => options.captures = PathBuf::from(value),
+            "--corpus" => options.corpus = PathBuf::from(value),
             "--git-sha" => options.git_sha = value,
             "--live" => options.live = true,
             "--include-synthetic" => options.include_synthetic = true,
@@ -1111,6 +1201,7 @@ mod tests {
             entry: Entry::Chat,
             loop_turns: 3,
             captures: fixtures().join("replay"),
+            corpus: fixtures().join("corpus.json"),
             profile: profile.into(),
             repetitions: 1,
             questions: vec!["SYNTHETIC".into()],
@@ -1225,10 +1316,11 @@ mod tests {
         );
         assert_eq!(record["replay"]["pages_served"], 0, "{record}");
         options.script_query = None;
+        options.output = output.path().join("unlisted-url");
         options.script_fetch = Some("https://example.com/not-listed".into());
         let summary = run(&options, &fixtures()).await.unwrap();
         assert_eq!(summary["misses"], 0, "refused before any request: {summary}");
-        let record = run_record(output.path(), "baseline");
+        let record = run_record(&options.output, "baseline");
         let fetch = &record["web_tools"][1];
         assert_eq!(fetch["ok"], false, "{record}");
         assert_eq!(fetch["code"], "WEB_HOST_DENIED", "{record}");
@@ -1245,6 +1337,81 @@ mod tests {
         options.include_synthetic = false;
         let refused = run(&options, &fixtures()).await.unwrap_err().to_string();
         assert!(refused.contains("no replay capture"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_partial_or_duplicate_cohort_is_refused_before_creating_output() {
+        if keys_set() {
+            return;
+        }
+        let captures = tempfile::tempdir().unwrap();
+        let mut fixture: Value =
+            serde_json::from_slice(&std::fs::read(fixtures().join("replay/synthetic-example.json")).unwrap()).unwrap();
+        fixture["question"] = json!("I1");
+        fixture["synthetic"] = json!(false);
+        let fixture = serde_json::to_vec(&fixture).unwrap();
+        std::fs::write(captures.path().join("I1.json"), &fixture).unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "baseline");
+        options.captures = captures.path().into();
+        options.include_synthetic = false;
+        for selected in [vec![], vec!["I1".into(), "I2".into()]] {
+            options.questions = selected;
+            let refusal = run(&options, &fixtures()).await.unwrap_err().to_string();
+            assert!(refusal.contains("missing or repeated replay question"), "{refusal}");
+            assert!(!output.path().join("baseline").exists());
+        }
+        std::fs::write(captures.path().join("duplicate.json"), fixture).unwrap();
+        let refusal = run(&options, &fixtures()).await.unwrap_err().to_string();
+        assert!(refusal.contains("duplicate replay capture for I1"), "{refusal}");
+        assert!(!output.path().join("baseline").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_loops_do_not_inherit_a_fixture_quota_and_keep_turn_receipts() {
+        if keys_set() {
+            return;
+        }
+        let captures = tempfile::tempdir().unwrap();
+        let mut fixture: Value =
+            serde_json::from_slice(&std::fs::read(fixtures().join("replay/synthetic-example.json")).unwrap()).unwrap();
+        let ids = ["I1", "I2", "I3", "I4"].map(str::to_string);
+        for id in &ids {
+            fixture["question"] = json!(id);
+            std::fs::write(
+                captures.path().join(format!("{id}.json")),
+                serde_json::to_vec(&fixture).unwrap(),
+            )
+            .unwrap();
+        }
+        let output = tempfile::tempdir().unwrap();
+        let mut options = replay_options(output.path(), "baseline");
+        options.captures = captures.path().into();
+        options.entry = Entry::Loop;
+        options.loop_turns = 1;
+        options.repetitions = 8;
+        for (label, order) in [
+            ("forward", ids.to_vec()),
+            ("reverse", ids.iter().rev().cloned().collect()),
+        ] {
+            options.output = output.path().join(label);
+            options.questions = order;
+            let summary = run(&options, &fixtures()).await.unwrap();
+            assert_eq!(
+                (summary["runs"].as_u64(), summary["incomplete_runs"].as_u64()),
+                (Some(32), Some(0))
+            );
+            for id in &ids {
+                for repetition in 1..=options.repetitions {
+                    let path = options.output.join("baseline").join(format!("{id}-r{repetition}.json"));
+                    let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                    assert_eq!(record["replay"]["searches_served"], 1, "{record}");
+                    assert_eq!(record["replay"]["pages_served"], 1, "{record}");
+                    assert_eq!(record["web_turns"][0]["calls"], 2, "{record}");
+                    assert_eq!(record["web_sources"].as_array().unwrap().len(), 2, "{record}");
+                }
+            }
+        }
     }
 
     /// Capture, then replay what was captured: the synthetic capture stands in
@@ -1421,6 +1588,13 @@ mod tests {
                 "captured_at":"2026-11-28T00:00:00Z","status":200,"content_type":"text/plain","body_file":"body.txt","sha256":sha}]})
         };
         assert!(Replay::load(&capture(json!(declared)), dir.path()).is_ok());
+        let mut nested = capture(json!(declared));
+        nested["documents"][0]["body_file"] = json!("nested/body.txt");
+        assert!(Replay::load(&nested, dir.path())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("plain body_file name"));
         std::fs::write(dir.path().join("body.txt"), b"changed bytes").unwrap();
         for sha in [json!(declared), Value::Null] {
             let refused = Replay::load(&capture(sha), dir.path()).err().unwrap().to_string();
@@ -1439,10 +1613,8 @@ mod tests {
         assert!(!output.path().join("baseline").exists(), "nothing ran: {refused}");
     }
 
-    /// The scored entry is a server-run loop: profile A's three searches are
-    /// spent across the run's turns, so a fourth turn's search is refused
-    /// with a run-wide `web_run_budget` event. The chat entry never is,
-    /// because each turn counts on its own.
+    /// Profile A spends three searches across three turns. The fourth turn
+    /// keeps the authorized evidence and offers no tools, even with time left.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_loop_entry_spends_profile_a_across_its_turns() {
         if keys_set() {
@@ -1451,23 +1623,23 @@ mod tests {
         let output = tempfile::tempdir().unwrap();
         let mut options = replay_options(output.path(), "A");
         options.entry = Entry::Loop;
-        options.loop_turns = 4;
+        options.loop_turns = 6;
         run(&options, &fixtures()).await.unwrap();
         let record = run_record(output.path(), "A");
         assert_eq!(record["entry"], "loop", "{record}");
         assert_eq!(record["status"], 200, "{record}");
         assert_eq!(record["loop"]["stats"]["turns_completed"], 4, "{record}");
+        assert_eq!(record["loop"]["reason"], "web budget spent (web.run_limits.searches)");
         assert_eq!(record["replay"]["searches_served"], 3, "{record}");
-        let budget: Vec<&Value> = record["audit"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| e["event"] == "web_run_budget")
-            .collect();
+        let events = record["audit"].as_array().unwrap();
+        let model_calls: Vec<_> = events.iter().filter(|e| e["event"] == "chat_model_call").collect();
+        assert_eq!(model_calls.last().unwrap()["tools_offered"], 0, "{record}");
         assert!(
-            budget
+            events
                 .iter()
-                .any(|e| e["server_run"] == true && e["kind"] == "searches"),
+                .rev()
+                .find(|e| e["event"] == "web_decision")
+                .is_some_and(|e| e["action"] == "answer_evidence" && e["reads"].as_u64().unwrap_or(0) > 0),
             "{record}"
         );
         let manifest: Value =
@@ -1480,8 +1652,9 @@ mod tests {
             "{manifest}"
         );
         options.entry = Entry::Chat;
+        options.output = output.path().join("chat");
         run(&options, &fixtures()).await.unwrap();
-        let record = run_record(output.path(), "A");
+        let record = run_record(&options.output, "A");
         assert!(
             !record["audit"]
                 .as_array()
@@ -1500,5 +1673,45 @@ mod tests {
         assert_eq!(options.entry, Entry::Chat);
         assert!(parse_replay(&["out".into(), "--entry".into(), "turn".into()], &fixtures()).is_err());
         assert!(parse_replay(&["out".into(), "--loop-turns".into(), "0".into()], &fixtures()).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spending_the_read_limit_synthesizes_within_the_outer_turn_cap() {
+        if keys_set() {
+            return;
+        }
+        let fixtures = fixtures().join("replay");
+        let capture: Value =
+            serde_json::from_slice(&std::fs::read(fixtures.join("synthetic-example.json")).unwrap()).unwrap();
+        let replay = Replay::load(&capture, &fixtures).unwrap();
+        let hosts = replay.hosts.clone();
+        let (state, address, _world_task) = serve_world(replay).await.unwrap();
+        let script = Script::new(capture["listings"][0]["query"].as_str().unwrap(), None);
+        for (cap, expected_reason) in [
+            (
+                1,
+                "web budget spent (web.run_limits.reads); loop turn limit reached before synthesis",
+            ),
+            (4, "web budget spent (web.run_limits.reads)"),
+        ] {
+            *state.served.lock().unwrap() = Served::default();
+            let booted = boot(
+                vec![("web.run_limits.reads", json!(1))],
+                Some((address, hosts.clone())),
+                Some(script.clone()),
+            )
+            .await
+            .unwrap();
+            let (status, reply, _) = booted
+                .run_loop("read cap", "Read the fixture and answer", cap, false)
+                .await
+                .unwrap();
+            assert_eq!(status, 200, "{reply}");
+            assert_eq!(reply["run"]["reason"], expected_reason, "{reply}");
+            assert_eq!(reply["run"]["stats"]["turns_completed"], cap.min(2), "{reply}");
+            assert_eq!(reply["run"]["stats"]["tool_failures"], 0, "{reply}");
+            let served = state.served.lock().unwrap();
+            assert_eq!((served.searches, served.pages), (1, 1), "{reply}");
+        }
     }
 }

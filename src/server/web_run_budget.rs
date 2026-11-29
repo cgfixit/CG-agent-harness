@@ -60,6 +60,15 @@ pub struct RunSpend {
 }
 
 impl RunSpend {
+    pub fn is_spent(self, attempt: Attempt, limits: RunLimits) -> bool {
+        let spent = match attempt {
+            Attempt::Search => self.searches,
+            Attempt::Read => self.reads,
+        };
+        let limit = limits.of(attempt);
+        limit > 0 && spent >= limit
+    }
+
     /// Count one `attempt`, or refuse it with `WEB_RUN_BUDGET` when its limit
     /// is spent. A refused attempt is not counted. An off limit counts nothing.
     pub fn charge(&mut self, attempt: Attempt, limits: RunLimits) -> Result<()> {
