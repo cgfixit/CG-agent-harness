@@ -1530,39 +1530,32 @@ async fn run_inner(
                                         .is_some_and(|url| passages.iter().any(|p| &p.url == url)),
                                     canonical.as_ref().is_some_and(|url| refreshed.contains(url)),
                                 );
-                                let query = args.query.unwrap_or_else(|| crate::common::clip_chars(question, 200));
+                                let focus = args.query.unwrap_or_else(|| crate::common::clip_chars(question, 200));
+                                let query = evidence::Query {
+                                    focus: &focus,
+                                    comparison,
+                                };
                                 // Readable only because one of this turn's searches
                                 // listed it: marked on the result and audited.
                                 let by_grant = web.read_by_search_grant(&args.url);
-                                evidence::read(
-                                    web,
-                                    &args.url,
-                                    evidence::Query {
-                                        focus: &query,
-                                        comparison,
-                                    },
-                                    refresh,
-                                    refresh_reused,
-                                    &state.audit,
-                                    owner,
-                                )
-                                .await
-                                .map(|(mut result, found)| {
-                                    selected = found;
-                                    if refresh {
-                                        refreshed.extend(canonical);
-                                    }
-                                    if refresh_reused {
-                                        result["refresh_reused"] = json!(true);
-                                    }
-                                    if by_grant {
-                                        result["granted_by"] = json!("search_result");
-                                        state.audit.log(
+                                evidence::read(web, &args.url, &query, refresh, refresh_reused, &state.audit, owner)
+                                    .await
+                                    .map(|(mut result, found)| {
+                                        selected = found;
+                                        if refresh {
+                                            refreshed.extend(canonical);
+                                        }
+                                        if refresh_reused {
+                                            result["refresh_reused"] = json!(true);
+                                        }
+                                        if by_grant {
+                                            result["granted_by"] = json!("search_result");
+                                            state.audit.log(
                                         json!({"event":"web_result_read","url":result["url"],"loop_turn":loop_turn}),
                                     );
-                                    }
-                                    result
-                                })
+                                        }
+                                        result
+                                    })
                             }
                         }
                     },

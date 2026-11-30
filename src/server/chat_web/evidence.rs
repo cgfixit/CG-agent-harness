@@ -169,6 +169,7 @@ impl<'a> Comparison<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Query<'a> {
     pub focus: &'a str,
     pub comparison: Option<Comparison<'a>>,
@@ -180,6 +181,12 @@ impl<'a> From<&'a str> for Query<'a> {
             focus,
             comparison: None,
         }
+    }
+}
+
+impl<'a> From<&Query<'a>> for Query<'a> {
+    fn from(query: &Query<'a>) -> Self {
+        *query
     }
 }
 

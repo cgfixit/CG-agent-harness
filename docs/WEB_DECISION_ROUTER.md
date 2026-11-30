@@ -2,24 +2,20 @@
 
 ## Routing design
 
-The existing local chat tool loop routes evidence for `/goal` and `/loop`.
-Use `/goal --web off <goal>` to enforce no web, `fetch` for exact reads and
-`all` for search plus reads. The default is `web.goal_web_default`.
-A turn with uploaded-notes evidence withholds search unless its current
-message asks for outside, web or internet sources. A loop
-inherits its goal's mode. The model decides whether evidence is needed and
-sufficient. The server decides authority, provenance,
-time and resource budgets. A prompt asking for no web is advisory. Standalone
-`/web research` is a separate bounded discovery-and-synthesis job.
+Use `/goal --web off <goal>` to disable web, `fetch` for reads, and
+`all` for search plus reads. Loops inherit the goal's mode, which defaults
+to `web.goal_web_default`. Uploaded notes withhold search until the user asks
+for outside sources. The server enforces authority, provenance and budgets.
+Standalone `/web research` runs separately.
 
-1. Use supplied or local context when sufficient. For external facts, search
-   only when discovery is needed. Results are ranked leads, not fetched text.
-2. Select relevant URLs and give `web_fetch` a focused query. Seek primary
-   sources and qualifying or conflicting evidence. A small set of bounded
-   passages can support a specific claim. Report gaps when coverage is weak.
-3. Reuse fresh verified evidence in the current run. Refresh when the task
-   needs newer material. A fetch receipt records retrieval time. Publication
-   dates remain source claims.
+1. Use local evidence when sufficient. Search for leads when discovery is needed.
+2. Fetch relevant primary sources with focused queries and identify gaps.
+3. Reuse fresh evidence. Refresh when needed. Publication dates come from
+   sources.
+
+Opt-in typed revision comparisons retain dated and requested-probability
+passages. Qualitative comparisons keep other evidence by its best focused
+rank across reads, breaking ties in document order.
 
 ## Implemented behavior and measured limits
 
@@ -85,22 +81,24 @@ carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_
 
 ### Passage selection and loop carryover
 
-[Evidence selection](../src/server/chat_web/evidence.rs) ranks focused reads
-with BM25. It returns up to three whole passages per page with receipt IDs
-and offsets. Multi-page ranking keeps two per page. Goal reads can reuse
-fresh evidence by default. `true` refreshes once per page per turn and
-`false` permits authorized cache reuse. See [offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation).
+[Evidence selection](../src/server/chat_web/evidence.rs) uses BM25 with a
+focused query. A single page yields up to three passages. Multi-page ranking
+keeps up to two per page. Deliver receipt IDs and offsets only for complete
+passages. Omitted `refresh` can reuse fresh active-goal evidence. Outside
+that case reads default fresh. `true` refreshes at most once per page per turn
+and `false` permits policy-checked cache reuse. See [offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation).
 
 A useful changed batch generates a digest of up to 1,024 tokens before the
 next decision. Invalid digest JSON leaves valid passages and a visible
 failure. Validation binds quotes to supplied passages; quotes above 160
 characters drop their claim. Exact quotes still need semantic review.
-A run keeps nine URL/hash references (three passages each), sixteen queries
-and one validated packet. Opt-in typed revision comparisons favor publication
-dates and requested probabilities. Other revision passages keep their best
-focused rank across reads, with document order breaking ties. Restore verifies
-permissions, age and hashes. Saved `web_sources` can carry permitted URLs
-and queries to another turn without page text.
+The run retains nine URL/hash references (three passage IDs each), sixteen
+prior queries and one validated packet. Restore checks current permissions,
+age and hashes and includes citation-to-URL mappings. A new run starts empty.
+The saved session's `web_sources` records bounded prior read metadata.
+`web.carry_forward_sources` can list earlier permitted URLs and queries
+in a new turn without their page text. This is distinct from a run's
+hash-bound evidence restored through compaction.
 
 The server validates IDs, offered tools, argument structure and call count
 for the entire batch before any send. An individual field bound fails that
