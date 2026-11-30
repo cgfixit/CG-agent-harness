@@ -13,7 +13,15 @@ use crate::server::{
 pub(crate) struct Receipt {
     pub url: String,
     pub content_hash: String,
-    pub ids: Vec<String>,
+    passages: Vec<RetainedPassage>,
+}
+
+#[derive(Clone, Debug)]
+struct RetainedPassage {
+    id: String,
+    start: usize,
+    best_rank: usize,
+    anchor: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -27,28 +35,58 @@ pub(crate) struct RunEvidence {
 }
 
 impl RunEvidence {
-    pub fn remember(&mut self, evidence: &[Passage]) {
-        for passage in evidence {
-            if let Some(receipt) = self.receipts.iter_mut().find(|r| r.url == passage.url) {
-                if receipt.content_hash != passage.content_hash {
-                    receipt.content_hash.clone_from(&passage.content_hash);
-                    receipt.ids.clear();
-                }
-                if !receipt.ids.contains(&passage.id) {
-                    receipt.ids.push(passage.id.clone());
-                    if receipt.ids.len() > 3 {
-                        receipt.ids.remove(0);
-                    }
+    pub(super) fn remember(&mut self, delivered: &[Passage], comparison: Option<Comparison<'_>>) {
+        let Some(first) = delivered.first() else { return };
+        if !self
+            .receipts
+            .iter()
+            .any(|r| r.url == first.url && r.content_hash == first.content_hash)
+        {
+            self.receipts.retain(|r| r.url != first.url);
+            self.receipts.push(Receipt {
+                url: first.url.clone(),
+                content_hash: first.content_hash.clone(),
+                passages: Vec::new(),
+            });
+            if self.receipts.len() > 9 {
+                self.receipts.remove(0);
+            }
+        }
+        let receipt = self.receipts.iter_mut().find(|r| r.url == first.url).unwrap();
+        let event = comparison.and_then(|c| c.event).map(str::to_ascii_lowercase);
+        let anchors: Vec<_> = comparison
+            .into_iter()
+            .flat_map(|_| comparison_anchors(delivered, event.as_deref()))
+            .map(|passage| &passage.id)
+            .collect();
+        let mut anchor_count = receipt.passages.iter().filter(|p| p.anchor).count();
+        for (rank, passage) in delivered.iter().enumerate() {
+            let wanted_anchor = anchors.contains(&&passage.id);
+            if let Some(saved) = receipt.passages.iter_mut().find(|p| p.id == passage.id) {
+                saved.best_rank = saved.best_rank.min(rank);
+                if !saved.anchor && wanted_anchor && anchor_count < 2 {
+                    saved.anchor = true;
+                    anchor_count += 1;
                 }
             } else {
-                self.receipts.push(Receipt {
-                    url: passage.url.clone(),
-                    content_hash: passage.content_hash.clone(),
-                    ids: vec![passage.id.clone()],
+                let anchor = wanted_anchor && anchor_count < 2;
+                anchor_count += usize::from(anchor);
+                receipt.passages.push(RetainedPassage {
+                    id: passage.id.clone(),
+                    start: passage.start,
+                    best_rank: rank,
+                    anchor,
                 });
-                if self.receipts.len() > 9 {
-                    self.receipts.remove(0);
-                }
+            }
+        }
+        if comparison.is_some() && event.is_none() {
+            // A later low-ranked result should not replace an earlier focus.
+            receipt.passages.sort_by_key(|p| (!p.anchor, p.best_rank, p.start));
+            receipt.passages.truncate(3);
+        } else {
+            while receipt.passages.len() > 3 {
+                let oldest = receipt.passages.iter().position(|p| !p.anchor).unwrap();
+                receipt.passages.remove(oldest);
             }
         }
     }
@@ -64,18 +102,25 @@ impl RunEvidence {
 
     pub fn restore(&self, web: &WebTool) -> Result<(Vec<Passage>, Option<Value>)> {
         let policy = web.require_enabled(true)?;
+        let mut anchors = Vec::new();
         let mut evidence = Vec::new();
         for receipt in &self.receipts {
             if let Ok(page) = web.read_page(&web.cache_path(&receipt.url), None) {
                 if page.content_hash == receipt.content_hash && fresh(page.fetched_at, web.limits.stale_seconds) {
-                    evidence.extend(
-                        passages(&page, &policy)
-                            .into_iter()
-                            .filter(|p| receipt.ids.contains(&p.id)),
-                    );
+                    for passage in passages(&page, &policy) {
+                        if let Some(saved) = receipt.passages.iter().find(|saved| saved.id == passage.id) {
+                            if saved.anchor {
+                                anchors.push(passage);
+                            } else {
+                                evidence.push(passage);
+                            }
+                        }
+                    }
                 }
             }
         }
+        anchors.append(&mut evidence);
+        let evidence = anchors;
         let packet = self
             .packet
             .as_ref()
@@ -91,10 +136,102 @@ fn fresh(fetched_at: f64, stale_seconds: u64) -> bool {
     age >= 0.0 && age <= stale_seconds as f64
 }
 
-pub(super) async fn read(
+#[derive(Clone, Copy)]
+pub(super) struct Comparison<'a> {
+    event: Option<&'a str>,
+}
+
+impl<'a> Comparison<'a> {
+    pub(super) fn for_goal(goal: &'a str) -> Option<Self> {
+        let lower = goal.to_ascii_lowercase();
+        let revision = [
+            "addendum",
+            "later add",
+            "correction",
+            "corrected",
+            "retract",
+            "revis",
+            "supersed",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase));
+        if !(revision || lower.contains("original") && lower.contains("updat")) {
+            return None;
+        }
+        static EVENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"(?i)\b(?:what|which) (?:probability|chance|likelihood)\b[^?!.]{0,100}?\b(?:of|for|to) (?:an? |the )?([^,;?.]{3,100})",
+            )
+            .expect("probability question pattern")
+        });
+        let event = EVENT.captures(goal).and_then(|m| m.get(1)).map(|m| m.as_str().trim());
+        Some(Self { event })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Query<'a> {
+    pub focus: &'a str,
+    pub comparison: Option<Comparison<'a>>,
+}
+
+impl<'a> From<&'a str> for Query<'a> {
+    fn from(focus: &'a str) -> Self {
+        Self {
+            focus,
+            comparison: None,
+        }
+    }
+}
+
+impl<'a> From<&Query<'a>> for Query<'a> {
+    fn from(query: &Query<'a>) -> Self {
+        *query
+    }
+}
+
+fn has_publication_date(passage: &Passage) -> bool {
+    use std::sync::LazyLock;
+    static DATE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let month = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+        let day = r"(?:0?[1-9]|[12][0-9]|3[01])";
+        let date = format!(
+            r"(?:[12][0-9]{{3}}-[01][0-9]-[0-3][0-9]|{day} +{month} +[12][0-9]{{3}}|{month} +(?:{day},? +)?[12][0-9]{{3}})"
+        );
+        regex::Regex::new(&format!(
+            r"(?im)^[# 	]*(?:(?:(?:first )?published(?: online)?|date published|publication date|release date|issued)[ :	]+{date}|{date}[. 	]*$)"
+        ))
+        .expect("publication date pattern")
+    });
+    DATE.is_match(&passage.text)
+}
+
+fn states_probability(passage: &Passage, event: &str) -> bool {
+    static EXPRESSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\b[0-9]+(?:\.[0-9]+)?\s*(?:%|percent)\s*(?:chance|probability|likelihood|odds)\s+(?:of|for|to|that)\s+(?:an? |the )?",
+        )
+        .expect("quantified probability pattern")
+    });
+    // Bind the measure to the named event, even if a sentence also contains
+    // other outcomes or interval probabilities.
+    let text = passage.text.to_ascii_lowercase();
+    EXPRESSION
+        .find_iter(&text)
+        .any(|measure| text[measure.end()..].starts_with(event))
+}
+
+fn comparison_anchors<'a>(available: &'a [Passage], event: Option<&str>) -> impl Iterator<Item = &'a Passage> {
+    let date = available.iter().find(|p| has_publication_date(p));
+    let measure = event.and_then(|event| available.iter().find(|p| states_probability(p, event)));
+    date.into_iter()
+        .chain(measure.filter(|measure| date.is_none_or(|dated| dated.id != measure.id)))
+}
+
+pub(super) async fn read<'a>(
     web: &WebTool,
     url: &str,
-    query: &str,
+    query: impl Into<Query<'a>>,
     refresh: bool,
     cache_only: bool,
     audit: &Audit,
@@ -135,7 +272,10 @@ pub(super) async fn read(
     let policy = web.policy()?;
     page.validate(&policy, None)?;
     let selected_page = page.clone();
-    let question = query.to_string();
+    let query = query.into();
+    let question = query.focus.to_owned();
+    let comparison = query.comparison.is_some();
+    let event = query.comparison.and_then(|c| c.event).map(str::to_ascii_lowercase);
     let permit = web
         .permits
         .clone()
@@ -147,9 +287,30 @@ pub(super) async fn read(
         permit,
         move |checkpoint| {
             checkpoint()?;
-            let mut selected = retrieve(std::slice::from_ref(&selected_page), &policy, &question, None, 3)?;
-            if selected.is_empty() {
-                selected = passages(&selected_page, &policy).into_iter().take(3).collect();
+            let focused = retrieve(std::slice::from_ref(&selected_page), &policy, &question, None, 3)?;
+            let available = (comparison || focused.is_empty()).then(|| passages(&selected_page, &policy));
+            let mut selected: Vec<Passage> = available
+                .as_deref()
+                .filter(|_| comparison)
+                .into_iter()
+                .flat_map(|all| comparison_anchors(all, event.as_deref()))
+                .cloned()
+                .collect();
+            if selected.is_empty() && comparison {
+                selected.extend(available.as_deref().and_then(|all| all.first()).cloned());
+            }
+            let ranked = if focused.is_empty() {
+                available.unwrap_or_default()
+            } else {
+                focused
+            };
+            for passage in ranked {
+                if selected.len() == 3 {
+                    break;
+                }
+                if !selected.iter().any(|p| p.id == passage.id) {
+                    selected.push(passage);
+                }
             }
             checkpoint()?;
             Ok(selected)
@@ -186,6 +347,131 @@ pub(super) fn delivered(result: &mut Value, selected: Vec<Passage>) -> Vec<Passa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revision_retains_distinct_focused_passages_in_both_read_orders() {
+        use crate::server::web_search::Page;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/revision";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let pad = " ".repeat(1200);
+        let date = "Published: June 21, 2021";
+        let action = "The editor asked all authors to reassess their disclosures.";
+        let relationship = "The revised disclosure describes institutional partnerships.";
+        let appendix = "The appendix lists the technical review schedule.";
+        let section = |heading: &str| format!("{heading}\n{}", &pad[..1199 - heading.len()]);
+        let text = format!(
+            "{}{}{}{}",
+            section(date),
+            section(action),
+            section(relationship),
+            appendix
+        );
+        let page: Page = serde_json::from_value(json!({
+            "url": url,
+            "title": "Updated disclosure",
+            "content_hash": crate::common::sha256_hex(&text),
+            "chars": text.len(),
+            "bytes": text.len(),
+            "transfer_bytes": text.len(),
+            "text": text,
+            "links": [],
+            "status": 200,
+            "content_type": "text/plain",
+            "fetched_at": crate::common::now_ts(),
+            "extraction_version": 1,
+            "policy_revision": "0".repeat(64),
+            "etag": null,
+            "last_modified": null
+        }))
+        .unwrap();
+        web.cache_page(&page, None).unwrap();
+        let available = passages(&page, &web.policy().unwrap());
+        assert_eq!(available.len(), 4);
+        for reads in [[[0, 2, 3], [0, 1, 2]], [[0, 1, 2], [0, 1, 3]]] {
+            let mut run = RunEvidence::default();
+            for indices in reads.into_iter().chain([reads[1]]) {
+                let comparison = Comparison::for_goal("What did the published correction add?");
+                run.remember(&indices.map(|index| available[index].clone()), comparison);
+            }
+            let (restored, _) = run.restore(&web).unwrap();
+            assert_eq!(restored.len(), 3);
+            for required in [date, action, relationship] {
+                assert!(
+                    restored.iter().any(|passage| passage.text.contains(required)),
+                    "missing {required} after {reads:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dated_measure_survives_later_cached_focus_with_three_receipts() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new().route(
+            "/bulletin",
+            axum::routing::get(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let padding = "\n\nEquipment remains under inspection. ".repeat(51);
+                    let page = format!(
+                        "# Operations bulletin\n\n## Issued: 12 June 2023\n{padding}\nAn overnight service interruption is possible, and the planning group projected a 65% chance of an afternoon closure.{padding}\nThe planning group projected a 64% chance of an overnight service interruption.\n{padding}\nOperator logs record a 70% probability for each response-time interval.\n{padding}\nGate access for repair teams is limited to north entrance.\n{padding}\nGate access records are submitted via the service desk.\n{padding}\nGate access permits end upon completion."
+                    );
+                    ([( "content-type", "text/plain" )], page)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cfg =
+            crate::common::config::AppConfig::from_str("web: {pace_ms: 100}", std::path::Path::new("config.yaml"))
+                .unwrap();
+        let mut web = WebTool::new(dir.path(), &cfg).unwrap();
+        web.test_resolve = Some(("passages.invalid".into(), address));
+        let url = format!("http://passages.invalid:{}/bulletin", address.port()); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+        web.allow_rule(&url, "bulletins", &[], true).unwrap();
+        web.allow_rule("https://example.com/", "other", &[], true).unwrap();
+        let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+        let goal = "Compare the original and updated bulletin. What probability did each assign to an overnight service interruption, and what are the later access restrictions?";
+        let comparison = Comparison::for_goal(goal);
+        assert_eq!(comparison.unwrap().event, Some("overnight service interruption"));
+        let mut run = RunEvidence::default();
+        for focus in ["response-time intervals", "gate access"] {
+            let found = read(&web, &url, Query { focus, comparison }, false, false, &audit, "owner")
+                .await
+                .unwrap();
+            assert!(found.0["text"].as_str().unwrap().contains("Issued: 12 June 2023"));
+            assert!(found.0["text"]
+                .as_str()
+                .unwrap()
+                .contains("64% chance of an overnight service interruption"));
+            run.remember(&found.1, comparison);
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let (restored, _) = run.restore(&web).unwrap();
+        assert_eq!(restored.len(), 3);
+        assert!(restored.iter().any(|p| p.text.contains("Issued: 12 June 2023")));
+        assert!(restored
+            .iter()
+            .any(|p| p.text.contains("64% chance of an overnight service interruption")));
+        assert!(restored.iter().any(|p| p.text.contains("Gate access")));
+        web.deny(&url, true).unwrap();
+        assert!(run.restore(&web).unwrap().0.is_empty());
+        server.abort();
+    }
 
     #[tokio::test]
     async fn late_passages_survive_and_cache_reuse_respects_refresh_hash_and_revocation() {
@@ -243,7 +529,7 @@ mod tests {
             .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         let mut run = RunEvidence::default();
-        run.remember(&selected);
+        run.remember(&selected, None);
         run.packet = Some(
             json!({"supported":[{"text":"Two replicas are required.","citations":[{"id":selected[0].id,"quote":"two independent replicas"}]}],"conflicts":[],"inferences":[],"missing":[]}),
         );

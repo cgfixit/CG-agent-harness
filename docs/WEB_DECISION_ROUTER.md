@@ -2,24 +2,20 @@
 
 ## Routing design
 
-The existing local chat tool loop routes evidence for `/goal` and `/loop`.
-Use `/goal --web off <goal>` to enforce no web, `fetch` for exact reads and
-`all` for search plus reads. The default is `web.goal_web_default`.
-A turn with uploaded-notes evidence withholds search unless its current
-message asks for outside, web or internet sources. A loop
-inherits its goal's mode. The model decides whether evidence is needed and
-sufficient. The server decides authority, provenance,
-time and resource budgets. A prompt asking for no web is advisory. Standalone
-`/web research` is a separate bounded discovery-and-synthesis job.
+Use `/goal --web off <goal>` to disable web, `fetch` for reads, and
+`all` for search plus reads. Loops inherit the goal's mode, which defaults
+to `web.goal_web_default`. Uploaded notes withhold search until the user asks
+for outside sources. The server enforces authority, provenance and budgets.
+Standalone `/web research` runs separately.
 
-1. Use supplied or local context when sufficient. For external facts, search
-   only when discovery is needed. Results are ranked leads, not fetched text.
-2. Select relevant URLs and give `web_fetch` a focused query. Seek primary
-   sources and qualifying or conflicting evidence. A small set of bounded
-   passages can support a specific claim. Report gaps when coverage is weak.
-3. Reuse fresh verified evidence in the current run. Refresh when the task
-   needs newer material. A fetch receipt records retrieval time. Publication
-   dates remain source claims.
+1. Use local evidence when sufficient. Search for leads when discovery is needed.
+2. Fetch relevant primary sources with focused queries and identify gaps.
+3. Reuse fresh evidence. Refresh when needed. Publication dates come from
+   sources.
+
+Opt-in typed revision comparisons retain dated and requested-probability
+passages. Qualitative comparisons keep other evidence by its best focused
+rank across reads, breaking ties in document order.
 
 ## Implemented behavior and measured limits
 

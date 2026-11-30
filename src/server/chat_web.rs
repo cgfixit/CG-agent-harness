@@ -845,6 +845,9 @@ async fn run_inner(
     } else {
         user_message
     };
+    let comparison = (run_id.is_some() && web.limits.typed_selection)
+        .then(|| evidence::Comparison::for_goal(question))
+        .flatten();
     let mut route = StickyRoute::from_user_message(question);
     route.observe_notes_in_prompt(system);
     // A local chat turn carries its notes excerpts with the new message.
@@ -1537,7 +1540,11 @@ async fn run_inner(
                                         .is_some_and(|url| passages.iter().any(|p| &p.url == url)),
                                     canonical.as_ref().is_some_and(|url| refreshed.contains(url)),
                                 );
-                                let query = args.query.unwrap_or_else(|| crate::common::clip_chars(question, 200));
+                                let focus = args.query.unwrap_or_else(|| crate::common::clip_chars(question, 200));
+                                let query = evidence::Query {
+                                    focus: &focus,
+                                    comparison,
+                                };
                                 // Readable only because one of this turn's searches
                                 // listed it: marked on the result and audited.
                                 let by_grant = web.read_by_search_grant(&args.url);
@@ -1608,7 +1615,7 @@ async fn run_inner(
                                 }
                             }
                         }
-                        run_evidence.remember(&delivered);
+                        run_evidence.remember(&delivered, comparison);
                         for passage in delivered {
                             if !passages.iter().any(|p| p.id == passage.id) {
                                 passages.push(passage);
