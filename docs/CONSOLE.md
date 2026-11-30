@@ -29,10 +29,10 @@ Bare `/loop` defaults to three turns. Text sets a goal. Auto starts after
 five seconds, without a count runs to `GOAL_DONE` or a cap, and can be
 stopped with `/loop stop`. The last turn asks for a complete answer.
 Goal changes, repeats, turn/token caps and consecutive failures can end a run.
-`GOAL_DONE` is model advice and counts only on the last non-empty line.
-A server loop that spends `web.run_limits` ends within its caps after one
-tools-off answer turn. Tuned replies obey the
-chat reply cap. Two unlimited caps warn. See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
+Only a final non-empty `GOAL_DONE` line signals model-reported completion.
+At `web.run_limits`, the server loop ends with one tools-off answer within
+its caps. Tuned replies obey the chat reply cap. Two unlimited caps warn.
+See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
 
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist run state under `loops/` and recheck the owner per turn.
