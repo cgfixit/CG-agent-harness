@@ -972,39 +972,49 @@ async fn run_inner(
                         digest_cap,
                         0.0,
                     )
-                    .await
-                    .inspect_err(|failure| {
-                        if failure.details.get("usage_reported").is_some() {
-                            let input = failure.details["prompt_tokens"].as_u64();
-                            let output = failure.details["completion_tokens"].as_u64();
-                            totals.input_tokens = totals.input_tokens.zip(input).map(|(a, b)| a.saturating_add(b));
-                            totals.output_tokens = totals.output_tokens.zip(output).map(|(a, b)| a.saturating_add(b));
-                            *known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
-                            *usage_snapshot.lock().unwrap() = UsageSnapshot {
-                                pending: Some(totals.clone()),
-                                known_completion_tokens: *known_completion_tokens,
-                            };
-                        }
-                    })?;
-                totals.input_tokens = totals
-                    .input_tokens
-                    .zip(digest.reported_prompt_tokens)
-                    .map(|(a, b)| a.saturating_add(b));
-                totals.output_tokens = totals
-                    .output_tokens
-                    .zip(digest.reported_completion_tokens)
-                    .map(|(a, b)| a.saturating_add(b));
-                *known_completion_tokens =
-                    known_completion_tokens.saturating_add(digest.reported_completion_tokens.unwrap_or(0));
-                prompt_tokens = prompt_tokens.saturating_add(digest.prompt_tokens);
-                completion_tokens = completion_tokens.saturating_add(digest.completion_tokens);
+                    .await;
+                let (input, output) = match &digest {
+                    Ok(reply) => {
+                        prompt_tokens = prompt_tokens.saturating_add(reply.prompt_tokens);
+                        completion_tokens = completion_tokens.saturating_add(reply.completion_tokens);
+                        (reply.reported_prompt_tokens, reply.reported_completion_tokens)
+                    }
+                    Err(failure) if failure.details.get("usage_reported").is_some() => {
+                        let input = failure.details["prompt_tokens"].as_u64();
+                        let output = failure.details["completion_tokens"].as_u64();
+                        prompt_tokens = prompt_tokens.saturating_add(input.unwrap_or(0));
+                        completion_tokens = completion_tokens.saturating_add(output.unwrap_or(0));
+                        (input, output)
+                    }
+                    Err(failure) => return Err(failure.clone()),
+                };
+                totals.input_tokens = totals.input_tokens.zip(input).map(|(a, b)| a.saturating_add(b));
+                totals.output_tokens = totals.output_tokens.zip(output).map(|(a, b)| a.saturating_add(b));
+                *known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
                 *usage_snapshot.lock().unwrap() = UsageSnapshot {
                     pending: Some(totals.clone()),
                     known_completion_tokens: *known_completion_tokens,
                 };
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
-                let (parsed, drop_reasons) =
-                    super::web_research::Answer::parse_with_reasons(&digest.body_text, &selected);
+                let (parsed, drop_reasons) = match digest {
+                    Ok(reply) => super::web_research::Answer::parse_with_reasons(&reply.body_text, &selected),
+                    // The tool transcript already holds the complete delivered
+                    // passages. Keep it and its receipts for the ordinary answer.
+                    Err(failure) if failure.details["finish_reason"] == "length" => {
+                        state
+                            .audit
+                            .log(json!({"event":"web_evidence_digest_truncated","loop_turn":loop_turn,
+                            "passages":selected.len(),"completion_tokens":output}));
+                        (
+                            Err(error(
+                                "WEB_EVIDENCE_DIGEST_TRUNCATED",
+                                "Evidence digest reached its output limit",
+                            )),
+                            Vec::new(),
+                        )
+                    }
+                    Err(failure) => return Err(failure),
+                };
                 match parsed {
                     Ok((answer, dropped)) => {
                         let findings = serde_json::to_value(answer)?;
@@ -1024,7 +1034,7 @@ async fn run_inner(
                     }
                     Err(failure) => {
                         run_evidence.packet = None;
-                        events.push(json!({"tool":"web_evidence","ok":false,"code":failure.code,"drop_reasons":drop_reasons,"message":"Evidence digest failed quote validation; use the original delivered passages and state limitations."}));
+                        events.push(json!({"tool":"web_evidence","ok":false,"code":failure.code,"drop_reasons":drop_reasons,"message":"Evidence digest unavailable; the original delivered passages remain available."}));
                     }
                 }
             }
