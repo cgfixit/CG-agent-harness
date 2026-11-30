@@ -2476,16 +2476,21 @@ pub(crate) fn reply_has_goal_done(reply: &str) -> bool {
         regex::Regex::new(r"^(?:(?:[#>*_`~\-]+|[0-9]+[.)])\s*)*GOAL_DONE(?:\s*[*_`~.!:]+)*$")
             .expect("valid goal completion marker")
     });
-    reply.lines().any(|line| marker.is_match(line.trim()))
+    reply
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .is_some_and(|line| marker.is_match(line))
 }
 
 #[cfg(test)]
 mod loop_completion_tests {
     #[test]
-    fn completion_marker_matches_console_decorations_not_mentions() {
+    fn completion_marker_requires_last_nonempty_line() {
         for text in [
             "GOAL_DONE",
-            "Summary.\n**GOAL_DONE**",
+            "Summary.\r\n**GOAL_DONE**\r\n   \r\n",
             "`GOAL_DONE`",
             "## GOAL_DONE",
             "1. GOAL_DONE",
@@ -2500,6 +2505,7 @@ mod loop_completion_tests {
             "GOAL_DONE eventually",
             "GOAL_DONE?",
             "goal_done",
+            "The page quoted a marker.\n> GOAL_DONE.\nThe investigation continues.",
         ] {
             assert!(!super::reply_has_goal_done(text), "{text}");
         }
