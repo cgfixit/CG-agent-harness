@@ -845,6 +845,9 @@ async fn run_inner(
     } else {
         user_message
     };
+    let comparison = (run_id.is_some() && web.limits.typed_selection)
+        .then(|| evidence::Comparison::for_goal(question))
+        .flatten();
     let mut route = StickyRoute::from_user_message(question);
     route.observe_notes_in_prompt(system);
     // A local chat turn carries its notes excerpts with the new message.
@@ -1531,24 +1534,35 @@ async fn run_inner(
                                 // Readable only because one of this turn's searches
                                 // listed it: marked on the result and audited.
                                 let by_grant = web.read_by_search_grant(&args.url);
-                                evidence::read(web, &args.url, &query, refresh, refresh_reused, &state.audit, owner)
-                                    .await
-                                    .map(|(mut result, found)| {
-                                        selected = found;
-                                        if refresh {
-                                            refreshed.extend(canonical);
-                                        }
-                                        if refresh_reused {
-                                            result["refresh_reused"] = json!(true);
-                                        }
-                                        if by_grant {
-                                            result["granted_by"] = json!("search_result");
-                                            state.audit.log(
+                                evidence::read(
+                                    web,
+                                    &args.url,
+                                    evidence::Query {
+                                        focus: &query,
+                                        comparison,
+                                    },
+                                    refresh,
+                                    refresh_reused,
+                                    &state.audit,
+                                    owner,
+                                )
+                                .await
+                                .map(|(mut result, found)| {
+                                    selected = found;
+                                    if refresh {
+                                        refreshed.extend(canonical);
+                                    }
+                                    if refresh_reused {
+                                        result["refresh_reused"] = json!(true);
+                                    }
+                                    if by_grant {
+                                        result["granted_by"] = json!("search_result");
+                                        state.audit.log(
                                         json!({"event":"web_result_read","url":result["url"],"loop_turn":loop_turn}),
                                     );
-                                        }
-                                        result
-                                    })
+                                    }
+                                    result
+                                })
                             }
                         }
                     },
@@ -1598,7 +1612,7 @@ async fn run_inner(
                                 }
                             }
                         }
-                        run_evidence.remember(&delivered);
+                        run_evidence.remember(&delivered, comparison);
                         for passage in delivered {
                             if !passages.iter().any(|p| p.id == passage.id) {
                                 passages.push(passage);
