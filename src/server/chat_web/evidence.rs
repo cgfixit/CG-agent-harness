@@ -306,7 +306,11 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
 // complete source sentence in one existing slot, with offsets bound to the cache.
 fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
     let slice = text.get(start..end)?;
-    if slice.is_empty() || slice.chars().count() > crate::server::retrieval_ranking::CHUNK_CHARS {
+    let length = slice.chars().count();
+    if slice.is_empty()
+        || length > crate::server::retrieval_ranking::CHUNK_CHARS
+        || (length > super::revision_answer::MAX_EXCERPT_CHARS && !describes_capacity(slice))
+    {
         return None;
     }
     let mut passage = available.iter().find(|p| p.start <= start && start < p.end)?.clone();
