@@ -15,6 +15,7 @@ use crate::llm::openai_chat::{parse_chat_response, ChatMessage, ChatResult};
 use crate::server::tool_inventory::chat_callable_names;
 
 pub(crate) mod evidence;
+mod revision_answer;
 
 pub fn tools_for(mode: super::sessions::GoalWebMode) -> Vec<Value> {
     tools()
@@ -891,6 +892,10 @@ async fn run_inner(
         .collect();
     let interactive_admin = result_reads && !loop_turn && run_id.is_none();
     let mut restored_context = false;
+    let revision_system = (!web_mode.enabled() && comparison.is_some_and(evidence::Comparison::uses_verbatim_answer))
+        .then(|| format!("{system}\n\n{}", revision_answer::INSTRUCTIONS));
+    let evidence_system = revision_system.as_deref().unwrap_or(system);
+    let mut revision_passages = 0;
     if !passages.is_empty() || !run_evidence.queries.is_empty() {
         let receipt_sources: Vec<_> = passages
             .iter()
@@ -902,8 +907,11 @@ async fn run_inner(
             proposed.push(json!({"role":"user","content":context.to_string()}));
             Ok(super::compaction::estimate_tokens(&context.to_string())
                 <= web.limits.evidence_tokens.min(CARRIED_EVIDENCE_TOKENS)
-                && prompt_estimate(system.len() + serde_json::to_vec(&proposed)?.len(), token_ratio)
-                    .saturating_add(super::compaction::reply_reservation(&state.backend, cap))
+                && prompt_estimate(
+                    evidence_system.len() + serde_json::to_vec(&proposed)?.len(),
+                    token_ratio,
+                )
+                .saturating_add(super::compaction::reply_reservation(&state.backend, cap))
                     <= web.limits.total_tokens)
         };
         while !fits(&context)? {
@@ -913,6 +921,7 @@ async fn run_inner(
         }
         if fits(&context)? {
             sources.extend(passages.iter().map(|p| p.url.clone()));
+            revision_passages = context["passages"].as_array().unwrap().len();
             messages.push(json!({"role":"user","content":context.to_string()}));
             restored_context = true;
         } else {
@@ -921,6 +930,13 @@ async fn run_inner(
     } else {
         passages.clear();
     }
+    let base_system_tokens = super::compaction::estimate_tokens(system);
+    let system = if revision_passages == 0 {
+        system
+    } else {
+        evidence_system
+    };
+    let extra_system_tokens = super::compaction::estimate_tokens(system).saturating_sub(base_system_tokens);
     let mut evidence_changed = false;
     let mut peak_extra = 0u64;
     let mut tools_withheld = !web_mode.enabled();
@@ -1091,12 +1107,14 @@ async fn run_inner(
         if turn == 0 {
             initial_prompt_tools = round_fits;
             // What the first call sends beyond the history (restored
-            // evidence): calibration must count it.
-            initial_extra = appended_tokens(&messages[history.len()..]);
+            // evidence and answer instructions): calibration must count it.
+            initial_extra = appended_tokens(&messages[history.len()..]) + extra_system_tokens;
         }
         // A middle round can be the largest request: earlier results plus the
         // definitions, which the final round may no longer carry.
-        let extra = appended_tokens(&messages[history.len()..]) + if available.is_empty() { 0 } else { offered_tokens };
+        let extra = appended_tokens(&messages[history.len()..])
+            + extra_system_tokens
+            + if available.is_empty() { 0 } else { offered_tokens };
         peak_extra = peak_extra.max(extra);
         let validate = || check_evidence(state, web, owner, sign_in, &sources, &authorized);
         // A tool round may run long: the window must still allow this budget.
@@ -1201,6 +1219,11 @@ async fn run_inner(
         let has_calls = response_has_calls(&response);
         if choice["finish_reason"] != "tool_calls" && !has_calls {
             let mut reply = parse_chat_response(&response, model)?;
+            if revision_system.is_some() {
+                // The fitted passages are a prefix. In this tools-off turn
+                // their order cannot change, so the visible S identifiers stay bound.
+                reply.body_text = revision_answer::render(&reply.body_text, &passages[..revision_passages]);
+            }
             // No text on a call that offered no tools, after web activity this
             // turn. Before, only a turn whose every web call failed kept a
             // reply; any other one (a search that succeeded and a read that was
