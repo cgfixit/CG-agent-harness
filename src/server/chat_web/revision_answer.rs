@@ -377,6 +377,7 @@ mod tests {
             end: start + text.len(),
             fetched_at: 0.0,
             content_hash: "original-snapshot".into(),
+            original_sha256: None,
             groups: vec![],
             score: 0.0,
         }

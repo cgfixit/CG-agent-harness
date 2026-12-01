@@ -177,6 +177,8 @@ pub struct Page {
     pub chars: usize,
     pub fetched_at: f64,
     pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_sha256: Option<String>,
     pub extraction_version: u32,
     pub policy_revision: String,
     pub etag: Option<String>,
@@ -196,6 +198,12 @@ fn extraction_version(content_type: &str) -> u32 {
 }
 
 impl Page {
+    pub(super) fn source_sha256(&self) -> Option<&str> {
+        self.original_sha256
+            .as_deref()
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }
+
     pub fn validate(&self, policy: &Policy, group: Option<&str>) -> Result<()> {
         policy.authorize(&self.url, group)?;
         if self.extraction_version != extraction_version(&self.content_type)
@@ -470,19 +478,38 @@ pub fn extract(
     ))
 }
 
+#[derive(Debug)]
+struct Extraction {
+    body: String,
+    title: String,
+    text: String,
+    links: Vec<String>,
+    original_sha256: String,
+}
+
 // Dropping this future (timeout, /web cancel or caller abort) also signals
 // queued/running blocking work. The worker, never the caller, owns the permit.
 async fn extract_in_worker(
-    body: String,
+    data: Vec<u8>,
     kind: String,
     base: url::Url,
     max_handles: usize,
     deadline: tokio::time::Instant,
     permit: OwnedSemaphorePermit,
-) -> Result<(String, (String, String, Vec<String>))> {
+) -> Result<Extraction> {
     run_web_cpu(deadline, permit, move |checkpoint| {
-        let extracted = extract(&body, &kind, &base, max_handles, checkpoint)?;
-        Ok((body, extracted))
+        checkpoint()?;
+        let original_sha256 = crate::common::sha256_bytes_hex(&data);
+        let body =
+            String::from_utf8(data).unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
+        let (title, text, links) = extract(&body, &kind, &base, max_handles, checkpoint)?;
+        Ok(Extraction {
+            body,
+            title,
+            text,
+            links,
+            original_sha256,
+        })
     })
     .await
 }
@@ -494,7 +521,7 @@ async fn pdf_in_worker(
     target: &url::Url,
     deadline: tokio::time::Instant,
     permit: OwnedSemaphorePermit,
-) -> Result<(String, (String, String, Vec<String>))> {
+) -> Result<Extraction> {
     let title = target
         .path_segments()
         .and_then(|mut segments| segments.next_back())
@@ -502,13 +529,23 @@ async fn pdf_in_worker(
         .map(|name| crate::common::clip_chars(name, 120))
         .unwrap_or_else(|| "PDF document".to_string());
     let hard = deadline.into_std();
-    run_web_cpu(deadline, permit, move |_| {
+    run_web_cpu(deadline, permit, move |checkpoint| {
+        checkpoint()?;
+        let original_sha256 = crate::common::sha256_bytes_hex(&data);
+        checkpoint()?;
         let text = crate::common::pdf_text::extract(&data, hard).map_err(|e| {
             error("WEB_NOT_TEXT", "PDF text could not be extracted locally")
                 .detail("pdf", true)
                 .detail("pdf_code", e.code)
         })?;
-        Ok((text.to_string(), (title, text.to_string(), Vec::new())))
+        let text = text.to_string();
+        Ok(Extraction {
+            body: text.clone(),
+            title,
+            text,
+            links: Vec::new(),
+            original_sha256,
+        })
     })
     .await
 }
@@ -1433,22 +1470,31 @@ impl WebTool {
                 // A PDF may use `web.pdf_response_bytes` (bounded by what a run has
                 // left); a failed local extraction stays `WEB_NOT_TEXT` marked `pdf`
                 // for the opt-in fallback. Its link annotations are never collected.
-                let (body, (title, text, links)) = if pdf {
+                let Extraction {
+                    body,
+                    title,
+                    text,
+                    links,
+                    original_sha256,
+                } = if pdf {
                     pdf_in_worker(bytes, &target, deadline, permit).await?
                 } else {
-                    let (body, kind, base) = (
-                        String::from_utf8_lossy(&bytes).into_owned(),
+                    extract_in_worker(
+                        bytes,
                         content_type.clone(),
                         target.clone(),
-                    );
-                    drop(bytes);
-                    extract_in_worker(body, kind, base, self.limits.html_parser_handles, deadline, permit).await?
+                        self.limits.html_parser_handles,
+                        deadline,
+                        permit,
+                    )
+                    .await?
                 };
                 raw_body = body;
                 Page {
                     url: target.to_string(),
                     title,
                     content_hash: crate::common::sha256_hex(&text),
+                    original_sha256: Some(original_sha256),
                     chars: text.chars().count(),
                     text,
                     links,
@@ -2348,7 +2394,7 @@ mod tests {
                 ready.await.unwrap();
                 let permits = Arc::new(Semaphore::new(1));
                 let mut work = Box::pin(extract_in_worker(
-                    "<div>".repeat(50_000),
+                    b"<div>".repeat(50_000),
                     "text/html".into(),
                     canonical_url("https://example.com/").unwrap(),
                     512,

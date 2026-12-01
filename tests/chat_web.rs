@@ -2477,14 +2477,27 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
     let reads = Arc::new(AtomicUsize::new(0));
     let digests = Arc::new(AtomicUsize::new(0));
     let restored = Arc::new(AtomicBool::new(false));
+    let captured_inputs = Arc::new(Mutex::new(Vec::new()));
+    let model_inputs = captured_inputs.clone();
+    let source = format!(
+        "RECOVERY_ANCHOR requires two replicas.{}",
+        if evidence_budget == 512 {
+            " A source qualification.".repeat(40)
+        } else {
+            String::new()
+        }
+    );
+    let original_sha256 = cgagentharness::common::sha256_hex(&source);
     let (r, d, seen) = (reads.clone(), digests.clone(), restored.clone());
     let router = common::ollama_router()
         .route("/docs/item", get(move || {
             r.fetch_add(1, Ordering::SeqCst);
-            async move { ([("content-type", "text/plain")], format!("RECOVERY_ANCHOR requires two replicas.{}", if evidence_budget == 512 { " A source qualification.".repeat(40) } else { String::new() })) }
+            let source = source.clone();
+            async move { ([("content-type", "text/plain")], source) }
         }))
         .route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
             let (d, seen) = (d.clone(), seen.clone());
+            let model_inputs = model_inputs.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
                 if body["response_format"]["type"] == "json_object" {
@@ -2495,6 +2508,30 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
                 }
                 let last = messages.last().unwrap();
                 let content = last["content"].as_str().unwrap_or("");
+                let later_turn = messages.iter().any(|m| {
+                    m["content"].as_str().unwrap_or("").contains("Untrusted active-goal findings")
+                });
+                {
+                    let mut seen = model_inputs.lock().unwrap();
+                    for (index, message) in messages.iter().enumerate() {
+                        if seen.iter().any(|(turn, i, _, _)| *turn == later_turn && *i == index) {
+                            continue;
+                        }
+                        let sent = message["content"].as_str().unwrap_or("");
+                        if message["role"] == "tool" {
+                            let result: Value = serde_json::from_str(sent).unwrap();
+                            let channel = if result["cache_reused"] == true { "cached-passages" } else { "fetched-passages" };
+                            seen.push((later_turn, index, channel, sent.to_owned()));
+                        } else if sent.contains("Untrusted active-goal findings") {
+                            let context: Value = serde_json::from_str(sent).unwrap();
+                            for passage in context["passages"].as_array().unwrap() {
+                                let serialized = passage.to_string();
+                                assert!(sent.contains(&serialized));
+                                seen.push((later_turn, index, "restored-passages", serialized));
+                            }
+                        }
+                    }
+                }
                 let fetch = || {
                     let mut args = json!({"url":"http://docs.example/docs/item","query":"RECOVERY_ANCHOR replicas"});
                     if let Some(refresh) = refresh { args["refresh"] = json!(refresh); }
@@ -2524,7 +2561,6 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
                     assert!(d.load(Ordering::SeqCst) > 0, "digest must precede the next tool decision");
                     let result: Value = serde_json::from_str(content).unwrap();
                     let tool_count = messages.iter().filter(|m| m["role"] == "tool").count();
-                    let later_turn = messages.iter().any(|m| m["content"].as_str().unwrap_or("").contains("Untrusted active-goal findings"));
                     // An explicit refresh reads the origin once per turn: the first
                     // read of each turn is fresh, a same-turn repeat reuses it.
                     assert_eq!(result["cache_reused"], reread && (tool_count > 1 || later_turn) && !(refresh == Some(true) && tool_count == 1));
@@ -2549,7 +2585,9 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
         &format!("http://{address}/v1"),
         common::ServerOptions {
             web_resolve: Some(("docs.example".into(), address)),
-            ..legacy_options().with("web.evidence_tokens", &evidence_budget.to_string())
+            ..legacy_options()
+                .with("web.evidence_tokens", &evidence_budget.to_string())
+                .with("web.capture.enabled", "true")
         },
     )
     .await;
@@ -2604,6 +2642,24 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
         1,
         "unchanged evidence needs no new digest inference"
     );
+    let capture = s.home.join("data/web-capture/capture.jsonl");
+    if cfg!(unix) {
+        let contents = std::fs::read_to_string(capture).unwrap();
+        let rows: Vec<Value> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let expected = captured_inputs.lock().unwrap();
+        assert_eq!(rows.len(), expected.len());
+        for (row, (_, _, channel, text)) in rows.iter().zip(expected.iter()) {
+            assert!(row["text"] == *text, "capture must match the model request");
+            assert_eq!(row["channel"], *channel);
+            assert_eq!(row["text_sha256"], cgagentharness::common::sha256_hex(text));
+            assert_eq!(row["original_sha256"], original_sha256);
+        }
+    } else {
+        assert!(!capture.exists());
+    }
     fixture.abort();
 }
 

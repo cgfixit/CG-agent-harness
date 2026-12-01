@@ -1111,6 +1111,7 @@ mod tests {
             end: text.len(),
             fetched_at: 0.0,
             content_hash: "hash".into(),
+            original_sha256: None,
             groups: vec![],
             score: 1.0,
         };
@@ -1140,6 +1141,7 @@ mod tests {
             end: 21,
             fetched_at: 0.0,
             content_hash: "hash".into(),
+            original_sha256: None,
             groups: vec![],
             score: 1.0,
         };

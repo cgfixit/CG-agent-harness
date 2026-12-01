@@ -11,6 +11,7 @@ const MAX_CAPTURE_BYTES: u64 = 128 * 1024 * 1024;
 pub(super) struct Pending {
     pub channel: &'static str,
     pub text: String,
+    pub original_sha256: Option<String>,
 }
 
 /// Called only after the model call succeeds, with the exact tool strings it received.
@@ -26,17 +27,20 @@ pub(super) async fn delivered(state: &AppState, pending: Vec<Pending>) {
             .map(|item| {
                 let source_id = random_hex(16);
                 let digest = sha256_hex(&item.text);
-                let policy = if item.channel == "search-listing" {
-                    "agent-ingest"
-                } else {
-                    "agent-document"
+                let (policy, name, extractor) = match item.channel {
+                    "search-listing" => ("agent-ingest", "tool-result.json", "harness-tool-json"),
+                    "restored-passages" => ("agent-document", "passage.json", "harness-restored-passage"),
+                    _ => ("agent-document", "tool-result.json", "harness-tool-json"),
                 };
-                let record = json!({
+                let mut record = json!({
                     "schema_version": 1, "source_id": source_id, "channel": item.channel,
-                    "name": "tool-result.json", "policy": policy, "text": item.text,
-                    "text_sha256": digest, "extractor": "harness-tool-json",
+                    "name": name, "policy": policy, "text": item.text,
+                    "text_sha256": digest, "extractor": extractor,
                     "extractor_version": env!("CARGO_PKG_VERSION"), "actual_decision": "admitted"
                 });
+                if let Some(original) = item.original_sha256 {
+                    record["original_sha256"] = json!(original);
+                }
                 let written = serde_json::to_vec(&record)
                     .ok()
                     .filter(|line| line.len() < MAX_LINE_BYTES)

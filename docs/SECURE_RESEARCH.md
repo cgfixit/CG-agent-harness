@@ -122,11 +122,13 @@ The [router](WEB_DECISION_ROUTER.md) owns passage, digest and budget rules.
 
 ### Chat capture for offline evaluation
 
-Set `web.capture.enabled: true` and restart a disposable single-account macOS
-or Linux home. `data/web-capture/capture.jsonl` holds exact fitted chat search
-and fetch tool strings after successful model calls. Keep the mode-0600 file
-private. Writes stop at 128 MiB. Audit receipts carry IDs, hashes, channels
-and status. See [offline replay](https://github.com/cgfixit/yara-gate/issues/294).
+Restart a disposable single-account macOS or Linux home with
+`web.capture.enabled: true`. The private mode-0600 `data/web-capture/capture.jsonl`
+holds fitted chat tool strings and individual restored goal passages after
+successful model calls. `original_sha256` identifies the downloaded page or
+PDF bytes when known. `text_sha256` identifies the replay input. The file caps
+at 128 MiB. Audit keeps IDs, text digests, channels and write status.
+See [offline replay](https://github.com/cgfixit/yara-gate/issues/294).
 
 ### Google search
 

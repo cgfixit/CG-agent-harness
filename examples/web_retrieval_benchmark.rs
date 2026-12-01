@@ -28,6 +28,7 @@ fn main() -> anyhow::Result<()> {
                 url: format!("https://docs.example/guide/{i}"),
                 title: format!("Guide {i}"),
                 content_hash: sha256_hex(&text),
+                original_sha256: None,
                 chars: text.chars().count(),
                 bytes: text.len(),
                 text,
