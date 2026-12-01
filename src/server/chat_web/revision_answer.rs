@@ -92,7 +92,23 @@ fn publication_line(passage: &Passage) -> Option<&str> {
 
 fn publication_date_fact(fact: &RequestedFact) -> bool {
     let label = fact.label.to_ascii_lowercase();
-    let mut words = label.split_ascii_whitespace();
+    // A planner can identify the work after “of” without changing the requested
+    // value. Keep restrictions on the field name so experimental dates cannot qualify.
+    let field_name = label.split_once(" of ").map_or(label.as_str(), |(field, work)| {
+        if !work.is_empty()
+            && field
+                .split_whitespace()
+                .any(|word| matches!(word, "publication" | "published"))
+            && !work
+                .split_whitespace()
+                .any(|word| matches!(word, "and" | "or" | "vs" | "versus"))
+        {
+            field
+        } else {
+            &label
+        }
+    });
+    let mut words = field_name.split_ascii_whitespace();
     fact.kind == FactKind::Fact
         && words.clone().any(|word| matches!(word, "date" | "dates"))
         && words.clone().any(|word| {
@@ -679,6 +695,26 @@ mod tests {
                 .get("publication_date_line")
                 .is_none());
             assert!(!plan.render(response, shown).contains("Source ["));
+        }
+    }
+
+    #[test]
+    fn publication_date_can_name_the_work_after_the_field() {
+        let labels = [
+            ("original publication date of the March 2022 letter", true),
+            ("publication date of the addendum", true),
+            ("experiment date of the March 2022 letter", false),
+            ("publication date of the letter and experiment date", false),
+        ];
+        for (label, eligible) in labels {
+            let input = serde_json::json!({"facts": [{"label": label, "kind": "fact"}]}).to_string();
+            let plan = FactPlan::parse(&input, "").unwrap();
+            assert_eq!(plan.prompt()[0]["kind"] == "publication_date", eligible);
+            let answer = plan.render(
+                r#"{"facts":[{"id":1,"result":"date_line","passage":"S1"}]}"#,
+                &[passage("First published online March 14, 2022.", 0)],
+            );
+            assert_eq!(answer.contains("Source [S1]"), eligible);
         }
     }
 
