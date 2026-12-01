@@ -37,22 +37,30 @@ pub(crate) struct RunEvidence {
 impl RunEvidence {
     pub(super) fn remember(&mut self, delivered: &[Passage], comparison: Option<Comparison<'_>>) {
         let Some(first) = delivered.first() else { return };
-        if !self
+        // Both lists are kept in recency order and evicted from the front. A
+        // page or passage delivered again moves to the back, as a new one
+        // does: left in its first slot, the passage a run had just been
+        // handed twice was the first one dropped.
+        let known = self
             .receipts
             .iter()
-            .any(|r| r.url == first.url && r.content_hash == first.content_hash)
-        {
-            self.receipts.retain(|r| r.url != first.url);
-            self.receipts.push(Receipt {
-                url: first.url.clone(),
-                content_hash: first.content_hash.clone(),
-                passages: Vec::new(),
-            });
-            if self.receipts.len() > 9 {
-                self.receipts.remove(0);
+            .position(|r| r.url == first.url && r.content_hash == first.content_hash);
+        let receipt = match known {
+            Some(index) => self.receipts.remove(index),
+            None => {
+                self.receipts.retain(|r| r.url != first.url);
+                Receipt {
+                    url: first.url.clone(),
+                    content_hash: first.content_hash.clone(),
+                    passages: Vec::new(),
+                }
             }
+        };
+        self.receipts.push(receipt);
+        if self.receipts.len() > 9 {
+            self.receipts.remove(0);
         }
-        let receipt = self.receipts.iter_mut().find(|r| r.url == first.url).unwrap();
+        let receipt = self.receipts.last_mut().expect("the receipt was just pushed");
         let event = comparison.and_then(|c| c.event).map(str::to_ascii_lowercase);
         let anchors: Vec<_> = comparison
             .into_iter()
@@ -62,22 +70,21 @@ impl RunEvidence {
         let mut anchor_count = receipt.passages.iter().filter(|p| p.anchor).count();
         for (rank, passage) in delivered.iter().enumerate() {
             let wanted_anchor = anchors.contains(&&passage.id);
-            if let Some(saved) = receipt.passages.iter_mut().find(|p| p.id == passage.id) {
-                saved.best_rank = saved.best_rank.min(rank);
-                if !saved.anchor && wanted_anchor && anchor_count < 2 {
-                    saved.anchor = true;
-                    anchor_count += 1;
-                }
-            } else {
-                let anchor = wanted_anchor && anchor_count < 2;
-                anchor_count += usize::from(anchor);
-                receipt.passages.push(RetainedPassage {
+            let mut saved = match receipt.passages.iter().position(|p| p.id == passage.id) {
+                Some(index) => receipt.passages.remove(index),
+                None => RetainedPassage {
                     id: passage.id.clone(),
                     start: passage.start,
                     best_rank: rank,
-                    anchor,
-                });
+                    anchor: false,
+                },
+            };
+            saved.best_rank = saved.best_rank.min(rank);
+            if !saved.anchor && wanted_anchor && anchor_count < 2 {
+                saved.anchor = true;
+                anchor_count += 1;
             }
+            receipt.passages.push(saved);
         }
         if comparison.is_some() && event.is_none() {
             // A later low-ranked result should not replace an earlier focus.
@@ -229,6 +236,15 @@ fn comparison_anchors<'a>(available: &'a [Passage], event: Option<&str>) -> impl
         .chain(measure.filter(|measure| date.is_none_or(|dated| dated.id != measure.id)))
 }
 
+/// Whether `text` opens with a heading line: one to six `#`, then a space.
+/// Extracted HTML writes every heading level as `# `; a fetched Markdown or
+/// text page keeps its own `##` to `######`.
+fn opens_with_heading(text: &str) -> bool {
+    let text = text.trim_start();
+    let level = text.bytes().take_while(|byte| *byte == b'#').count();
+    (1..=6).contains(&level) && text[level..].starts_with(' ')
+}
+
 // A focused read of a dated revision can jump from an unfinished passage
 // to an appendix. Use the third slot to continue the interrupted text.
 fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
@@ -259,7 +275,7 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
             && !tail
                 .trim_end_matches(['"', '\'', '”', '’', ')', ']'])
                 .ends_with(['.', '!', '?'])
-            && !later.text.trim_start().starts_with("# ")
+            && !opens_with_heading(&later.text)
         {
             *secondary = next.clone();
         }
@@ -462,6 +478,100 @@ mod tests {
                     "missing {required} after {reads:?}"
                 );
             }
+        }
+    }
+
+    /// Retention is by recency. A passage a later read delivers again is as
+    /// recent as a new one, so it outlives a passage that read left out. It
+    /// used to keep its first slot and be evicted first.
+    #[test]
+    fn a_passage_delivered_again_outlives_one_the_later_read_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/report";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let text = format!(
+            "{}{}{}{}Section five closes the report.",
+            revision_chunk("Section one states the finding.", "\n"),
+            revision_chunk("Section two gives the method.", "\n"),
+            revision_chunk("Section three lists the data.", "\n"),
+            revision_chunk("Section four names the limits.", "\n"),
+        );
+        let page = revision_page(url, text);
+        web.cache_page(&page, None).unwrap();
+        let available = passages(&page, &web.policy().unwrap());
+        assert_eq!(available.len(), 5);
+        let mut run = RunEvidence::default();
+        run.remember(&[0, 1, 2].map(|index| available[index].clone()), None);
+        run.remember(&[0, 3, 4].map(|index| available[index].clone()), None);
+        let (restored, _) = run.restore(&web).unwrap();
+        assert_eq!(
+            restored.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            [0, 3, 4].map(|index| available[index].id.as_str()),
+            "the three passages the latest read delivered"
+        );
+    }
+
+    /// The same at the page level: a page read again keeps its place ahead of
+    /// pages not read since, when a tenth page needs a slot.
+    #[test]
+    fn a_page_read_again_outlives_pages_not_read_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        web.allow_rule("https://example.com/*", "notices", &[], true).unwrap();
+        let policy = web.policy().unwrap();
+        let first_passage = |index: usize| {
+            let page = revision_page(
+                &format!("https://example.com/page-{index}"),
+                format!("Page {index} states one fact."),
+            );
+            passages(&page, &policy).remove(0)
+        };
+        let mut run = RunEvidence::default();
+        for index in 0..9 {
+            run.remember(&[first_passage(index)], None);
+        }
+        run.remember(&[first_passage(0)], None);
+        run.remember(&[first_passage(9)], None);
+        let kept: Vec<_> = run.receipts.iter().map(|receipt| receipt.url.as_str()).collect();
+        assert_eq!(kept.len(), 9);
+        assert!(kept.contains(&"https://example.com/page-0"), "{kept:?}");
+        assert!(!kept.contains(&"https://example.com/page-1"), "{kept:?}");
+    }
+
+    /// A chunk that opens with a heading of any level is a new section, not
+    /// the continuation of an unfinished passage (#1247 B1). Extracted HTML
+    /// writes every heading as `# `; a fetched Markdown or text page keeps its
+    /// own `##`.
+    #[test]
+    fn a_heading_of_any_level_is_not_continuation_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/notes";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        for (opening, follows) in [
+            ("# Partnerships\n", false),
+            ("## Partnerships\n", false),
+            ("###### Partnerships\n", false),
+            ("####### not a heading ", true),
+            ("#tagged and still mid-sentence ", true),
+        ] {
+            let text = format!(
+                "{}{}{}The appendix lists the technical review schedule.",
+                revision_chunk("Published: June 21, 2021", "\n"),
+                revision_chunk("The editor asked all authors to reassess.", "An unfinished passage "),
+                revision_chunk(&format!("{opening}The revised disclosure describes them."), "\n"),
+            );
+            let page = revision_page(url, text);
+            let available = passages(&page, &web.policy().unwrap());
+            assert_eq!(available.len(), 4, "{opening:?}");
+            let mut selected = [0, 1, 3].map(|index| available[index].clone());
+            continue_revision_passage(&mut selected, &available);
+            let third = if follows { 2 } else { 3 };
+            assert_eq!(selected[2].id, available[third].id, "{opening:?}");
         }
     }
 

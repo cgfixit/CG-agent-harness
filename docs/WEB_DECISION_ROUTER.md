@@ -93,8 +93,8 @@ A useful changed batch generates a digest of up to 1,024 tokens before the
 next decision. Invalid digest JSON leaves valid passages and a visible
 failure. Validation binds quotes to supplied passages; quotes above 160
 characters drop their claim. Exact quotes still need semantic review.
-Each run starts empty and retains nine URL/hash references (three passage IDs
-each), sixteen queries and one validated packet. Restore checks permissions,
+Each run starts empty and retains its nine latest URL/hash references (the
+latest three passage IDs each), sixteen queries and one validated packet. Restore checks permissions,
 age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
