@@ -62,14 +62,28 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
                 assert!(body.get("tools").is_none(),"an all-failed batch after evidence ends the tool rounds");
                 return Json(common::ok_reply("Answered from the first read after a refusal.",20,5));
             }
+            if finished && mode=="overlimit" {
+                // #1231 decision 6: the three calls the allowance covers ran, and
+                // the fourth got a refusal as its own result. No tools remain.
+                assert_eq!(tool_messages.len(),4);
+                assert!(tool_messages[..3].iter().all(|m|m["content"].as_str().unwrap().contains("BATCH_BACKUP_EVIDENCE")));
+                assert_eq!(tool_messages[3]["tool_call_id"],"batch_3");
+                let refused:Value=serde_json::from_str(tool_messages[3]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(refused["error"],"WEB_TOOL_LIMIT");
+                assert!(refused.get("text").is_none(),"a refused call carries no page text");
+                assert!(body.get("tools").is_none(),"a spent allowance ends the tool rounds");
+                return Json(common::ok_reply("Answered from the three reads that fit.",20,5));
+            }
             if finished && !mode.starts_with("cumulative") {
                 assert_eq!(tool_messages.len(),2);
                 assert!(tool_messages.iter().all(|m|m["content"].as_str().unwrap().contains("BATCH_BACKUP_EVIDENCE")));
                 return Json(common::ok_reply("Compared both fetched sources.",20,5));
             }
-            let mut calls:Vec<_>=(0..if mode=="overlimit" {4} else if mode=="later-denied" {1} else {2}).map(|i|json!({"id":format!("batch_{i}"),"type":"function","function":{"name":"web_fetch","arguments":json!({"url":format!("http://docs.example/docs/{i}")}).to_string()}})).collect(); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+            let mut calls:Vec<_>=(0..if mode.starts_with("overlimit") {4} else if mode=="later-denied" {1} else {2}).map(|i|json!({"id":format!("batch_{i}"),"type":"function","function":{"name":"web_fetch","arguments":json!({"url":format!("http://docs.example/docs/{i}")}).to_string()}})).collect(); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
             if mode=="duplicate" { calls[1]["id"]=calls[0]["id"].clone(); }
             if mode=="malformed" { calls[1]["function"]["arguments"]=json!("{}"); }
+            // Malformed past the allowance: still the whole batch's refusal.
+            if mode=="overlimit-malformed" { calls[3]["function"]["arguments"]=json!("{}"); }
             if mode=="long-query" { calls[1]["function"]["arguments"]=json!(json!({"url":"http://docs.example/docs/1","query":"q".repeat(201)}).to_string()); } // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
             if mode=="denied" { calls[1]["function"]["arguments"]=json!(json!({"url":"http://docs.example/private"}).to_string()); } // DevSkim: ignore DS137138 because this synthetic URL tests permission refusal against the loopback fixture.
             let usage = if mode=="cumulative-missing" && !finished { json!({"prompt_tokens":10}) } else { json!({"prompt_tokens":10,"completion_tokens":3}) };
@@ -100,7 +114,7 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
     assert_eq!(reply["web_tools"].as_array().unwrap().len(), 2);
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     for (mode, code) in [
-        ("overlimit", "WEB_TOOL_LIMIT"),
+        ("overlimit-malformed", "WEB_TOOL_ARGUMENTS"),
         ("duplicate", "WEB_TOOL_RESPONSE"),
         ("malformed", "WEB_TOOL_ARGUMENTS"),
     ] {
@@ -111,20 +125,23 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
         assert_eq!(
             reads.load(Ordering::SeqCst),
             2,
-            "no valid prefix reads before malformed/over-budget suffix refusal"
+            "no valid prefix reads before a malformed suffix refusal, inside the allowance or past it"
         );
         assert!(!s.state.generation_gate.is_held());
     }
+    // Two calls, then two more against one left: one runs and one is refused
+    // as its own result. This model calls tools again on the round that
+    // offers none, which still ends the turn.
     let (_, reply) = s.post_json("/api/chat", json!({"message":"cumulative"})).await;
     assert_eq!(common::code(&reply), "WEB_TOOL_LIMIT");
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        4,
-        "two calls plus two more exceeds total budget three"
+        5,
+        "two calls, then the one call the allowance of three still covers"
     );
-    assert_eq!(reply["detail"]["details"]["prompt_tokens"], 20);
-    assert_eq!(reply["detail"]["details"]["completion_tokens"], 6);
-    assert_eq!(reply["detail"]["details"]["known_completion_tokens"], 6);
+    assert_eq!(reply["detail"]["details"]["prompt_tokens"], 30);
+    assert_eq!(reply["detail"]["details"]["completion_tokens"], 9);
+    assert_eq!(reply["detail"]["details"]["known_completion_tokens"], 9);
     s.state.audit.flush_async().await;
     let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
     let rows: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -133,7 +150,7 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
         (&rows[1], 10, 3),
         (&rows[2], 10, 3),
         (&rows[3], 10, 3),
-        (&rows[4], 20, 6),
+        (&rows[4], 30, 9),
     ] {
         assert_eq!(row["outcome"], "failed_after_billing");
         assert_eq!(row["input_tokens"], input);
@@ -154,7 +171,7 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
     assert_eq!(reply["web_tools"][1]["code"], "WEB_HOST_DENIED");
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        5,
+        6,
         "a permitted call cannot authorize its denied sibling"
     );
     // A batch that fails entirely after evidence ends the tool rounds, not the turn.
@@ -167,7 +184,7 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
     assert_eq!(reply["web_tools"][1]["code"], "WEB_HOST_DENIED", "{reply}");
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        6,
+        7,
         "one more permitted read, none for the refusal"
     );
     // A bound one call's arguments break (a fetch query over 200 characters)
@@ -180,23 +197,399 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
     assert_eq!(reply["web_tools"][1]["code"], "WEB_TOOL_ARGUMENTS", "{reply}");
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        7,
+        8,
         "one read for the valid call, none for the over-bound one"
     );
     let (_, reply) = s.post_json("/api/chat", json!({"message":"cumulative-missing"})).await;
     assert_eq!(common::code(&reply), "WEB_TOOL_LIMIT");
-    assert_eq!(reply["detail"]["details"]["prompt_tokens"], 20);
+    assert_eq!(reply["detail"]["details"]["prompt_tokens"], 30);
     assert!(reply["detail"]["details"]["completion_tokens"].is_null());
-    assert_eq!(reply["detail"]["details"]["known_completion_tokens"], 3);
+    assert_eq!(reply["detail"]["details"]["known_completion_tokens"], 6);
     s.state.audit.flush_async().await;
     let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
     let rows: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(rows.len(), 9);
     let row = rows.last().unwrap();
     assert_eq!(row["outcome"], "failed_after_billing");
-    assert_eq!(row["input_tokens"], 20);
+    assert_eq!(row["input_tokens"], 30);
     assert!(row["output_tokens"].is_null());
     assert_eq!(row["usage_missing"], true);
+    // #1231 decision 6: a well-formed batch of four against an allowance of
+    // three keeps the turn. Three calls read, the fourth is answered with
+    // WEB_TOOL_LIMIT, and the model answers from the reads on a round that
+    // offers no tools. Before, this ended as 502 with nothing read.
+    let before = reads.load(Ordering::SeqCst);
+    let (status, reply) = s.post_json("/api/chat", json!({"message":"overlimit"})).await;
+    assert_eq!(status, 200, "over-allowance batch");
+    assert_eq!(reply["reply"], "Answered from the three reads that fit.");
+    let tools = reply["web_tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    assert!(tools[..3].iter().all(|event| event["ok"] == true));
+    assert_eq!(tools[3]["ok"], false);
+    assert_eq!(tools[3]["code"], "WEB_TOOL_LIMIT");
+    assert_eq!(tools[3]["target"], "http://docs.example/docs/3"); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+    assert_eq!(
+        reads.load(Ordering::SeqCst) - before,
+        3,
+        "the calls the allowance covers read; the refused call sends nothing"
+    );
+    let overflow: Vec<Value> = s
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "web_tool_overflow")
+        .collect();
+    assert_eq!(overflow.len(), 3, "this batch and the two cumulative ones above");
+    assert_eq!((&overflow[2]["ran"], &overflow[2]["refused"]), (&json!(3), &json!(1)));
+    assert!(!s.state.generation_gate.is_held());
+    task.abort();
+}
+
+/// #1231 step 2a: decision 6 meets the loop limiter (#1225). In a server-run
+/// loop, a turn whose batch overflows the call allowance keeps its three reads
+/// and counts as a completed turn, not a failure. The limiter then refuses the
+/// next turn before anything is claimed or sent: no model request and no web
+/// read. The run waits out the window and retries that turn under the same
+/// number. With `max_failures: 1`, one counted failure from either path would
+/// end the run as failed.
+#[tokio::test]
+async fn an_overflowing_loop_turn_counts_and_the_paced_turn_after_it_sends_nothing() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let chats = Arc::new(AtomicUsize::new(0));
+    let batched = Arc::new(AtomicBool::new(false));
+    let (r, c, b) = (reads.clone(), chats.clone(), batched.clone());
+    let fixture = common::ollama_router()
+        .route("/docs/{page}", get(move || {
+            let r = r.clone();
+            async move {
+                r.fetch_add(1, Ordering::SeqCst);
+                ([("content-type", "text/plain")], "LOOP_OVERFLOW_EVIDENCE")
+            }
+        }))
+        .route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+            let (c, b) = (c.clone(), b.clone());
+            async move {
+                if body["response_format"]["type"] == "json_object" {
+                    // The evidence digest is not what this test is about.
+                    return Json(common::ok_reply(&json!({"supported":[],"conflicts":[],"inferences":[],"missing":[]}).to_string(), 10, 3));
+                }
+                let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                let messages = body["messages"].as_array().unwrap();
+                if messages.last().unwrap()["role"] == "tool" {
+                    let tool_messages: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+                    assert_eq!(tool_messages.len(), 4);
+                    assert!(tool_messages[..3].iter().all(|m| m["content"].as_str().unwrap().contains("LOOP_OVERFLOW_EVIDENCE")));
+                    let refused: Value = serde_json::from_str(tool_messages[3]["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(refused["error"], "WEB_TOOL_LIMIT", "{refused}");
+                    assert!(body.get("tools").is_none(), "a spent allowance ends the tool rounds");
+                    return Json(common::ok_reply("Answered from the three reads that fit.", 20, 5));
+                }
+                if !b.swap(true, Ordering::SeqCst) {
+                    let calls: Vec<_> = (0..4).map(|i| json!({"id":format!("loop_{i}"),"type":"function","function":{"name":"web_fetch","arguments":json!({"url":format!("http://docs.example/docs/{i}")}).to_string()}})).collect(); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+                    return Json(json!({"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":calls}}],"usage":{"prompt_tokens":10,"completion_tokens":3}}));
+                }
+                // Distinct replies, so the stall check does not end the run.
+                Json(common::ok_reply(&format!("Progress note {n} from the reads already made."), 20, 5))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, fixture).await.unwrap();
+    });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..legacy_options()
+                .with("web.chat_tool_calls", "3")
+                .with("api.harness_loop_rate_limit.max_requests", "1")
+                .with("api.harness_loop_rate_limit.window_seconds", "3")
+        },
+    )
+    .await;
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+            .await
+            .0,
+        200
+    );
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal = json!({"goal":"Compare the four backup pages.","web_mode":"fetch"});
+    assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), goal).await.0, 200);
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":3,"max_failures":1,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap().to_string();
+    // The window is three seconds, so the paced state stays visible while polled.
+    let paced = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            if run["reason"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("turn 2 is paced by the loop rate limit"))
+            {
+                break (run, reads.load(Ordering::SeqCst), chats.load(Ordering::SeqCst));
+            }
+            assert!(
+                !matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")),
+                "the run ended before turn 2 was paced: {run}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("turn 2 is paced by the limiter");
+    let (run, reads_when_paced, chats_when_paced) = paced;
+    assert_eq!(
+        run["stats"]["turns_completed"], 1,
+        "the overflowing turn counted: {run}"
+    );
+    assert_eq!(
+        run["stats"]["consecutive_failures"], 0,
+        "overflow is not a failure: {run}"
+    );
+    assert_eq!(
+        reads_when_paced, 3,
+        "the three calls the allowance covers read; the fourth sent nothing"
+    );
+    assert_eq!(
+        chats_when_paced, 2,
+        "the batch and its tools-off answer; the refused turn sent nothing"
+    );
+    let run = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the paced run finishes");
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(run["stats"]["turns_completed"], 3, "{run}");
+    assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+    assert_eq!(reads.load(Ordering::SeqCst), 3, "later turns read nothing more");
+    assert_eq!(
+        chats.load(Ordering::SeqCst),
+        4,
+        "one model request each for the two retried turns"
+    );
+    let overflow: Vec<Value> = s
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "web_tool_overflow")
+        .collect();
+    assert_eq!(overflow.len(), 1, "{overflow:?}");
+    assert_eq!(
+        (&overflow[0]["ran"], &overflow[0]["refused"], &overflow[0]["loop_turn"]),
+        (&json!(3), &json!(1), &json!(true)),
+        "{overflow:?}"
+    );
+    assert!(!s.state.generation_gate.is_held());
+    task.abort();
+}
+
+/// The overflow lands on the budget's last counted turn: with `max_turns: 1`
+/// the turn that overflows is the final step, and its tools-off answer from
+/// the three reads that fit is the run's answer.
+#[tokio::test]
+async fn an_overflow_on_the_last_counted_turn_answers_from_the_reads_that_fit() {
+    check_overflow_on_the_last_counted_turn(false).await;
+}
+
+/// #1231 step 1a: #1227's forced synthesis after an overflow. The three reads
+/// the allowance covers spend `web.run_limits.reads: 3` (the refused fourth is
+/// never charged), so turn 2 is the run's tools-off synthesis and its last
+/// counted turn. The loop limiter paces that turn first; while it waits nothing
+/// reaches the model or the web, and the retried synthesis ends the run.
+#[tokio::test]
+async fn an_overflow_that_spends_the_run_budget_gets_a_paced_tools_off_synthesis() {
+    check_overflow_on_the_last_counted_turn(true).await;
+}
+
+async fn check_overflow_on_the_last_counted_turn(spend_run_budget: bool) {
+    const SYNTHESIS: &str = "this is the final turn. No web tools are available.";
+    let reads = Arc::new(AtomicUsize::new(0));
+    let chats = Arc::new(AtomicUsize::new(0));
+    let syntheses = Arc::new(AtomicUsize::new(0));
+    let batched = Arc::new(AtomicBool::new(false));
+    let (r, c, y, b) = (reads.clone(), chats.clone(), syntheses.clone(), batched.clone());
+    let fixture = common::ollama_router()
+        .route("/docs/{page}", get(move || {
+            let r = r.clone();
+            async move {
+                r.fetch_add(1, Ordering::SeqCst);
+                ([("content-type", "text/plain")], "FINAL_TURN_EVIDENCE")
+            }
+        }))
+        .route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+            let (c, y, b) = (c.clone(), y.clone(), b.clone());
+            async move {
+                if body["response_format"]["type"] == "json_object" {
+                    return Json(common::ok_reply(&json!({"supported":[],"conflicts":[],"inferences":[],"missing":[]}).to_string(), 10, 3));
+                }
+                c.fetch_add(1, Ordering::SeqCst);
+                let messages = body["messages"].as_array().unwrap();
+                let prompt = messages.iter().rev().find(|m| m["role"] == "user").unwrap()["content"].as_str().unwrap_or("");
+                if prompt.contains(SYNTHESIS) {
+                    y.fetch_add(1, Ordering::SeqCst);
+                    assert!(body.get("tools").is_none(), "the forced synthesis offers no tools");
+                    return Json(common::ok_reply("Final synthesis from the three reads, with the unread page named as a gap.", 20, 5));
+                }
+                if messages.last().unwrap()["role"] == "tool" {
+                    let tool_messages: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+                    assert_eq!(tool_messages.len(), 4);
+                    assert!(tool_messages[..3].iter().all(|m| m["content"].as_str().unwrap().contains("FINAL_TURN_EVIDENCE")));
+                    let refused: Value = serde_json::from_str(tool_messages[3]["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(refused["error"], "WEB_TOOL_LIMIT", "{refused}");
+                    assert!(body.get("tools").is_none(), "a spent allowance ends the tool rounds");
+                    return Json(common::ok_reply("Answered from the three reads that fit.", 20, 5));
+                }
+                assert!(!b.swap(true, Ordering::SeqCst), "only the first turn asks for reads");
+                let calls: Vec<_> = (0..4).map(|i| json!({"id":format!("last_{i}"),"type":"function","function":{"name":"web_fetch","arguments":json!({"url":format!("http://docs.example/docs/{i}")}).to_string()}})).collect(); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+                Json(json!({"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":calls}}],"usage":{"prompt_tokens":10,"completion_tokens":3}}))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, fixture).await.unwrap();
+    });
+    let mut options = legacy_options()
+        .with("web.chat_tool_calls", "3")
+        .with("api.harness_loop_rate_limit.max_requests", "1")
+        .with("api.harness_loop_rate_limit.window_seconds", "3");
+    if spend_run_budget {
+        options = options.with("web.run_limits.reads", "3");
+    }
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..options
+        },
+    )
+    .await;
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+            .await
+            .0,
+        200
+    );
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal = json!({"goal":"Compare the four backup pages.","web_mode":"fetch"});
+    assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), goal).await.0, 200);
+    // One counted turn, or two when the second is the forced synthesis.
+    let max_turns = if spend_run_budget { 2 } else { 1 };
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":max_turns,"max_failures":1,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap().to_string();
+    if spend_run_budget {
+        let (run, reads_when_paced, chats_when_paced, syntheses_when_paced) =
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+                    if run["reason"]
+                        .as_str()
+                        .is_some_and(|r| r.starts_with("turn 2 is paced by the loop rate limit"))
+                    {
+                        break (
+                            run,
+                            reads.load(Ordering::SeqCst),
+                            chats.load(Ordering::SeqCst),
+                            syntheses.load(Ordering::SeqCst),
+                        );
+                    }
+                    assert!(
+                        !matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")),
+                        "the run ended before its synthesis turn was paced: {run}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the synthesis turn is paced by the limiter");
+        assert_eq!(
+            run["stats"]["turns_completed"], 1,
+            "the overflowing turn counted: {run}"
+        );
+        assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+        assert_eq!(reads_when_paced, 3, "the refused fourth call was never sent");
+        assert_eq!(chats_when_paced, 2, "the paced synthesis reached no model");
+        assert_eq!(syntheses_when_paced, 0);
+    }
+    let run = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run finishes");
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(run["stats"]["turns_completed"], max_turns, "{run}");
+    assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+    if spend_run_budget {
+        assert_eq!(run["reason"], "web budget spent (web.run_limits.reads)", "{run}");
+        assert_eq!(
+            run["stats"]["last_reply_preview"],
+            "Final synthesis from the three reads, with the unread page named as a gap."
+        );
+        assert_eq!(syntheses.load(Ordering::SeqCst), 1, "exactly one forced synthesis");
+        assert_eq!(
+            chats.load(Ordering::SeqCst),
+            3,
+            "the batch, its tools-off answer, the synthesis"
+        );
+    } else {
+        assert_eq!(run["reason"], "loop budget exhausted (1 turn(s))", "{run}");
+        assert_eq!(
+            run["stats"]["last_reply_preview"],
+            "Answered from the three reads that fit."
+        );
+        assert_eq!(
+            syntheses.load(Ordering::SeqCst),
+            0,
+            "no run budget was set, so no forced synthesis"
+        );
+        assert_eq!(chats.load(Ordering::SeqCst), 2, "the batch and its tools-off answer");
+    }
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        3,
+        "only the calls the allowance covers ever read"
+    );
+    let overflow: Vec<Value> = s
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "web_tool_overflow")
+        .collect();
+    assert_eq!(overflow.len(), 1, "{overflow:?}");
+    assert_eq!(
+        (&overflow[0]["ran"], &overflow[0]["refused"]),
+        (&json!(3), &json!(1)),
+        "{overflow:?}"
+    );
+    assert!(!s.state.generation_gate.is_held());
     task.abort();
 }
 
@@ -4101,6 +4494,53 @@ async fn typed_selection_can_refine_after_reviewing_an_ambiguous_listing() {
         0,
         "an ambiguous listing must not cause an automatic read"
     );
+    task.abort();
+}
+
+/// #1231 decision 1: a `web_select` that has the tool's shape but words its
+/// decision wrongly (a read naming no candidate) fails alone, and its valid
+/// sibling still reads. One whose arguments are not the tool's shape refuses
+/// the whole batch before any call runs.
+#[tokio::test]
+async fn a_wrongly_worded_selection_fails_alone_and_a_misshapen_one_refuses_the_batch() {
+    let (address, reads, task) = listing_fixture().await;
+    let model = common::start_mock_model().await;
+    let s = listing_spawn(&model, address, legacy_options().with("web.typed_selection", "true")).await;
+    let search_rule = "http://google.fixture/*"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+    assert_eq!(s.post_json("/api/web/allow", json!({"url":search_rule})).await.0, 200);
+    let read_c1 = r#"{"decision":"read","candidate":"c1"}"#;
+    model.set_reply(json!([
+        tool_call_reply("web_search", r#"{"query":"listed page"}"#, "search"),
+        tool_batch(&[("web_select", r#"{"decision":"read"}"#), ("web_select", read_c1)]),
+        common::ok_reply("Answered from the one read.", 20, 6)
+    ]));
+    let (status, reply) = s.post_json("/api/chat", json!({"message":"Search and read"})).await;
+    assert_eq!(status, 200, "a wrongly worded selection beside a valid one");
+    assert_eq!(reply["reply"], "Answered from the one read.");
+    let tools = reply["web_tools"].as_array().expect("web tools ran");
+    assert_eq!(tools[1]["tool"], "web_select");
+    assert_eq!(tools[1]["code"], "WEB_TOOL_ARGUMENTS");
+    assert_eq!(tools[2]["tool"], "web_fetch");
+    assert_eq!(tools[2]["ok"], true);
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "the valid sibling read its candidate");
+    // An unknown field is not the tool's shape: nothing in the batch runs.
+    let misshapen = r#"{"decision":"read","candidate":"c1","url":"http://docs.example/page"}"#; // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+    model.set_reply(json!([
+        tool_call_reply("web_search", r#"{"query":"listed page"}"#, "search"),
+        tool_batch(&[("web_select", read_c1), ("web_select", misshapen)]),
+        common::ok_reply("Unused.", 1, 1)
+    ]));
+    let (status, reply) = s
+        .post_json("/api/chat", json!({"message":"Search and read again"}))
+        .await;
+    assert_eq!(status, 502, "a misshapen selection in the batch");
+    assert_eq!(common::code(&reply), "WEB_TOOL_ARGUMENTS");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "no valid prefix runs before a misshapen call"
+    );
+    assert!(!s.state.generation_gate.is_held());
     task.abort();
 }
 
