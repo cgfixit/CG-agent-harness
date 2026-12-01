@@ -8,15 +8,16 @@ to `web.goal_web_default`. Uploaded notes withhold search until the user asks
 for outside sources. The server enforces authority, provenance and budgets.
 Standalone `/web research` runs separately.
 
-1. Use local evidence when sufficient. Search for leads when discovery is needed.
-2. Fetch relevant primary sources with focused queries and identify gaps.
+1. Use sufficient local evidence; otherwise search for leads.
+2. Read primary sources with focused queries; identify gaps.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
 Opt-in typed revision comparisons retain dates and requested probabilities.
-For a dated qualitative revision, a read can continue text that ends partway
-through a sentence. Carryover keeps best focused ranks across reads, breaking
-ties in document order.
+Disclosures can reserve one of three slots for an exact collaboration sentence
+(up to 600 characters), restored only from the same permitted cache snapshot.
+Already-visible sentences keep their surrounding passages. Carryover keeps dates,
+that sentence and focused evidence. Other dated revisions can continue split sentences.
 
 ## Implemented behavior and measured limits
 
@@ -121,9 +122,10 @@ At the shipped 32,768-token profile, `web.total_tokens` is 28,000,
 The tool loop reserves room for definitions, a reply, restored evidence and
 minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
-A truncated digest keeps passages. Opt-in correction answers show a quote
-or gap per planned fact. Affiliation changes require a matching original
-and correction. Planning and synthesis share the reply cap.
+A truncated digest keeps passages. Opt-in correction answers show quotes or gaps.
+Chronology requests retain both publication-date rows; full inventories report
+missing dates without discarding facts. Affiliation changes require matching
+original/correction sources. Planning and synthesis share the reply cap.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
 reserve one answer turn within their caps. See [config](../assets/config.default.yaml)
@@ -135,4 +137,4 @@ web rechecks after waits limit dispatch and delivery. See
 [config](../assets/config.default.yaml) for active defaults and ranges.
 
 Fixtures cover provider fallback, batch refusal, revocation, refresh and receipt reuse.
-Verify provider availability, credit usage and semantic accuracy separately. See [invariants](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
+Verify live providers, costs and semantics separately. See [invariants](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
