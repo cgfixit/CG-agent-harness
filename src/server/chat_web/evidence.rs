@@ -550,7 +550,7 @@ mod tests {
         }
         let (restored, _) = run.restore(&web).unwrap();
         assert_eq!(restored.len(), 3);
-        assert!(restored.iter().any(|p| has_publication_date(p)));
+        assert!(restored.iter().any(has_publication_date));
         assert!(restored
             .iter()
             .any(|p| p.text.contains("The editor requested updated disclosures.")));
