@@ -118,8 +118,8 @@ succeeded. Per-call failures stay visible. A counted loop uses its last turn for
 
 At the shipped 32,768-token profile, `web.total_tokens` is 28,000,
 `web.evidence_tokens` is 6,000 and `web.chat_tool_calls` is 30.
-The tool loop reserves room for definitions, a reply, restored evidence and
-minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
+Budgets reserve room for offered tools (including opt-in `web_select`), a reply,
+restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
 A truncated digest keeps passages. Opt-in correction answers show quotes or gaps.
 Chronology requests retain both publication-date rows; full inventories report
@@ -127,8 +127,8 @@ missing dates without discarding facts. Affiliation changes require matching
 original/correction sources. Planning and synthesis share the reply cap.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
-reserve one answer turn within their caps. See [config](../assets/config.default.yaml)
-for `when_asked` and `web_select`. Verify the loaded window in [Models](MODELS.md).
+reserve one answer turn within their caps. See [config](../assets/config.default.yaml) for `when_asked` and
+[Models](MODELS.md) for the loaded window.
 Standalone research discovery (shipped 1,200 seconds) and synthesis
 (shipped 1,800 seconds) have separate deadlines; discovery also bounds
 pages, bytes, per-origin reads and time. Account, URL policy and

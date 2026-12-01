@@ -1504,6 +1504,7 @@ pub(crate) async fn chat_inner(
             auto_suggest_chat: chat_policy.memory && crate::server::structured_memory_suggest::available(&state, crate::server::structured_memory_suggest::Source::Chat),
             auto_suggest_coding: chat_policy.memory && crate::server::structured_memory_suggest::available(&state, crate::server::structured_memory_suggest::Source::Coding),
             chat_web_mode,
+            typed_selection: web.limits.typed_selection,
             web_enabled: settings.web_enabled,
             attachment_fence: Some(attachment_fence.as_str()),
             live_state: live_block.as_deref(),
@@ -1540,7 +1541,7 @@ pub(crate) async fn chat_inner(
     let ratio =
         crate::server::compaction::token_ratio(session.token_calibration.as_ref(), &state.chat.base_url, &model);
     let tool_tokens = if !cloud_selected && chat_tools {
-        crate::server::compaction::estimate_tokens(&serde_json::to_string(&crate::server::chat_web::tools_for(chat_web_mode)).unwrap())
+        crate::server::chat_web::offered_tool_tokens(chat_web_mode, web.limits.typed_selection)
     } else if diag_tools {
         crate::server::compaction::estimate_tokens(&serde_json::to_string(&crate::server::chat_diag::tools()).unwrap())
     } else {
@@ -1990,9 +1991,8 @@ pub(crate) async fn chat_inner(
     let inventory = if diag_tools && reply.final_prompt_tools {
         crate::server::chat_diag::callable_names()
     } else {
-        crate::server::tool_inventory::chat_callable_names(
-            if !cloud_selected && reply.final_prompt_tools { chat_web_mode } else { crate::server::sessions::GoalWebMode::Off },
-        )
+        let mode = if !cloud_selected && reply.final_prompt_tools { chat_web_mode } else { crate::server::sessions::GoalWebMode::Off };
+        crate::server::tool_inventory::names_from_definitions(&crate::server::chat_web::offered_tools(mode, web.limits.typed_selection))
     };
     reply.body_text = crate::server::tool_inventory::ground_assistant_text(&reply.body_text, &inventory);
 

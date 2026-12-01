@@ -3944,6 +3944,35 @@ fn tool_batch(calls: &[(&str, &str)]) -> Value {
     reply
 }
 
+fn assert_web_inventory_matches_request(request: &Value) {
+    use std::collections::BTreeSet;
+    let supplied: BTreeSet<_> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    let system = request["messages"][0]["content"].as_str().unwrap();
+    let names = system
+        .lines()
+        .find_map(|line| line.strip_prefix("you MAY call: "))
+        .unwrap();
+    let advertised: BTreeSet<_> = names
+        .split_once(" when a request offers them")
+        .unwrap()
+        .0
+        .split(", ")
+        .collect();
+    assert_eq!(supplied, advertised);
+    for definition in request["tools"].as_array().unwrap() {
+        let function = &definition["function"];
+        let name = function["name"].as_str().unwrap();
+        let description = function["description"].as_str().unwrap();
+        let entry = format!("- {name}: {description}");
+        assert!(system.lines().any(|line| line == entry));
+    }
+}
+
 /// #772 typed selection (`web.typed_selection: true`): each listed row carries
 /// a server-issued candidate id, and `web_select` `read` reads only the URL
 /// that id names. An id no listing this turn gave (invented, or from an
@@ -3976,6 +4005,7 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
         .iter()
         .map(|t| t["function"]["name"].as_str().unwrap().to_string())
         .collect();
+    assert_web_inventory_matches_request(&first);
     assert!(offered.contains(&"web_select".to_string()), "{offered:?}");
     let tools = reply["web_tools"].as_array().expect("web tools ran");
     assert_eq!(tools[0]["result"]["results"][0]["candidate"], "c1", "{reply}");
@@ -4009,7 +4039,9 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
     model.set_reply(common::ok_reply("Plain.", 20, 3));
     let (status, _) = s.post_json("/api/chat", json!({"message":"What is listed?"})).await;
     assert_eq!(status, 200);
-    let tools = model.last_request().unwrap()["tools"].to_string();
+    let request = model.last_request().unwrap();
+    assert_web_inventory_matches_request(&request);
+    let tools = request["tools"].to_string();
     assert!(tools.contains("web_search") && !tools.contains("web_select"), "{tools}");
     task.abort();
 }

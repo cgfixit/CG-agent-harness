@@ -267,6 +267,7 @@ pub struct PromptInputs<'a> {
     pub web_enabled: bool,
     /// Tools actually attached to this local chat or loop request.
     pub chat_web_mode: super::sessions::GoalWebMode,
+    pub typed_selection: bool,
     pub attachment_fence: Option<&'a str>,
     /// `live_state::render` output, local chat and preview only.
     pub live_state: Option<&'a str>,
@@ -496,7 +497,10 @@ fn compose(inputs: &PromptInputs<'_>, split: bool, files: PromptFiles) -> (Compo
         style_load = Some(loaded);
     }
     parts.push(HEADER.to_string());
-    parts.push(super::tool_inventory::available_tools_markdown(inputs.chat_web_mode));
+    parts.push(super::tool_inventory::available_web_tools_markdown(
+        inputs.chat_web_mode,
+        inputs.typed_selection,
+    ));
     if inputs.chat_web_mode.enabled() {
         parts.push(WEB_ROUTING.to_string());
     }
@@ -689,6 +693,7 @@ mod tests {
                 auto_suggest_chat: false,
                 auto_suggest_coding: false,
                 chat_web_mode: false.into(),
+                typed_selection: false,
                 web_enabled: false,
                 attachment_fence: None,
                 live_state: None,
@@ -736,6 +741,7 @@ mod tests {
             auto_suggest_chat: false,
             auto_suggest_coding: false,
             chat_web_mode: false.into(),
+            typed_selection: false,
             web_enabled: false,
             attachment_fence: None,
             live_state: None,
@@ -773,6 +779,7 @@ mod tests {
             auto_suggest_chat: false,
             auto_suggest_coding: false,
             chat_web_mode: false.into(),
+            typed_selection: false,
             web_enabled: false,
             attachment_fence: None,
             live_state: None,
@@ -803,6 +810,7 @@ mod tests {
             auto_suggest_chat: false,
             auto_suggest_coding: false,
             chat_web_mode: web_enabled.into(),
+            typed_selection: false,
             web_enabled,
             style_name: None,
             attachment_fence,
@@ -966,6 +974,7 @@ mod tests {
             auto_suggest_chat: false,
             auto_suggest_coding: false,
             chat_web_mode: false.into(),
+            typed_selection: false,
             web_enabled: false,
             style_name: None,
             attachment_fence: Some(fence),
@@ -1002,6 +1011,7 @@ mod tests {
             auto_suggest_chat: false,
             auto_suggest_coding: false,
             chat_web_mode: false.into(),
+            typed_selection: false,
             web_enabled: false,
             attachment_fence: None,
             live_state: None,
@@ -1089,6 +1099,7 @@ mod tests {
             auto_suggest_chat: false,
             auto_suggest_coding: false,
             chat_web_mode: false.into(),
+            typed_selection: false,
             web_enabled: false,
             attachment_fence: None,
             live_state: None,
@@ -1124,6 +1135,7 @@ mod tests {
             auto_suggest_chat: false,
             auto_suggest_coding: false,
             chat_web_mode: false.into(),
+            typed_selection: false,
             web_enabled: false,
             attachment_fence: None,
             live_state: None,
