@@ -2759,7 +2759,9 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                             ]});
                             return Json(common::ok_reply(&plan.to_string(), 20, 3));
                         }
-                        if body["response_format"]["type"] == "json_object" {
+                        if body["response_format"]["type"] == "json_object"
+                            && !content.contains("this is the final turn. No web tools are available.")
+                        {
                             let mut reply = common::ok_reply("TRUNCATED_DIGEST", 100, 40);
                             reply["choices"][0]["finish_reason"] = json!("length");
                             if !report_usage {
@@ -2878,7 +2880,7 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                 .iter()
                 .filter(|v| v["response_format"]["type"] == "json_object")
                 .count(),
-            1 + usize::from(typed_selection)
+            1 + 2 * usize::from(typed_selection)
         );
         let synthesis = checked.last().unwrap();
         assert!(synthesis["tools"].as_array().is_none_or(Vec::is_empty));
@@ -2908,6 +2910,7 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
             .as_str()
             .unwrap();
         if typed_selection {
+            assert_eq!(synthesis["response_format"]["type"], "json_object");
             assert!(final_reply.contains("> Evidence from the original outlook.\n\nSource ["));
             assert!(final_reply.contains("] http://docs.example/docs/original")); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
             assert!(final_reply.contains("**2. What changed**\n\nUnresolved"));

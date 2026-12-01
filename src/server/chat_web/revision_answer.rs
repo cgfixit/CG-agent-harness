@@ -16,7 +16,8 @@ pub(super) const PLAN_INSTRUCTIONS: &str = concat!(
     "the notice date, and the original statement or value when relevant. ",
     "For what changed, list each material correction and its requested qualifiers separately. ",
     "For a broad question, use the passages to identify material changes and qualifiers, ",
-    "such as disclosed relationships or an actor's independent capacity. ",
+    "such as disclosed collaborations and their counterparties, funding, and an actor's capacity. ",
+    "Do not treat funding as evidence of a collaboration or an actor's organizational role. ",
     "Use kind journal_action for the journal's documented action, author_action for each distinct ",
     "author action, affiliation_change for a changed affiliation, and correcting_actor when asked ",
     "who applied a change. Use fact for other entries. Never combine journal and author actions."
@@ -26,8 +27,9 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "For this final publication correction, select evidence for each entry in requested_facts. ",
     "Return JSON only: {\"facts\":[{\"id\":1,\"result\":\"cited\",\"excerpt\":{\"id\":\"S1\",",
     "\"quote\":\"Exact source sentence.\"}}]}. Use each given numeric ID exactly once. ",
-    "Choose the complete source sentence or lines that directly answer that entry. ",
-    "Copy exact text up to 600 characters per excerpt. No edits, ellipses or paraphrases. ",
+    "Copy the shortest complete source sentence that directly answers each entry. ",
+    "Use additional lines only for a replacement or a list that the question specifically asks for. ",
+    "Each excerpt must be at most 600 characters. No edits, ellipses or paraphrases. ",
     "An excerpt may continue into an adjacent passage of the same source. Cite where it starts. ",
     "Keep journal and author actions separate and select the sentence that names the actor ",
     "and states that actor's action. ",
@@ -106,24 +108,24 @@ impl FactPlan {
             let evidence = answer.as_ref().and_then(|answer| answer.unique(index + 1));
             match (&fact.kind, evidence) {
                 (FactKind::AffiliationChange, Some(FactEvidence::Paired { original, correction })) => {
-                    if let Some((before, after)) = verify_pair(original, correction, shown) {
+                    if let Some((before, after)) = verify_pair(&original, &correction, shown) {
                         reply.push_str("Original article\n\n");
-                        before.write(&mut reply, original);
+                        before.write(&mut reply, &original);
                         reply.push_str("Correction notice\n\n");
-                        after.write(&mut reply, correction);
+                        after.write(&mut reply, &correction);
                         continue;
                     }
                 }
                 (FactKind::CorrectingActor, Some(FactEvidence::ActorUnstated { excerpt })) => {
-                    if let Some(verified) = verify(excerpt, shown) {
-                        verified.write(&mut reply, excerpt);
+                    if let Some(verified) = verify(&excerpt, shown) {
+                        verified.write(&mut reply, &excerpt);
                         reply.push_str("The cited text leaves the correcting actor unverified.\n\n");
                         continue;
                     }
                 }
                 (kind, Some(FactEvidence::Cited { excerpt })) if !matches!(kind, FactKind::AffiliationChange) => {
-                    if let Some(verified) = verify(excerpt, shown) {
-                        verified.write(&mut reply, excerpt);
+                    if let Some(verified) = verify(&excerpt, shown) {
+                        verified.write(&mut reply, &excerpt);
                         continue;
                     }
                 }
@@ -138,23 +140,29 @@ impl FactPlan {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FactAnswer {
-    facts: Vec<FactRow>,
+    facts: Vec<serde_json::Value>,
 }
 
 impl FactAnswer {
-    fn unique(&self, id: usize) -> Option<&FactEvidence> {
+    fn unique(&self, id: usize) -> Option<FactEvidence> {
         if self.facts.len() > MAX_FACTS {
             return None;
         }
-        let mut matches = self.facts.iter().filter(|row| row.id == id);
+        let mut matches = self.facts.iter().filter(|row| row["id"].as_u64() == Some(id as u64));
         let first = matches.next()?;
-        matches.next().is_none().then_some(&first.evidence)
+        if matches.next().is_some() {
+            return None;
+        }
+        serde_json::from_value::<FactRow>(first.clone())
+            .ok()
+            .map(|row| row.evidence)
     }
 }
 
 #[derive(Deserialize)]
 struct FactRow {
-    id: usize,
+    #[serde(rename = "id")]
+    _id: usize,
     #[serde(flatten)]
     evidence: FactEvidence,
 }
@@ -319,6 +327,7 @@ mod tests {
         .unwrap();
         let input = serde_json::json!({"facts":[
             {"id":1,"result":"cited","excerpt":{"id":"S1","quote":"The editor invited the authors."}},
+            {"id":2,"result":"cited","excerpt":{"id":5,"quote":"The author corrected it."}},
             {"id":3,"result":"gap"},
             {"id":3,"result":"cited","excerpt":{"id":"S1","quote":"The article added disclosures."}},
         ]});

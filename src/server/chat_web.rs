@@ -1183,23 +1183,38 @@ async fn run_inner(
         // sampled as an answer: the answer cap (an answer is generated once,
         // never cut at a smaller planning cap and started again) and the
         // configured temperature.
-        let response = state
-            .chat
-            .chat_with_tools_stream(
-                system,
-                &messages,
-                model,
-                cap,
-                temperature,
-                available,
-                output
-                    .filter(|_| !loop_turn || available.is_empty() && passages.is_empty())
-                    .map(|sender| crate::llm::openai_stream::Output {
-                        sender,
-                        validate: &validate,
-                    }),
-            )
-            .await;
+        let response = if revision_plan.is_some() {
+            state
+                .chat
+                .chat_json_answer(
+                    system,
+                    &messages,
+                    model,
+                    crate::llm::openai_chat::TurnSampling {
+                        max_tokens: cap,
+                        temperature,
+                    },
+                )
+                .await
+        } else {
+            state
+                .chat
+                .chat_with_tools_stream(
+                    system,
+                    &messages,
+                    model,
+                    cap,
+                    temperature,
+                    available,
+                    output
+                        .filter(|_| !loop_turn || available.is_empty() && passages.is_empty())
+                        .map(|sender| crate::llm::openai_stream::Output {
+                            sender,
+                            validate: &validate,
+                        }),
+                )
+                .await
+        };
         let call = ModelCall {
             path: "web",
             model,
