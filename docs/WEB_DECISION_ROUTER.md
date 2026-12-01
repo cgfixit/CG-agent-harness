@@ -90,7 +90,7 @@ queries. Reads return three passages maximum. Multi-page ranking keeps two per p
 Receipts cover complete passages. Markdown headings end dated-revision continuations.
 For an exact quote crossing two shown adjacent passages of one source snapshot,
 the revision verifier binds both passages in document order even if the model
-named the passage containing the end. The quote must still support its fact.
+named the ending passage. Revision synthesis uses only displayed passage IDs.
 Omitted `refresh` favors fresh goal cache. Other reads refresh.
 `true` refreshes once per page per turn. `false` permits policy-checked reuse.
 [Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) distinguishes `cached-passages` tool results from `restored-passages` shown in the goal context.
