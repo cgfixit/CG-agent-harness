@@ -932,20 +932,22 @@ async fn run_inner(
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
                 let result = state
                     .chat
-                    .chat_json(
+                    .chat_json_once(
                         revision_answer::PLAN_INSTRUCTIONS,
-                        &[ChatMessage {
-                            role: "user".into(),
-                            content: plan_input.to_string(),
-                        }],
-                        Some(model),
-                        plan_cap,
-                        0.0,
+                        &[json!({"role":"user","content":plan_input.to_string()})],
+                        model,
+                        crate::llm::openai_chat::TurnSampling {
+                            max_tokens: plan_cap,
+                            temperature: 0.0,
+                        },
                     )
                     .await;
                 plan_reservation = plan_cap;
                 let (input, output) = match &result {
-                    Ok(reply) => (reply.reported_prompt_tokens, reply.reported_completion_tokens),
+                    Ok(reply) => (
+                        reply["usage"]["prompt_tokens"].as_u64(),
+                        reply["usage"]["completion_tokens"].as_u64(),
+                    ),
                     Err(failure) => (
                         failure.details["prompt_tokens"].as_u64(),
                         failure.details["completion_tokens"].as_u64(),
@@ -966,6 +968,7 @@ async fn run_inner(
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
                 revision_plan = result
                     .ok()
+                    .and_then(|reply| parse_chat_response(&reply, model).ok())
                     .and_then(|reply| revision_answer::FactPlan::parse(&reply.body_text));
                 state.audit.log(json!({"event":"web_revision_fact_plan","accepted":revision_plan.is_some(),"completion_tokens":output}));
                 if let Some(plan) = &revision_plan {
@@ -1186,7 +1189,7 @@ async fn run_inner(
         let response = if revision_plan.is_some() {
             state
                 .chat
-                .chat_json_answer(
+                .chat_json_once(
                     system,
                     &messages,
                     model,
