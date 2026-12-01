@@ -598,6 +598,20 @@ impl ChatClient {
         self.post_without_think_leak(payload, output, None).await
     }
 
+    /// A single tool-free JSON request. The caller owns both schema validation and the shared budget.
+    pub(crate) async fn chat_json_once(
+        &self,
+        system: &str,
+        messages: &[Value],
+        model: &str,
+        sampling: TurnSampling,
+    ) -> Result<Value> {
+        let mut all = vec![json!({"role":"system","content":system})];
+        all.extend_from_slice(messages);
+        let payload = completion_payload(model, &all, sampling, &[], true, true, self.reasoning_effort.as_deref());
+        self.send_payload(payload, None, None).await
+    }
+
     async fn send_payload(
         &self,
         mut payload: Value,

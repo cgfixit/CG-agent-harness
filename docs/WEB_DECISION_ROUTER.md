@@ -117,8 +117,10 @@ At the shipped 32,768-token profile, `web.total_tokens` is 28,000,
 The tool loop reserves room for definitions, a reply, restored evidence and
 minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
-A truncated goal digest leaves the delivered passages available for synthesis.
-First-call usage calibrates the estimate, including restored evidence. Off by default, `web.run_limits` counts searches and reads before
+A truncated digest keeps passages. Opt-in correction answers show a quote
+or gap per planned fact. Affiliation changes require a matching original
+and correction. Planning and synthesis share the reply cap.
+First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
 reserve one answer turn within their caps. See [config](../assets/config.default.yaml)
 for `when_asked` and `web_select`. Verify the loaded window in [Models](MODELS.md).

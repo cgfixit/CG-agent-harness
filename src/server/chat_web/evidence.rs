@@ -139,22 +139,20 @@ fn fresh(fetched_at: f64, stale_seconds: u64) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct Comparison<'a> {
     event: Option<&'a str>,
+    publication_notice: bool,
 }
 
 impl<'a> Comparison<'a> {
+    pub(super) fn uses_verbatim_answer(self) -> bool {
+        self.publication_notice && self.event.is_none()
+    }
+
     pub(super) fn for_goal(goal: &'a str) -> Option<Self> {
         let lower = goal.to_ascii_lowercase();
-        let revision = [
-            "addendum",
-            "later add",
-            "correction",
-            "corrected",
-            "retract",
-            "revis",
-            "supersed",
-        ]
-        .iter()
-        .any(|phrase| lower.contains(phrase));
+        let publication_notice = ["addendum", "later add", "correction", "corrected", "retract"]
+            .iter()
+            .any(|phrase| lower.contains(phrase));
+        let revision = publication_notice || lower.contains("revis") || lower.contains("supersed");
         if !(revision || lower.contains("original") && lower.contains("updat")) {
             return None;
         }
@@ -165,7 +163,10 @@ impl<'a> Comparison<'a> {
             .expect("probability question pattern")
         });
         let event = EVENT.captures(goal).and_then(|m| m.get(1)).map(|m| m.as_str().trim());
-        Some(Self { event })
+        Some(Self {
+            event,
+            publication_notice,
+        })
     }
 }
 
