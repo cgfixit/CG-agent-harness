@@ -245,6 +245,159 @@ async fn chat_batches_multiple_reads_with_one_protocol_budget_and_no_malformed_p
     task.abort();
 }
 
+/// #1231 step 2a: decision 6 meets the loop limiter (#1225). In a server-run
+/// loop, a turn whose batch overflows the call allowance keeps its three reads
+/// and counts as a completed turn, not a failure. The limiter then refuses the
+/// next turn before anything is claimed or sent: no model request and no web
+/// read. The run waits out the window and retries that turn under the same
+/// number. With `max_failures: 1`, one counted failure from either path would
+/// end the run as failed.
+#[tokio::test]
+async fn an_overflowing_loop_turn_counts_and_the_paced_turn_after_it_sends_nothing() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let chats = Arc::new(AtomicUsize::new(0));
+    let batched = Arc::new(AtomicBool::new(false));
+    let (r, c, b) = (reads.clone(), chats.clone(), batched.clone());
+    let fixture = common::ollama_router()
+        .route("/docs/{page}", get(move || {
+            let r = r.clone();
+            async move {
+                r.fetch_add(1, Ordering::SeqCst);
+                ([("content-type", "text/plain")], "LOOP_OVERFLOW_EVIDENCE")
+            }
+        }))
+        .route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+            let (c, b) = (c.clone(), b.clone());
+            async move {
+                if body["response_format"]["type"] == "json_object" {
+                    // The evidence digest is not what this test is about.
+                    return Json(common::ok_reply(&json!({"supported":[],"conflicts":[],"inferences":[],"missing":[]}).to_string(), 10, 3));
+                }
+                let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                let messages = body["messages"].as_array().unwrap();
+                if messages.last().unwrap()["role"] == "tool" {
+                    let tool_messages: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+                    assert_eq!(tool_messages.len(), 4);
+                    assert!(tool_messages[..3].iter().all(|m| m["content"].as_str().unwrap().contains("LOOP_OVERFLOW_EVIDENCE")));
+                    let refused: Value = serde_json::from_str(tool_messages[3]["content"].as_str().unwrap()).unwrap();
+                    assert_eq!(refused["error"], "WEB_TOOL_LIMIT", "{refused}");
+                    assert!(body.get("tools").is_none(), "a spent allowance ends the tool rounds");
+                    return Json(common::ok_reply("Answered from the three reads that fit.", 20, 5));
+                }
+                if !b.swap(true, Ordering::SeqCst) {
+                    let calls: Vec<_> = (0..4).map(|i| json!({"id":format!("loop_{i}"),"type":"function","function":{"name":"web_fetch","arguments":json!({"url":format!("http://docs.example/docs/{i}")}).to_string()}})).collect(); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+                    return Json(json!({"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":calls}}],"usage":{"prompt_tokens":10,"completion_tokens":3}}));
+                }
+                // Distinct replies, so the stall check does not end the run.
+                Json(common::ok_reply(&format!("Progress note {n} from the reads already made."), 20, 5))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, fixture).await.unwrap();
+    });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..legacy_options()
+                .with("web.chat_tool_calls", "3")
+                .with("api.harness_loop_rate_limit.max_requests", "1")
+                .with("api.harness_loop_rate_limit.window_seconds", "3")
+        },
+    )
+    .await;
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+            .await
+            .0,
+        200
+    );
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal = json!({"goal":"Compare the four backup pages.","web_mode":"fetch"});
+    assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), goal).await.0, 200);
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":3,"max_failures":1,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap().to_string();
+    // The window is three seconds, so the paced state stays visible while polled.
+    let paced = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            if run["reason"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("turn 2 is paced by the loop rate limit"))
+            {
+                break (run, reads.load(Ordering::SeqCst), chats.load(Ordering::SeqCst));
+            }
+            assert!(
+                !matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")),
+                "the run ended before turn 2 was paced: {run}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("turn 2 is paced by the limiter");
+    let (run, reads_when_paced, chats_when_paced) = paced;
+    assert_eq!(
+        run["stats"]["turns_completed"], 1,
+        "the overflowing turn counted: {run}"
+    );
+    assert_eq!(
+        run["stats"]["consecutive_failures"], 0,
+        "overflow is not a failure: {run}"
+    );
+    assert_eq!(
+        reads_when_paced, 3,
+        "the three calls the allowance covers read; the fourth sent nothing"
+    );
+    assert_eq!(
+        chats_when_paced, 2,
+        "the batch and its tools-off answer; the refused turn sent nothing"
+    );
+    let run = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the paced run finishes");
+    assert_eq!(run["state"], "done", "{run}");
+    assert_eq!(run["stats"]["turns_completed"], 3, "{run}");
+    assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+    assert_eq!(reads.load(Ordering::SeqCst), 3, "later turns read nothing more");
+    assert_eq!(
+        chats.load(Ordering::SeqCst),
+        4,
+        "one model request each for the two retried turns"
+    );
+    let overflow: Vec<Value> = s
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "web_tool_overflow")
+        .collect();
+    assert_eq!(overflow.len(), 1, "{overflow:?}");
+    assert_eq!(
+        (&overflow[0]["ran"], &overflow[0]["refused"], &overflow[0]["loop_turn"]),
+        (&json!(3), &json!(1), &json!(true)),
+        "{overflow:?}"
+    );
+    assert!(!s.state.generation_gate.is_held());
+    task.abort();
+}
+
 #[tokio::test]
 async fn loop_advertises_only_permitted_web_tool_types_when_enabled() {
     let model = common::start_mock_model().await;
