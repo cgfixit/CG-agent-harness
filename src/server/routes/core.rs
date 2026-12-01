@@ -1020,12 +1020,16 @@ pub(super) async fn live_pins(state: &Arc<AppState>, owner: &str, pinned: Vec<St
 }
 
 /// What a server-run `/loop` turn hands `chat_inner`: the goal the run
-/// started with, and its account's sign-in revocation count as read with the
-/// authority check before this turn (`None` without accounts).
+/// started with, its account's sign-in revocation count as read with the
+/// authority check before this turn (`None` without accounts), and the run's
+/// stop token. `/loop stop` ends the turn through `stop`, which only this
+/// run's turns hold, so it can never cancel another turn that holds the
+/// shared chat lease (#1225).
 pub(crate) struct LoopTurn<'a> {
     pub goal: &'a str,
     pub sign_ins: Option<u64>,
     pub web_synthesis: bool,
+    pub stop: &'a tokio_util::sync::CancellationToken,
 }
 
 pub(crate) async fn chat_inner(
@@ -1255,11 +1259,23 @@ pub(crate) async fn chat_inner(
         drop(release);
         return Err(busy("chat"));
     };
+    // What ends this turn early: `/api/chat/cancel` or an account change
+    // through the lease, and for a server-run loop turn its run's stop.
+    let run_stop = loop_turn.as_ref().map(|turn| turn.stop);
+    let turn_cancelled = || async {
+        match run_stop {
+            Some(stop) => tokio::select! {
+                _ = chat_owner.token.cancelled() => {}
+                _ = stop.cancelled() => {}
+            },
+            None => chat_owner.token.cancelled().await,
+        }
+    };
     // A best-effort memory suggestion yields to the operator's turn: it is
     // stopped and requeued, and this turn takes the model once it lets go.
     let claimed = tokio::select! {
         biased;
-        _ = chat_owner.token.cancelled() => return Err(cancelled()),
+        _ = turn_cancelled() => return Err(cancelled()),
         claimed = state.generation_gate.claim_preempting(
             "chat",
             crate::server::structured_memory_suggest::GATE_OWNER,
@@ -1281,7 +1297,7 @@ pub(crate) async fn chat_inner(
     // cold load can take the whole warmup timeout, so /api/chat/cancel ends it.
     let loaded = tokio::select! {
         biased;
-        _ = chat_owner.token.cancelled() => return Err(cancelled()),
+        _ = turn_cancelled() => return Err(cancelled()),
         loaded = async {
             if cloud_selected {
                 Ok(false)
@@ -1320,7 +1336,7 @@ pub(crate) async fn chat_inner(
     };
     let result = tokio::select! {
         biased;
-        _ = chat_owner.token.cancelled() => {
+        _ = turn_cancelled() => {
             let mut usage = local_usage.lock().unwrap();
             if let Some(tokens) = usage.pending.take() {
                 record_local_failure(tokens, &model);

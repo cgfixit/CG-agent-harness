@@ -41,7 +41,8 @@ Use rustup's pinned Cargo. In root and `desktop/`, inspect
 Preview with `cargo update --dry-run --locked --verbose`. Respect
 Dependabot's seven-day cooldown unless fixing a locked advisory. Inspect
 manifest, lock and transitive edge changes before verifying a refresh.
-Use `cargo deny check` with cargo-deny 0.20 or newer. CI also checks root
+Use `cargo deny check` with cargo-deny 0.20 or newer (Rust 1.89 builds
+at most 0.21.0). CI also checks root
 all-features and the fixture with:
 
 ```bash
