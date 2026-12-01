@@ -1480,6 +1480,7 @@ async fn run_inner(
         used_calls += calls.len();
         messages.push(batch);
         let mut batch_ok = 0usize;
+        let mut review_listing = false;
         for (index, call) in calls.iter().enumerate() {
             let id = call["id"]
                 .as_str()
@@ -1498,6 +1499,16 @@ async fn run_inner(
                 .filter(|s| s.len() <= 4096)
                 .ok_or_else(|| error("WEB_TOOL_ARGUMENTS", "invalid tool arguments"))?;
             authorize_turn(state, owner, sign_in)?;
+            // A sibling formulated before this listing arrives is deferred
+            // before dispatch. It still uses its slot in the model's tool batch.
+            if review_listing && name == "web_search" {
+                let code = "WEB_SEARCH_REVIEW_LISTING";
+                let message = super::web_select::REVIEW_LISTING;
+                events.push(json!({"tool":name,"ok":false,"target":tool_argv(name, args).first(),
+                    "args":tool_args_record(name, args),"code":code,"message":message}));
+                messages.push(tool_message(id, &json!({"error":code,"message":message}))?);
+                continue;
+            }
             // #772 typed selection: only the server resolves a candidate. A
             // `read` runs as that URL's `web_fetch`, so it meets the same policy,
             // provenance, refresh and run-limit checks; `skip` and
@@ -1616,7 +1627,7 @@ async fn run_inner(
                                 web.mark_arxiv_pdfs(&mut listing);
                             }
                             if web.limits.typed_selection {
-                                candidates.assign(&mut listing);
+                                candidates.label(&mut listing);
                             }
                             listing
                         })
@@ -1742,6 +1753,7 @@ async fn run_inner(
                         // needs the URL policy or a grant. Only the rows the
                         // model was handed, after sizing.
                         given.extend(listed_urls(&result));
+                        review_listing |= candidates.remember(&result);
                     }
                     if name == "web_search" && web.grants_search_results() {
                         // Only the rows the model was handed, after sizing.
