@@ -13,9 +13,10 @@ Standalone `/web research` runs separately.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
-Opt-in typed revision comparisons retain dated and requested-probability
-passages. Qualitative comparisons keep other evidence by its best focused
-rank across reads, breaking ties in document order.
+Opt-in typed revision comparisons retain dates and requested probabilities.
+For a dated qualitative revision, a read fills a gap between focused
+passages by continuing the stronger passage. Carryover keeps best focused
+ranks across reads, breaking ties in document order.
 
 ## Implemented behavior and measured limits
 
