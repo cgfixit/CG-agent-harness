@@ -39,10 +39,8 @@ let profileDir;
 let grants = new Set();
 // Only test-support fixtures set this; production refuses non-public literals.
 let allowPrivate = false;
-// Only the test-support takeover fixture sets this: an approved request
-// leaves the page route with a body other than the one the operator was
-// shown, so the network gate must refuse it (#1123). It can only make an
-// approved request fail.
+// Only the test-support takeover fixture changes the bytes that would leave
+// the gate after approval (#1123).
 let rewriteApproved = false;
 // Requests only the operator may send: a page load, or one the model's own
 // action caused. Reported with the next observation, or by `drain` when the
@@ -105,15 +103,17 @@ let reportWithdrawn = false;
 let opStartedAt = 0;
 let opWaitedMs = 0;
 const MIN_QUESTION_MS = 1000;
-// Requests asked about, open or decided in the last ALLOWANCE_MS:
-// {method, url, listed, until, withdraw}. A page that closes can let its
-// paused request reach the network gate undecided; the gate matches it
-// here, so the question ends and the request is listed once.
-const questioned = [];
-// One-shot passes for the network gate: {method, url, sha256, until}. The
-// page route asks; only a matching request, once, passes the gate.
-const allowances = [];
-// How long the released request has to reach the gate before its pass lapses.
+// The paused CDP request owns its question, cancellation and response wait.
+let decidingRequest = null;
+// A page's CDP Network events share the gate's network IDs. The page's main
+// frame also identifies which delayed form belongs to the last action.
+const networks = new WeakMap();
+const frameNetworks = new Map();
+const popupOpeners = new Map();
+const cancelledWrites = new Set();
+const MAX_TRACKED_WRITES = 100;
+let actionWrites = 0;
+// How long an approval can survive the final policy check.
 const ALLOWANCE_MS = 5000;
 // Characters of a request body the operator is shown, as text.
 const MAX_PREVIEW_CHARS = 2000;
@@ -304,12 +304,35 @@ function excerpts(body, find) {
 // `view.page` picks a later page; `view.find` keeps only the elements whose
 // name contains that text, and the page text around it.
 async function observe(view = {}) {
-  // A request this action caused may be waiting on the operator. The
-  // observation is of the page once that request has been sent or held.
-  while (pendingApproval) {
-    await pendingApproval;
-    await settle();
+  let result;
+  for (;;) {
+    // A renderer write is visible on Network before it reaches Fetch. Wait
+    // for writes the action already started, then for any question they made.
+    const network = networks.get(page);
+    if (network?.attaching.size) await Promise.all(network.attaching);
+    const writes = [...(network?.actions.values() ?? [])].filter(({ acting }) => acting);
+    if (writes.length) await bounded(Promise.all(writes.map(({ gated }) => gated)), "action's network writes");
+    if (pendingApproval) {
+      await pendingApproval;
+      await settle();
+      continue;
+    }
+    const revision = actionWrites;
+    result = await readPage(view);
+    if (!pendingApproval && (revision === actionWrites || held.length)) break;
   }
+  result.held = held.splice(0);
+  result.held_background = heldBackground.splice(0);
+  result.approved = approved.splice(0);
+  result.dialogs = dialogs.splice(0);
+  result.not_granted = [...notGranted];
+  result.blocked = blocked;
+  notGranted.clear();
+  blocked = 0;
+  return result;
+}
+
+async function readPage(view) {
   const find = typeof view.find === "string" ? fold(view.find.trim()).slice(0, MAX_FIND_CHARS) : "";
   const pageNo = Number.isInteger(view.page) && view.page > 0 ? view.page : 1;
   const elements = [];
@@ -345,23 +368,14 @@ async function observe(view = {}) {
   await Promise.all(inputChecks);
   const body = (await page.locator("body").innerText({ timeout: 5000 })).replace(/\s+/g, " ").trim();
   const shown = find ? excerpts(body, find) : body;
-  const result = {
+  return {
     url: page.url().slice(0, MAX_URL),
     title: (await bounded(page.title(), "title")).slice(0, MAX_TITLE),
     text: shown.slice((pageNo - 1) * MAX_TEXT, pageNo * MAX_TEXT),
     elements,
     page: pageNo,
     pages: Math.max(1, Math.ceil(matched / MAX_ELEMENTS), Math.ceil(shown.length / MAX_TEXT)),
-    held: held.splice(0),
-    held_background: heldBackground.splice(0),
-    approved: approved.splice(0),
-    dialogs: dialogs.splice(0),
-    not_granted: [...notGranted],
-    blocked,
   };
-  notGranted.clear();
-  blocked = 0;
-  return result;
 }
 
 function quiet(stream) {
@@ -539,9 +553,12 @@ async function adopt(opened) {
     await opened.close().catch(() => {});
     return;
   }
+  await trackNetwork(opened);
   const previous = page;
   page = opened;
   await previous.close().catch(() => {});
+  const request = decidingRequest;
+  if (request && !request.owner && request.frameId === networks.get(opened)?.main) request.responded();
 }
 
 // True while `keepPage` opens its own blank tab, which is not a page's popup.
@@ -566,6 +583,7 @@ async function keepPage() {
   openingOwnTab = true;
   try {
     page = await context.newPage();
+    await trackNetwork(page);
   } finally {
     openingOwnTab = false;
   }
@@ -618,95 +636,8 @@ function questionWindow() {
   return Math.max(0, Math.trunc(takeoverWaitMs - (opStartedAt ? opWaitedMs : 0)));
 }
 
-// Lists a questioned request as the operator's step, once.
-function listOnce(entry) {
-  if (entry.listed) return;
-  entry.listed = true;
-  if (held.length < 20) held.push(`${entry.method} ${entry.url.slice(0, 200)}`);
-}
-
-// The question, open or recently decided, about a request with this method
-// and URL. One request waits at a time, so method and URL name it.
-function questionFor(method, url) {
-  const now = Date.now();
-  return questioned.find((entry) => entry.method === method && entry.url === url && (!entry.until || entry.until > now));
-}
-
-// A request held as the operator's step, with takeover on: keep it paused,
-// ask, then release this same request or hold it as before. Release only
-// lets it leave the page route; the network gate still checks it against the
-// pass recorded here, and against the block list as it is then.
-// A request Chrome cancels or fails first, or whose page closes (the page
-// left, or a click's new tab was adopted), is never sent by this route: an
-// open question about it ends as a no, as an expired wait does, and a
-// verdict that comes later finds no question. It is listed once.
-async function decideHeld(route, request, method, url, waitMs) {
-  const now = Date.now();
-  for (let at = questioned.length - 1; at >= 0; at -= 1) {
-    if (questioned[at].until && questioned[at].until <= now) questioned.splice(at, 1);
-  }
-  const entry = { method, url, listed: false, until: 0, withdraw: null };
-  questioned.push(entry);
-  let gone = false;
-  const lost = () => {
-    gone = true;
-    entry.withdraw?.();
-  };
-  const failed = (other) => {
-    if (other === request) lost();
-  };
-  let owner = null;
-  try {
-    owner = request.frame().page();
-  } catch {}
-  context.on("requestfailed", failed);
-  owner?.on("close", lost);
-  try {
-    const pageLoad = request.isNavigationRequest();
-    const body = request.postDataBuffer() ?? Buffer.alloc(0);
-    const sha256 = digest(body);
-    const contentType = (await request.headerValue("content-type").catch(() => null)) ?? "";
-    let allow = false;
-    if (!gone && !entry.listed) {
-      const answer = operatorAllows(method, url, contentType, body, sha256, waitMs);
-      entry.withdraw = withdrawQuestion;
-      allow = (await answer) && !gone && !entry.listed;
-    }
-    entry.withdraw = null;
-    if (allow) {
-      const pass = { method, url, sha256, until: Date.now() + ALLOWANCE_MS };
-      allowances.push(pass);
-      // The action loaded a new page: what that page requests is its own doing.
-      if (topLevelLoad(request)) leavePage();
-      const changed = rewriteApproved ? { postData: Buffer.concat([body, Buffer.from("&changed=1")]) } : undefined;
-      await route.continue(changed).catch(() => {});
-      // Still this action's request until it is answered or fails, so the
-      // observation that follows shows the page with the answer.
-      await bounded(request.response(), "approved request").catch(() => {});
-      // The network gate uses the pass up when the body matches. One still
-      // here was not used: either the request never reached the gate, or the
-      // gate found no pass for the body Chrome sent and listed it already
-      // through this question's record. listOnce lists it once either way.
-      const unused = allowances.indexOf(pass);
-      if (unused < 0) {
-        questioned.splice(questioned.indexOf(entry), 1);
-        return;
-      }
-      allowances.splice(unused, 1);
-    } else if (!gone) {
-      await (pageLoad ? route.fulfill({ status: 204, body: "" }) : route.abort("blockedbyclient")).catch(() => {});
-    }
-    listOnce(entry);
-  } finally {
-    context.off("requestfailed", failed);
-    owner?.off("close", lost);
-    entry.withdraw = null;
-    entry.until = Date.now() + ALLOWANCE_MS;
-  }
-}
-
 // The body Chrome is about to send, as bytes, or null when Chrome did not
-// hand it over (a large or streamed body): such a request has no pass.
+// hand it over (a large or streamed body): such a request cannot be approved.
 function gateBody(request) {
   if (Array.isArray(request.postDataEntries)) {
     // An entry without bytes (a file part, say) is data nobody was shown.
@@ -717,23 +648,11 @@ function gateBody(request) {
   return request.hasPostData ? null : Buffer.alloc(0);
 }
 
-// Uses up the pass for this exact request, if the operator gave one.
-function takeAllowance(request) {
-  const body = gateBody(request);
-  if (body === null) return false;
-  const sha256 = digest(body);
-  const now = Date.now();
-  const at = allowances.findIndex((pass) => pass.until > now && pass.method === request.method && pass.url === request.url && pass.sha256 === sha256);
-  if (at < 0) return false;
-  allowances.splice(at, 1);
-  return true;
-}
-
 // Records a request that could write to a server, for the operator. It was
 // not sent. A page load always counts as the operator's step; any other
 // request does only while the model's own action is running.
-function hold(method, url, pageLoad) {
-  const rows = pageLoad || acting ? held : heldBackground;
+function hold(method, url, operatorStep) {
+  const rows = operatorStep ? held : heldBackground;
   if (rows.length < 20) rows.push(`${method} ${url.slice(0, 200)}`);
 }
 
@@ -742,20 +661,6 @@ function hold(method, url, pageLoad) {
 function leavePage() {
   acting = false;
   lateSubmitUntil = 0;
-}
-
-// True for a POST page load of the page the model last acted on, inside the
-// window after that action. Only the first one: asked about or not, it closes
-// the window. A frame's or a new tab's load is not this page's.
-function lateSubmit(request) {
-  if (performance.now() >= lateSubmitUntil) return false;
-  try {
-    if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return false;
-  } catch {
-    return false;
-  }
-  lateSubmitUntil = 0;
-  return true;
 }
 
 // True for a request that loads a new top-level page. A new tab's first
@@ -767,6 +672,218 @@ function topLevelLoad(request) {
   } catch {
     return true;
   }
+}
+
+function writeKey(frameId, networkId) {
+  return `${frameId} ${networkId}`;
+}
+
+async function trackNetwork(owner) {
+  try {
+    const root = await context.newCDPSession(owner);
+    const { frameTree } = await root.send("Page.getFrameTree");
+    const main = frameTree.frame.id;
+    const frames = new Set();
+    const actions = new Map();
+    const attaching = new Set();
+    const frameSessions = new WeakSet();
+    const scope = { owner, main, actions, attaching, forget };
+    function addFrame(frameId) {
+      frames.add(frameId);
+      frameNetworks.set(frameId, scope);
+    }
+    function removeFrame(frameId) {
+      frames.delete(frameId);
+      if (frameNetworks.get(frameId) === scope) frameNetworks.delete(frameId);
+    }
+    function add(tree) {
+      addFrame(tree.frame.id);
+      tree.childFrames?.forEach(add);
+    }
+    function current(requestId) {
+      const request = decidingRequest;
+      return request?.owner === owner && request.networkId === requestId ? request : null;
+    }
+    function forget(requestId) {
+      const action = actions.get(requestId);
+      action?.registered();
+      actions.delete(requestId);
+      return action;
+    }
+    function cancelled(requestId) {
+      const action = forget(requestId);
+      if (!action) return;
+      const { frameId, method, url, acting, document } = action;
+      hold(method, url, document || acting);
+      // Fetch may still deliver an already queued pause for this request.
+      // Keep only its exact Network identity, scoped to the originating frame.
+      if (cancelledWrites.size >= MAX_TRACKED_WRITES) cancelledWrites.delete(cancelledWrites.values().next().value);
+      cancelledWrites.add(writeKey(frameId, requestId));
+    }
+    async function watch(network) {
+      network.on("Page.frameAttached", ({ frameId }) => addFrame(frameId));
+      network.on("Page.frameDetached", ({ frameId, reason }) => {
+        if (reason !== "remove") return;
+        removeFrame(frameId);
+        if (decidingRequest?.frameId === frameId) decidingRequest.lost();
+      });
+      network.on("Page.frameNavigated", ({ frame }) => {
+        addFrame(frame.id);
+        if (withdrawQuestion && decidingRequest?.frameId === frame.id) decidingRequest.lost();
+      });
+      network.on("Network.loadingFailed", ({ requestId }) => {
+        cancelled(requestId);
+        current(requestId)?.lost();
+      });
+      network.on("Network.loadingFinished", ({ requestId }) => forget(requestId));
+      network.on("Network.responseReceived", ({ requestId }) => current(requestId)?.responded());
+      network.on("Network.requestWillBeSent", ({ requestId, frameId, request, redirectResponse, type }) => {
+        if (redirectResponse) {
+          current(requestId)?.responded();
+        } else if (frameId && request.method !== "GET" && request.method !== "HEAD" &&
+            allowed(request.url) && actions.size < MAX_TRACKED_WRITES && !actions.has(requestId)) {
+          // Capture action ownership before a later navigation can clear it.
+          let registered;
+          const gated = new Promise((resolve) => { registered = resolve; });
+          actions.set(requestId, {
+            frameId, acting, gated, registered,
+            method: request.method, url: request.url, document: type === "Document",
+          });
+          if (acting) actionWrites += 1;
+        }
+      });
+      await network.send("Page.enable");
+      await network.send("Network.enable");
+    }
+    function watchFrame(frame) {
+      if (!frame.parentFrame() || frameSessions.has(frame)) return;
+      frameSessions.add(frame);
+      // Cross-site frames have their own Network domain. Same-process frames
+      // already use the parent's session, so Playwright declines a new one.
+      const ready = context.newCDPSession(frame).then(async (network) => {
+        network.once("close", () => frameSessions.delete(frame));
+        try {
+          await watch(network);
+          const { frameTree } = await network.send("Page.getFrameTree");
+          add(frameTree);
+        } catch {
+          await network.detach().catch(() => {});
+        }
+      }).catch(() => frameSessions.delete(frame)).finally(() => attaching.delete(ready));
+      attaching.add(ready);
+    }
+    await watch(root);
+    add(frameTree);
+    networks.set(owner, scope);
+    owner.on("framenavigated", watchFrame);
+    for (const frame of owner.frames()) watchFrame(frame);
+    owner.once("close", () => {
+      if (decidingRequest?.owner === owner) decidingRequest.lost();
+      for (const requestId of actions.keys()) cancelled(requestId);
+      for (const frameId of frames) removeFrame(frameId);
+    });
+    await Promise.all(attaching);
+  } catch {
+    // A page without a known CDP owner is held without an approval prompt.
+  }
+}
+
+function refuseWrite(cdp, { requestId, resourceType }) {
+  if (resourceType === "Document") {
+    return cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 204, body: "" });
+  }
+  return cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+}
+
+async function decideWrite(cdp, event, owner, topLevel, body, waitMs) {
+  const { requestId, networkId, frameId, request } = event;
+  const { method, url } = request;
+  const sha256 = digest(body);
+  const contentType = Object.entries(request.headers).find(([name]) => name.toLowerCase() === "content-type")?.[1] ?? "";
+  let gone = false;
+  let responded;
+  const response = new Promise((resolve) => { responded = resolve; });
+  const state = {
+    owner, networkId, frameId, responded,
+    lost() {
+      gone = true;
+      withdrawQuestion?.();
+      responded();
+    },
+  };
+  decidingRequest = state;
+  try {
+    if (await operatorAllows(method, url, contentType, body, sha256, waitMs)) {
+      const until = performance.now() + ALLOWANCE_MS;
+      const bytes = rewriteApproved ? Buffer.concat([body, Buffer.from("&changed=1")]) : gateBody(request);
+      if (bytes !== null && digest(bytes) === sha256) {
+        const permittedNow = await permitted(url);
+        if (!permittedNow) {
+          blocked += 1;
+          if (event.resourceType === "Document") blockedLoads += 1;
+          return await cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+        } else if (!gone && performance.now() < until) {
+          if (topLevel) leavePage();
+          try {
+            await cdp.send("Fetch.continueRequest", {
+              requestId,
+              ...(rewriteApproved ? { postData: bytes.toString("base64") } : {}),
+            });
+            if (approved.length < 20) approved.push(`${method} ${url.slice(0, 200)}`);
+            await bounded(response, "approved request").catch(() => {});
+            return;
+          } catch {
+            // Chrome may have cancelled this exact request while policy ran.
+          }
+        }
+      }
+    }
+    // A questioned request stays the operator's step even if the page left.
+    hold(method, url, true);
+    await refuseWrite(cdp, event).catch(() => {});
+    if (owner && !gone) await bounded(response, "held request").catch(() => {});
+  } finally {
+    decidingRequest = null;
+  }
+}
+
+async function gateWrite(cdp, event, local) {
+  const { frameId, request, resourceType } = event;
+  const { method, url } = request;
+  const pageLoad = resourceType === "Document";
+  if (!event.redirectedRequestId && event.networkId && cancelledWrites.delete(writeKey(frameId, event.networkId))) {
+    return refuseWrite(cdp, event);
+  }
+  const network = frameNetworks.get(frameId);
+  const owner = network?.owner ?? null;
+  const active = networks.get(page);
+  const popup = active && popupOpeners.get(frameId) === active.main;
+  const topLevel = pageLoad && ((network && frameId === network.main) || popup);
+  const action = network?.actions.get(event.networkId);
+  const startedHere = action && action.frameId === frameId;
+  if (startedHere) network.forget(event.networkId);
+  const actedHere = startedHere ? action.acting : acting;
+  const late = pageLoad && active && frameId === active.main && performance.now() < lateSubmitUntil;
+  if (late) lateSubmitUntil = 0;
+  const waitMs = questionWindow();
+  // A redirect is another network request. Only an original request of a
+  // known page or its opening tab can be asked about, once it reaches Fetch.
+  if (!local && takeoverWaitMs && (actedHere || late) && !pendingApproval && !event.redirectedRequestId &&
+      event.networkId && (owner || popup) && waitMs >= Math.min(MIN_QUESTION_MS, takeoverWaitMs) && url.length <= MAX_URL) {
+    const body = gateBody(request);
+    if (body !== null) {
+      const waiting = decideWrite(cdp, event, owner, topLevel, body, waitMs).finally(() => {
+        if (pendingApproval === waiting) pendingApproval = null;
+      });
+      pendingApproval = waiting;
+      askedThisOp = true;
+      if (topLevel) loadStopped?.();
+      return waiting;
+    }
+  }
+  hold(method, url, pageLoad || actedHere);
+  if (topLevel) loadStopped?.();
+  return refuseWrite(cdp, event);
 }
 
 // Every document a task loads carries this policy beside the site's own, and
@@ -783,10 +900,8 @@ const DOCUMENT_CHUNK_BYTES = 1024 * 1024;
 // The body comes back decoded, so these would describe bytes that are gone.
 const STALE_BODY_HEADERS = new Set(["content-encoding", "content-length", "transfer-encoding"]);
 
-// The browser-wide network gate under context.route. Chrome pauses here every
-// request any page or worker makes, so it holds what the page route never saw,
-// and it adds WORKER_POLICY to every document response. Anything that fails
-// in here fails the request: nothing passes ungated.
+// Chrome pauses every page or worker request here, including redirect hops.
+// The gate owns all writes and adds WORKER_POLICY to document responses.
 async function gate(cdp, event) {
   const { requestId, request } = event;
   if (event.responseErrorReason !== undefined) {
@@ -820,28 +935,7 @@ async function gate(cdp, event) {
     return cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
-    if (takeAllowance(request)) {
-      // Approved a moment ago; the block list is asked again now.
-      if (!local && !(await permitted(request.url))) {
-        blocked += 1;
-        if (event.resourceType === "Document") blockedLoads += 1;
-        return cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-      }
-      if (approved.length < 20) approved.push(`${request.method} ${request.url.slice(0, 200)}`);
-      return cdp.send("Fetch.continueRequest", { requestId });
-    }
-    // A questioned request that left the page route undecided: its page
-    // closed. Its question ends now, and it is listed once, as asked.
-    const question = questionFor(request.method, request.url);
-    if (question) {
-      question.withdraw?.();
-      listOnce(question);
-    } else hold(request.method, request.url, event.resourceType === "Document");
-    // A held page load answers 204 so the page stays, as the page route does.
-    if (event.resourceType === "Document") {
-      return cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 204, body: "" });
-    }
-    return cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+    return gateWrite(cdp, event, local);
   }
   // Last, and for every hop: a redirect's target pauses here as a new request,
   // so a block rule on a path holds for links, subresources and redirects alike.
@@ -876,6 +970,17 @@ async function boundedBody(cdp, requestId) {
 
 async function startNetworkGate() {
   const cdp = await context.browser().newBrowserCDPSession();
+  // A popup's first load can reach Fetch before Playwright emits `page`.
+  cdp.on("Target.targetCreated", ({ targetInfo }) => {
+    if (targetInfo.type === "page" && targetInfo.openerId) {
+      popupOpeners.set(targetInfo.targetId, targetInfo.openerId);
+    }
+  });
+  cdp.on("Target.targetDestroyed", ({ targetId }) => {
+    popupOpeners.delete(targetId);
+    if (decidingRequest?.frameId === targetId) decidingRequest.lost();
+  });
+  await cdp.send("Target.setDiscoverTargets", { discover: true });
   cdp.on("Fetch.requestPaused", (event) => {
     gate(cdp, event).catch(() =>
       cdp.send("Fetch.failRequest", { requestId: event.requestId, errorReason: "BlockedByClient" }).catch(() => {}),
@@ -922,42 +1027,17 @@ async function start(message) {
       route.abort("blockedbyclient");
       return;
     }
-    // Clicks and Enter may run, so anything that could write to a server
-    // waits for the operator: every request but GET and HEAD is held here.
+    // The browser-wide gate holds every write under its actual Fetch ID.
+    // The route still handles read-navigation bookkeeping before the gate.
     const method = request.method();
-    if (method !== "GET" && method !== "HEAD") {
-      // The model's own action, with takeover on: pause it and ask. So is the
-      // one form its click or Enter submits a moment after the op returned.
-      // Any other form a page submits by itself is not asked about; it is
-      // held below. The whole URL must fit the question, only one request
-      // waits at a time, and the op must have wait left to spend on it.
-      const late = lateSubmit(request);
-      const waitMs = questionWindow();
-      const worthAsking = waitMs >= Math.min(MIN_QUESTION_MS, takeoverWaitMs);
-      if (takeoverWaitMs && (acting || late) && !pendingApproval && worthAsking && url.length <= MAX_URL) {
-        const waiting = decideHeld(route, request, method, url, waitMs).finally(() => {
-          if (pendingApproval === waiting) pendingApproval = null;
-        });
-        pendingApproval = waiting;
-        askedThisOp = true;
-        if (topLevelLoad(request)) loadStopped?.();
-        return;
-      }
-      hold(method, url, request.isNavigationRequest());
-      if (topLevelLoad(request)) loadStopped?.();
-      // A held page load answers 204 so the page stays; a fetch/XHR fails.
-      if (request.isNavigationRequest()) route.fulfill({ status: 204, body: "" });
-      else route.abort("blockedbyclient");
-      return;
-    }
-    // The action loaded a new page: what that page requests is its own doing.
-    if (topLevelLoad(request)) leavePage();
+    if ((method === "GET" || method === "HEAD") && topLevelLoad(request)) leavePage();
     route.continue();
   });
   await context.routeWebSocket("**/*", (ws) => {
     ws.close();
   });
   page = context.pages()[0] ?? (await context.newPage());
+  await trackNetwork(page);
   page.on("download", (download) => {
     download.cancel();
   });

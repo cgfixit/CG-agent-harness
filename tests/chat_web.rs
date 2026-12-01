@@ -2664,7 +2664,7 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
 }
 
 #[tokio::test]
-async fn truncated_goal_digest_counts_reported_usage() {
+async fn non_length_goal_digest_failure_counts_reported_usage() {
     let missing_usage = Arc::new(AtomicBool::new(false));
     let missing = missing_usage.clone();
     let router = common::ollama_router()
@@ -2679,7 +2679,7 @@ async fn truncated_goal_digest_counts_reported_usage() {
                 async move {
                     if body["response_format"]["type"] == "json_object" {
                         let mut reply = common::ok_reply("partial", 100, 40);
-                        reply["choices"][0]["finish_reason"] = json!("length");
+                        reply["choices"][0]["finish_reason"] = json!("content_filter");
                         if missing.load(Ordering::SeqCst) {
                             reply["usage"].as_object_mut().unwrap().remove("completion_tokens");
                         }
@@ -2774,6 +2774,232 @@ async fn truncated_goal_digest_counts_reported_usage() {
     assert!(row["output_tokens"].is_null(), "{row}");
     assert_eq!(row["usage_missing"], true, "{row}");
     fixture.abort();
+}
+
+#[tokio::test]
+async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
+    for (report_usage, typed_selection) in [(true, false), (false, false), (true, true)] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let requested = reads.clone();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let requests = captured.clone();
+        let router = common::ollama_router()
+            .route(
+                "/docs/{version}",
+                get(move |axum::extract::Path(version): axum::extract::Path<String>| {
+                    let reads = requested.clone();
+                    async move {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        (
+                            [("content-type", "text/plain")],
+                            format!("Evidence from the {version} outlook."),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |Json(body): Json<Value>| {
+                    let requests = requests.clone();
+                    async move {
+                        let content = body["messages"].to_string();
+                        let both = content.contains("Evidence from the original outlook.")
+                            && content.contains("Evidence from the amended outlook.");
+                        requests.lock().unwrap().push(body.clone());
+                        if content.contains("Inventory the requested facts for a publication correction") {
+                            let plan = json!({"facts":[
+                                {"label":"Original outlook","kind":"fact"},
+                                {"label":"What changed","kind":"fact"},
+                                {"label":"Who corrected the outlook","kind":"correcting_actor"},
+                                {"label":"Affected versions","kind":"fact"}
+                            ]});
+                            return Json(common::ok_reply(&plan.to_string(), 20, 3));
+                        }
+                        if body["response_format"]["type"] == "json_object"
+                            && !content.contains("this is the final turn. No web tools are available.")
+                        {
+                            let mut reply = common::ok_reply("TRUNCATED_DIGEST", 100, 40);
+                            reply["choices"][0]["finish_reason"] = json!("length");
+                            if !report_usage {
+                                reply["usage"].as_object_mut().unwrap().remove("completion_tokens");
+                            }
+                            return Json(reply);
+                        }
+                        if content.contains("this is the final turn. No web tools are available.") {
+                            if typed_selection && both {
+                                let passages = body["messages"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
+                                    .find(|m| m.get("passages").is_some())
+                                    .unwrap();
+                                let sources = passages["passages"].as_array().unwrap();
+                                let original = sources
+                                    .iter()
+                                    .find(|p| p["text"] == "Evidence from the original outlook.")
+                                    .unwrap();
+                                let amended = sources
+                                    .iter()
+                                    .find(|p| p["text"] == "Evidence from the amended outlook.")
+                                    .unwrap();
+                                let response = json!({"facts":[
+                                    {"id":1,"result":"cited","excerpt":{"id":original["id"],"quote":"Evidence from the original outlook."}},
+                                    {"id":2,"result":"cited","excerpt":{"id":original["id"],"quote":"Evidence from the amended outlook."}},
+                                    {"id":3,"result":"actor_unstated","excerpt":{"id":amended["id"],"quote":"The publisher corrected the outlook."}}
+                                ]});
+                                return Json(common::ok_reply(&response.to_string(), 20, 6));
+                            }
+                            return Json(common::ok_reply(
+                                if both {
+                                    "Compared both outlooks."
+                                } else {
+                                    "A source was lost."
+                                },
+                                20,
+                                6,
+                            ));
+                        }
+                        if both {
+                            return Json(common::ok_reply("Both documents are available.", 20, 5));
+                        }
+                        Json(tool_batch(&[
+                            (
+                                "web_fetch",
+                                r#"{"url":"http://docs.example/docs/original","query":"original outlook"}"#, // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+                            ),
+                            (
+                                "web_fetch",
+                                r#"{"url":"http://docs.example/docs/amended","query":"amended outlook"}"#, // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+                            ),
+                        ]))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let fixture = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let s = common::spawn_server(
+            &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this synthetic model binds only to loopback.
+            common::ServerOptions {
+                web_resolve: Some(("docs.example".into(), address)),
+                ..legacy_options()
+                    .with("loop.max_failures", "1")
+                    .with("web.run_limits.reads", "2")
+                    .with("web.typed_selection", if typed_selection { "true" } else { "false" })
+            },
+        )
+        .await;
+        let (status, _) = s
+            .post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+            .await;
+        assert_eq!(status, 200);
+        let (_, session) = s.post_json("/api/sessions", json!({})).await;
+        let sid = session["session_id"].as_str().unwrap();
+        let (status, _) = s
+            .post_json(
+                &format!("/api/sessions/{sid}/goal"),
+                json!({"goal":"Compare the original outlook and the published correction.", "web_mode":"fetch"}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        let (status, started) = s
+            .post_json(
+                "/api/loop/start",
+                json!({"session_id":sid,"max_turns":3,"cooldown_ms":0}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        let run_id = started["run"]["run_id"].as_str().unwrap();
+        let run = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (_, value) = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
+                if value["run"]["state"] != "running" {
+                    break value["run"].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(run["state"], "done");
+        assert_eq!(run["reason"], "web budget spent (web.run_limits.reads)");
+        assert_eq!(run["stats"]["turns_completed"], 2);
+        assert_eq!(
+            run["stats"]["total_completion_tokens"],
+            (if report_usage { 53 } else { 13 }) + 3 * u64::from(typed_selection)
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        let checked = captured.lock().unwrap().clone();
+        assert_eq!(
+            checked
+                .iter()
+                .filter(|v| v["response_format"]["type"] == "json_object")
+                .count(),
+            1 + 2 * usize::from(typed_selection)
+        );
+        let synthesis = checked.last().unwrap();
+        assert!(synthesis["tools"].as_array().is_none_or(Vec::is_empty));
+        let candidate = synthesis["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
+            .find(|m| m.get("passages").is_some())
+            .unwrap();
+        let passages = candidate["passages"].as_array().unwrap();
+        assert_eq!(passages.len(), 2);
+        assert!(passages
+            .iter()
+            .any(|p| p["text"] == "Evidence from the original outlook."));
+        assert!(passages
+            .iter()
+            .any(|p| p["text"] == "Evidence from the amended outlook."));
+        assert!(!synthesis.to_string().contains("TRUNCATED_DIGEST"));
+        let guidance = "For this final publication correction, select evidence";
+        assert_eq!(synthesis.to_string().contains(guidance), typed_selection);
+        assert!(checked[..checked.len() - 1]
+            .iter()
+            .all(|v| !v.to_string().contains(guidance)));
+        let (_, session) = s.get_json(&format!("/api/sessions/{sid}")).await;
+        let final_reply = session["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        if typed_selection {
+            assert_eq!(synthesis["response_format"]["type"], "json_object");
+            assert!(final_reply.contains("> Evidence from the original outlook.\n\nSource ["));
+            assert!(final_reply.contains("] http://docs.example/docs/original")); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+            assert!(final_reply.contains("**2. What changed**\n\nUnresolved"));
+            assert!(final_reply.contains("**3. Who corrected the outlook**\n\nUnresolved"));
+            assert!(final_reply.ends_with("**4. Affected versions**\n\nUnresolved in the retrieved evidence."));
+            let plan = checked
+                .iter()
+                .find(|v| v.to_string().contains("Inventory the requested facts"))
+                .unwrap();
+            assert_eq!(
+                plan["max_tokens"].as_u64().unwrap() + synthesis["max_tokens"].as_u64().unwrap(),
+                checked[0]["max_tokens"].as_u64().unwrap()
+            );
+            assert!(!final_reply.contains("amended outlook"));
+            assert!(!final_reply.contains("publisher"));
+        } else {
+            assert_eq!(final_reply, "Compared both outlooks.");
+        }
+        s.state.audit.flush_async().await;
+        let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
+        let rows: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(rows
+            .iter()
+            .any(|r| r["output_tokens"] == 6 + 3 * u64::from(typed_selection)));
+        if report_usage {
+            assert!(rows.iter().any(|r| r["output_tokens"] == 47));
+        } else {
+            assert!(rows
+                .iter()
+                .any(|r| r["output_tokens"].is_null() && r["usage_missing"] == true));
+        }
+        fixture.abort();
+    }
 }
 
 #[tokio::test]
