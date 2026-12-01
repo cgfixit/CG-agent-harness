@@ -228,9 +228,8 @@ fn comparison_anchors<'a>(available: &'a [Passage], event: Option<&str>) -> impl
         .chain(measure.filter(|measure| date.is_none_or(|dated| dated.id != measure.id)))
 }
 
-// A focused read of a dated revision can jump from the first disclosure
-// fragment to an appendix. Use the third slot to continue the best focus
-// when the two selected fragments skip text between them.
+// A focused read of a dated revision can jump from an unfinished passage
+// to an appendix. Use the third slot to continue the interrupted text.
 fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
     let [date, primary, secondary] = selected else { return };
     if !has_publication_date(date) {
@@ -247,7 +246,20 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
             primary_index - 1
         };
         let next = &available[next_index];
-        if next.id != date.id {
+        let (earlier, later) = if primary_index < secondary_index {
+            (&*primary, next)
+        } else {
+            (next, &*primary)
+        };
+        let tail = earlier.text.trim_end_matches([' ', '\t', '\r']);
+        if next.id != date.id
+            && earlier.end == later.start
+            && !tail.ends_with('\n')
+            && !tail
+                .trim_end_matches(['"', '\'', '”', '’', ')', ']'])
+                .ends_with(['.', '!', '?'])
+            && !later.text.trim_start().starts_with("# ")
+        {
             *secondary = next.clone();
         }
     }
@@ -376,29 +388,10 @@ pub(super) fn delivered(result: &mut Value, selected: Vec<Passage>) -> Vec<Passa
 mod tests {
     use super::*;
 
-    #[test]
-    fn revision_retains_distinct_focused_passages_in_both_read_orders() {
+    fn revision_page(url: &str, text: String) -> crate::server::web_search::Page {
         use crate::server::web_search::Page;
 
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
-        let web = WebTool::new(dir.path(), &cfg).unwrap();
-        let url = "https://example.com/revision";
-        web.allow_rule(url, "notices", &[], true).unwrap();
-        let pad = " ".repeat(1200);
-        let date = "Published: June 21, 2021";
-        let action = "The editor asked all authors to reassess their disclosures.";
-        let relationship = "The revised disclosure describes institutional partnerships.";
-        let appendix = "The appendix lists the technical review schedule.";
-        let section = |heading: &str| format!("{heading}\n{}", &pad[..1199 - heading.len()]);
-        let text = format!(
-            "{}{}{}{}",
-            section(date),
-            section(action),
-            section(relationship),
-            appendix
-        );
-        let page: Page = serde_json::from_value(json!({
+        serde_json::from_value::<Page>(json!({
             "url": url,
             "title": "Updated disclosure",
             "content_hash": crate::common::sha256_hex(&text),
@@ -415,7 +408,33 @@ mod tests {
             "etag": null,
             "last_modified": null
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    fn revision_chunk(body: &str, boundary: &str) -> String {
+        let padding = " ".repeat(1200 - body.len() - boundary.len());
+        format!("{body}{padding}{boundary}")
+    }
+
+    #[test]
+    fn revision_retains_distinct_focused_passages_in_both_read_orders() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/revision";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let date = "Published: June 21, 2021";
+        let action = "The editor asked all authors to reassess their disclosures.";
+        let relationship = "The revised disclosure describes institutional partnerships.";
+        let appendix = "The appendix lists the technical review schedule.";
+        let text = format!(
+            "{}{}{}{}",
+            revision_chunk(date, "\n"),
+            revision_chunk(action, "An unfinished passage "),
+            revision_chunk(relationship, "Another unfinished passage "),
+            appendix
+        );
+        let page = revision_page(url, text);
         web.cache_page(&page, None).unwrap();
         let available = passages(&page, &web.policy().unwrap());
         assert_eq!(available.len(), 4);
@@ -442,6 +461,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn dated_revision_keeps_independent_ranked_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/correction";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let text = format!(
+            "{}{}{}# Reimbursement deadline\nA reimbursement request is due by September 12.",
+            revision_chunk(
+                "Published: June 21, 2021\nThis correction updates the program record.",
+                "\n"
+            ),
+            revision_chunk(
+                &format!(
+                    "# Eligibility\n{}New members qualify after six months.",
+                    "Eligibility eligibility eligibility. ".repeat(20)
+                ),
+                "\n"
+            ),
+            revision_chunk("# Office hours\nThe front desk answers the phone on weekdays.", "\n")
+        );
+        web.cache_page(&revision_page(url, text), None).unwrap();
+        let query = Query {
+            comparison: Comparison::for_goal("What eligibility and reimbursement deadlines changed in the correction?"),
+            focus: "eligibility reimbursement deadline",
+        };
+        let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+        let (result, _) = read(&web, url, query, false, true, &audit, "owner").await.unwrap();
+        let delivered = result["text"].as_str().unwrap();
+        assert!(delivered.contains("Published: June 21, 2021"));
+        assert!(delivered.contains("after six months"));
+        assert!(delivered.contains("due by September 12"));
+        assert_eq!(result["receipts"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn dated_revision_follows_text_before_the_next_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/correction-continuation";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let text = format!(
+            "{}{}{}# Appendix\nSee the eligibility reimbursement deadline in the original notice.",
+            revision_chunk(
+                "Published: June 21, 2021\nThis correction updates the program record.",
+                "\n"
+            ),
+            revision_chunk(
+                &format!(
+                    "# Eligibility reimbursement deadline\n{}",
+                    "Eligibility reimbursement deadline. ".repeat(20)
+                ),
+                "The decision is documented in the "
+            ),
+            revision_chunk(
+                "regional service log.\n# Office hours\nThe front desk answers on weekdays.",
+                "\n"
+            )
+        );
+        web.cache_page(&revision_page(url, text), None).unwrap();
+        let query = Query {
+            comparison: Comparison::for_goal("Where did the correction say the eligibility decision is documented?"),
+            focus: "eligibility reimbursement deadline",
+        };
+        let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+        let (result, _) = read(&web, url, query, false, true, &audit, "owner").await.unwrap();
+        let delivered = result["text"].as_str().unwrap();
+        assert!(delivered.contains("Published: June 21, 2021"));
+        assert!(delivered.contains("The decision is documented in the"));
+        assert!(delivered.contains("regional service log."));
+        assert_eq!(result["receipts"].as_array().unwrap().len(), 3);
     }
 
     #[tokio::test]
