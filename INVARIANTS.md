@@ -690,14 +690,14 @@ writes one `browser.approval` audit line (never path or body).
 `/loop` requires a goal, uses the loop rate limit and refuses cloud
 (`CLOUD_CHAT_LOOP`). It reuses owned attachments and permitted web tools.
 Modes `off`/`fetch`/`all` restrict tools without granting URLs. Restart-only
-`web.goal_web_default` ships `all`. The console can take its last prompt as
-the goal. Turns resume after compaction.
+`web.goal_web_default` ships `all`; `fetch` or `off` withholds unattended search.
+The console can take its last prompt as the goal. Turns resume after compaction.
 
 `POST /api/loop/start` outlives the tab. The session stores `Loop turn N of M.`
 Each `chat_inner` turn (`loop_turn: true`) re-reads the owner. Deletion, disable,
 pending password or loss of operator/admin access fails the run. Role or password
-changes mid-turn withhold replies. Start, stop, status and events are owner-bound
-(`LOOP_RUN_NOT_FOUND` for foreign runs). A session holds one run (`LOOP_IN_FLIGHT`).
+changes mid-turn withhold replies. `auditor` cannot start one. Start, stop,
+status and events are owner-bound (`LOOP_RUN_NOT_FOUND` for foreign runs). A session holds one run (`LOOP_IN_FLIGHT`).
 Runs end on stop, goal changes (`LOOP_GOAL_CHANGED`), `loop.max_turns`,
 `loop.max_total_completion_tokens`, `loop.max_failures` consecutive failed turns or
 web rounds, unverified `GOAL_DONE`, a near-repeat or persistent web refusal.
@@ -709,7 +709,7 @@ turn in flight through the run's own token, never another turn's lease, and
 is not a failure. An abort names the last failing code.
 The budgets ship 200 turns and 200,000 completion tokens (#675). Zero or absent
 means unlimited. With both unlimited, startup and transitions into unbounded
-warn and audit `loop_budgets_unlimited`.
+warn and audit `loop_budgets_unlimited`; unchanged or finite reloads do not.
 `/api/status.loop.unbounded` is authoritative (audit is best effort); console
 `/status` and `/loop` preflight only warn.
 `loop_run_started.unbounded` describes the effective per-run caps. Reaching a

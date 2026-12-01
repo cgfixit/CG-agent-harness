@@ -46,6 +46,10 @@ The enforcement contracts live in [INVARIANTS.md](INVARIANTS.md):
   composed under a wildcard rule or denylist mode needs an administrator's
   Approve in a live console turn and is refused elsewhere (#901). This is not an
   OS firewall or permission for model/GitHub connections.
+- Web providers see only what a request needs: search sends the query to the
+  selected provider, and opt-in Firecrawl (ships off) receives one authorized
+  URL. Keys go only to their provider's fixed endpoint and never reach model
+  context.
 - Browser tasks (`/browse`, ship on) need accounts and run in their own child
   with no provider keys, on the origins the request names. The host judges
   every request and redirect hop against the block list and holds password
