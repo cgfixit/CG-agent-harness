@@ -46,6 +46,23 @@ const MODEL_BUSY_POLL: std::time::Duration = std::time::Duration::from_millis(25
 /// claim before a busy model counts as a failed turn after all.
 const MAX_BUSY_RETRIES: u32 = 3;
 
+/// Longest one `LOOP_RATE_LIMIT` refusal is waited out. The shipped window
+/// (`api.harness_loop_rate_limit`, 500 s) fits, so a shipped run is always
+/// paced; a window configured past this ends the run with the code instead of
+/// holding it idle for up to a day.
+const RATE_LIMIT_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(600);
+/// Longest pause between two attempts of a failed turn.
+const FAILURE_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The pause before a failed turn is attempted again: the cooldown doubled per
+/// consecutive failure, at most [`FAILURE_BACKOFF_CAP`]. Two attempts one
+/// cooldown apart used to end a run on any model-server restart. A zero
+/// cooldown stays zero: the operator asked for no pause.
+fn failure_backoff(cooldown_ms: u64, consecutive_failures: u64) -> std::time::Duration {
+    let doubled = cooldown_ms.saturating_mul(1u64 << consecutive_failures.min(20));
+    std::time::Duration::from_millis(doubled).min(FAILURE_BACKOFF_CAP)
+}
+
 /// Why [`wait_for_model`] gave up.
 enum BusyWait {
     Stopped,
@@ -758,10 +775,15 @@ async fn run_turns(
             goal: &run.goal,
             sign_ins,
             web_synthesis: synthesis.is_some(),
+            stop: &cancel,
         };
         let result = chat_inner(state.clone(), peer, user, req, None, Some(loop_turn)).await;
         let web_spent = state.loops.web_budget_spent(&run_id);
         let mut terminal: Option<(LoopRunState, String)> = None;
+        // What a pass that does not end the run waits before the next one, and
+        // what it tells a watching console.
+        let mut pause = std::time::Duration::from_millis(run.config.cooldown_ms);
+        let mut progress = json!({"type": "turn"});
         match result {
             Ok(axum::Json(value)) => {
                 let reply = value["reply"].as_str().unwrap_or_default().to_string();
@@ -783,6 +805,8 @@ async fn run_turns(
                 run.stats.turns_completed += 1;
                 run.stats.total_completion_tokens = run.stats.total_completion_tokens.saturating_add(completion);
                 run.stats.consecutive_failures = 0;
+                // A retried turn's note (failed, paced) ends with the retry.
+                run.reason.clear();
                 run.stats.last_reply_preview = reply.chars().take(200).collect();
                 run.stats.tool_failures = next_tool_failures(run.stats.tool_failures, &web_events);
                 if let Some(limit) = synthesis {
@@ -818,20 +842,57 @@ async fn run_turns(
             Err(error) if error.code == "LOOP_GOAL_CHANGED" => {
                 terminal = Some((LoopRunState::Stopped, error.message));
             }
+            // `/loop stop` ended this turn through the run's own token (#1225).
+            // The operator stopped it, so it is not a failed turn; what it had
+            // generated still counts. A turn that failed some other way while
+            // the stop arrived keeps its failure, below.
+            Err(error) if cancel.is_cancelled() && error.code == "WEB_CANCELLED" => {
+                run.stats.total_completion_tokens = run
+                    .stats
+                    .total_completion_tokens
+                    .saturating_add(known_completion(&error));
+                terminal = Some((LoopRunState::Stopped, "stopped by operator".into()));
+            }
             // Another generation took the model between the wait above and
             // this turn's own claim. Nothing was sent: the turn is not failed
             // and not counted, and the next pass waits again.
             Err(error) if error.code == "CHAT_BUSY" && busy_retries < MAX_BUSY_RETRIES => {
                 busy_retries += 1;
             }
+            // The loop limiter refused the turn before anything was claimed or
+            // sent. It paces every loop turn from this machine; it is not a
+            // failure. The turn is attempted again under the same number once
+            // the window allows, as the console's own loop does (#1225): a run
+            // of fast turns used to end here around turn 34 as "2 consecutive
+            // chat failures".
+            Err(error) if error.code == "LOOP_RATE_LIMIT" => {
+                let wait =
+                    std::time::Duration::from_secs(error.details["retry_after_sec"].as_u64().unwrap_or(1).max(1));
+                if wait > RATE_LIMIT_WAIT_CAP {
+                    terminal = Some((
+                        LoopRunState::Failed,
+                        format!(
+                            "loop aborted — LOOP_RATE_LIMIT asks for a {} s wait; a run waits at most {} s (api.harness_loop_rate_limit)",
+                            wait.as_secs(),
+                            RATE_LIMIT_WAIT_CAP.as_secs()
+                        ),
+                    ));
+                } else {
+                    run.reason = format!(
+                        "turn {turn} is paced by the loop rate limit; retrying in {} s",
+                        wait.as_secs()
+                    );
+                    pause = pause.max(wait);
+                    progress = json!({"type": "paced", "wait_sec": wait.as_secs()});
+                }
+            }
             Err(error) => {
                 busy_retries = 0;
                 // Failed inference still spends tokens; missing usage contributes no known count.
-                let completion = error.details["known_completion_tokens"]
-                    .as_u64()
-                    .or_else(|| error.details["completion_tokens"].as_u64())
-                    .unwrap_or(0);
-                run.stats.total_completion_tokens = run.stats.total_completion_tokens.saturating_add(completion);
+                run.stats.total_completion_tokens = run
+                    .stats
+                    .total_completion_tokens
+                    .saturating_add(known_completion(&error));
                 run.stats.consecutive_failures += 1;
                 run.reason = format!("turn {turn} failed: {} ({})", error.code, error.message);
                 if let Some(limit) = synthesis {
@@ -840,17 +901,24 @@ async fn run_turns(
                         format!("{}; final synthesis failed ({})", web_spent_reason(limit), error.code),
                     ));
                 } else if web_spent.is_none() && run.stats.consecutive_failures >= run.config.max_failures {
+                    // The code the last attempt ended with: the record and the
+                    // `loop_run_finished` audit line say why, not only how often.
                     terminal = Some((
                         LoopRunState::Failed,
-                        format!("loop aborted — {} consecutive chat failures", run.config.max_failures),
+                        format!(
+                            "loop aborted — {} consecutive chat failures (last: {} on turn {turn})",
+                            run.config.max_failures, error.code
+                        ),
                     ));
+                } else if web_spent.is_none() {
+                    pause = failure_backoff(run.config.cooldown_ms, run.stats.consecutive_failures);
                 }
             }
         }
         let terminal = stop_over_done(terminal, cancel.is_cancelled());
         let Some((final_state, reason)) = terminal else {
-            // Cool down between turns so /loop stop can land and the model
-            // server breathes; a stop lands immediately.
+            // Pause between passes so the model server breathes; a stop lands
+            // immediately.
             persist(&dir, &run).await;
             {
                 let mut runs = state.loops.runs.lock().unwrap_or_else(|p| p.into_inner());
@@ -858,15 +926,16 @@ async fn run_turns(
                     entry.run = run.clone();
                 }
             }
-            let _ = events.send(json!({"type": "turn", "run": run}));
-            if run.config.cooldown_ms > 0 {
+            progress["run"] = json!(run);
+            let _ = events.send(progress);
+            if !pause.is_zero() {
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {
                         finish(&state, &run_id, run, LoopRunState::Stopped, "stopped by operator".into(), &events, &dir).await;
                         return;
                     }
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(run.config.cooldown_ms)) => {}
+                    _ = tokio::time::sleep(pause) => {}
                 }
             }
             continue;
@@ -874,6 +943,14 @@ async fn run_turns(
         finish(&state, &run_id, run, final_state, reason, &events, &dir).await;
         return;
     }
+}
+
+/// Completion tokens a turn that ended in an error is known to have generated.
+fn known_completion(error: &crate::server::errors::ApiError) -> u64 {
+    error.details["known_completion_tokens"]
+        .as_u64()
+        .or_else(|| error.details["completion_tokens"].as_u64())
+        .unwrap_or(0)
 }
 
 fn web_spent_reason(limit: super::web_run_budget::Attempt) -> String {
@@ -947,6 +1024,18 @@ mod tests {
         assert_eq!((mode(&dir), mode(&old), mode(&private)), (0o700, 0o600, 0o600));
         assert_eq!(mode(&outside), 0o644, "a link's target is never changed");
         assert_eq!(make_records_owner_only(&home.path().join("missing")), 0);
+    }
+
+    /// A failed turn's retry waits the cooldown doubled per consecutive
+    /// failure, never past the cap, and not at all when the cooldown is zero.
+    #[test]
+    fn a_failed_turn_retries_after_a_doubling_bounded_pause() {
+        let ms = |cooldown, failures| failure_backoff(cooldown, failures).as_millis();
+        assert_eq!((ms(2000, 1), ms(2000, 2), ms(2000, 3)), (4000, 8000, 16000));
+        assert_eq!(ms(0, 7), 0, "a zero cooldown asks for no pause");
+        assert_eq!(failure_backoff(2000, 8), FAILURE_BACKOFF_CAP);
+        assert_eq!(failure_backoff(300_000, 100), FAILURE_BACKOFF_CAP);
+        assert_eq!(failure_backoff(u64::MAX, u64::MAX), FAILURE_BACKOFF_CAP);
     }
 
     /// A second start for a session is refused while the first holds its

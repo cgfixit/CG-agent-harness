@@ -394,7 +394,8 @@ async fn loop_budget_counts_failed_inference_without_successful_exchanges() {
             reason.contains(if state == "done" {
                 "token budget exhausted"
             } else {
-                "consecutive chat failures"
+                // The abort names what the last failed turn ended with (#1225).
+                "loop aborted — 2 consecutive chat failures (last: EMPTY_MODEL_RESPONSE on turn 1)"
             }),
             "{name}: {run}"
         );
@@ -671,6 +672,128 @@ async fn a_busy_model_makes_a_loop_turn_wait_not_fail() {
     let run = wait_for(&s, &run_id, "stop during the wait", |run| run["state"] == "stopped").await;
     assert_eq!(run["stats"]["turns_completed"], 0, "{run}");
     drop(held);
+}
+
+/// The loop limiter paces a run, it does not fail it (#1225). This window
+/// admits two turns a second, so five turns cross it twice. Each refusal is
+/// waited out under the same turn number, and with `max_failures: 1` a single
+/// counted failure would have ended the run.
+#[tokio::test]
+async fn a_rate_limited_loop_turn_waits_out_the_window_and_is_not_a_failure() {
+    let (base, calls) = start_counting_mock().await;
+    let s = spawn_server(
+        &base,
+        ServerOptions::default()
+            .with("api.harness_loop_rate_limit.max_requests", "2")
+            .with("api.harness_loop_rate_limit.window_seconds", "1"),
+    )
+    .await;
+    let sid = session_with_goal(&s).await;
+    let (status, body) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id": sid, "max_turns": 5, "max_failures": 1, "cooldown_ms": 0}),
+        )
+        .await;
+    assert_eq!(status, 200, "loop start under a tight limiter");
+    let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
+    let run = wait_for(&s, &run_id, "five paced turns", |run| run["state"] == "done").await;
+    assert_eq!(run["stats"]["turns_completed"], 5, "{run}");
+    assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+    assert_eq!(run["reason"], "loop budget exhausted (5 turn(s))", "{run}");
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        5,
+        "a refused turn sends nothing to the model"
+    );
+}
+
+/// A window longer than a run will wait ends the run with the limiter's code
+/// instead of holding it idle for hours.
+#[tokio::test]
+async fn a_rate_limit_wait_over_the_cap_ends_the_run_with_its_code() {
+    let (base, calls) = start_counting_mock().await;
+    let s = spawn_server(
+        &base,
+        ServerOptions::default()
+            .with("api.harness_loop_rate_limit.max_requests", "1")
+            .with("api.harness_loop_rate_limit.window_seconds", "3600"),
+    )
+    .await;
+    let sid = session_with_goal(&s).await;
+    let (status, body) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id": sid, "max_turns": 5, "max_failures": 5, "cooldown_ms": 0}),
+        )
+        .await;
+    assert_eq!(status, 200, "loop start under an hour-long window");
+    let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
+    let run = wait_for(&s, &run_id, "the over-long wait", |run| run["state"] == "failed").await;
+    assert_eq!(run["stats"]["turns_completed"], 1, "{run}");
+    assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+    let reason = run["reason"].as_str().unwrap();
+    assert!(reason.starts_with("loop aborted — LOOP_RATE_LIMIT"), "{run}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// `/loop stop` ends the turn in flight instead of waiting for the model
+/// (#1225): the held request here would otherwise keep the run for a minute.
+/// A stop is not a failed turn, and the turn's claims are released.
+#[tokio::test]
+async fn stopping_a_run_ends_its_turn_in_flight() {
+    use std::sync::Arc;
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let signal = arrived.clone();
+    let app = common::ollama_router().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || {
+            let signal = signal.clone();
+            async move {
+                signal.notify_one();
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                axum::Json(ok_reply("too late", 10, 2))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let addr = listener.local_addr().unwrap();
+    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = spawn_server(&format!("http://{addr}/v1"), ServerOptions::default()).await; // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+    let sid = session_with_goal(&s).await;
+    let (status, body) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id": sid, "max_turns": 3, "max_failures": 1, "cooldown_ms": 0}),
+        )
+        .await;
+    assert_eq!(status, 200, "loop start against a held model");
+    let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
+    tokio::time::timeout(std::time::Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the turn reaches the model");
+    let asked = std::time::Instant::now();
+    let (status, _) = s.post_json("/api/loop/stop", json!({"run_id": run_id})).await;
+    assert_eq!(status, 200, "loop stop mid-turn");
+    let run = wait_for(&s, &run_id, "the stop to land mid-turn", |run| {
+        run["state"] == "stopped"
+    })
+    .await;
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(5),
+        "stop waited {:?} for the turn",
+        asked.elapsed()
+    );
+    assert_eq!(run["reason"], "stopped by operator", "{run}");
+    assert_eq!(run["stats"]["turns_completed"], 0, "{run}");
+    assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+    assert!(
+        !s.state.generation_gate.is_held(),
+        "the stopped turn released the model"
+    );
+    assert!(s.state.loop_inflight.lock().unwrap().is_empty());
+    assert_eq!(s.state.store.for_owner("local").get(&sid).unwrap().tally.exchanges, 0);
+    mock.abort();
 }
 
 #[tokio::test]
