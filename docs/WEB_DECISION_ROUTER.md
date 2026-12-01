@@ -98,10 +98,11 @@ each), sixteen queries and one validated packet. Restore checks permissions,
 age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
-The server validates IDs, offered tools, argument structure and call count
-for the entire batch before any send. An individual field bound fails that
-call and leaves valid siblings eligible. If every call fails, the tool loop
-ends and the model gets a tools-off answer attempt. An empty answer
+The server validates IDs, offered tools and argument structure for the
+entire batch before any send. A field bound or selection wording fails that
+call alone. Calls past the allowance get `WEB_TOOL_LIMIT` as their result
+while earlier ones run. Then, or if every call fails, the model gets a
+tools-off answer attempt. An empty answer
 gets one tools-off retry. The server then reports the outcome itself.
 `WEB_FINAL_EMPTY` can count toward loop failure limits when a read
 succeeded. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.

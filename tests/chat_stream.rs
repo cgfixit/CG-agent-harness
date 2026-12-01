@@ -97,18 +97,33 @@ async fn multiple_streamed_tools_then_buffered_synthesis_keep_the_total_call_bud
                     assert_eq!(request["tool_choice"], "none");
                     assert!(request.get("tools").is_none());
                     let results: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
-                    assert_eq!(results.len(), 2);
+                    // #1231 decision 6: every call id is answered; the calls
+                    // past the allowance of two carry a refusal, not a read.
+                    let overflow = messages.iter().any(|m| m["content"] == "overflow");
+                    assert_eq!(results.len(), if overflow { 4 } else { 2 });
                     for (i, result) in results.iter().enumerate() {
                         assert_eq!(result["tool_call_id"], format!("call_{i}"));
-                        assert!(result["content"].as_str().unwrap().contains("STREAMED_SOURCE"));
+                        let wanted = if i < 2 { "STREAMED_SOURCE" } else { "WEB_TOOL_LIMIT" };
+                        assert!(result["content"].as_str().unwrap().contains(wanted));
                     }
-                    return Json(ok_reply("Both streamed reads succeeded.", 10, 2)).into_response();
+                    let answer = if overflow {
+                        "Two reads fit the allowance."
+                    } else {
+                        "Both streamed reads succeeded."
+                    };
+                    return Json(ok_reply(answer, 10, 2)).into_response();
                 }
                 assert_eq!(request["stream"], true);
                 let delta = {
                     assert_eq!(request["parallel_tool_calls"], true);
-                    let over = messages.last().unwrap()["content"] == "overlimit";
+                    let asked = messages.last().unwrap()["content"].as_str().unwrap_or("");
+                    let over = asked == "overlimit" || asked == "overflow";
                     let calls:Vec<_>=(0..if over {4}else{2}).map(|index|json!({"index":index,"id":format!("call_{index}"),"type":"function","function":{"name":"web_fetch","arguments":json!({"url":format!("http://docs.example/docs/{index}")}).to_string()}})).collect(); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+                    let mut calls = calls;
+                    if asked == "overlimit" {
+                        // Malformed past the allowance: the whole batch is refused.
+                        calls[3]["function"]["arguments"] = json!("{}");
+                    }
                     json!({"tool_calls":calls})
                 };
                 let frames = vec![
@@ -141,7 +156,15 @@ async fn multiple_streamed_tools_then_buffered_synthesis_keep_the_total_call_bud
         .map(|index| format!("http://docs.example/docs/{index}")) // DevSkim: ignore DS137138 because this synthetic URL is test text resolved only to a loopback fixture or never fetched.
         .collect(); // DevSkim: ignore DS137138 because these synthetic grants resolve only to the loopback fixture.
     assert_eq!(s.post_json("/api/web/allow", json!({"urls": exact})).await.0, 200);
-    for (message, expected) in [("compare", "done"), ("overlimit", "error")] {
+    // "overlimit": four calls against an allowance of two, the last one
+    // malformed, so the batch is refused whole and nothing is read.
+    // "overflow": four well-formed calls; two read and two are answered with
+    // WEB_TOOL_LIMIT (#1231 decision 6).
+    for (message, expected, reply, tools, read) in [
+        ("compare", "done", "Both streamed reads succeeded.", 2, 2),
+        ("overlimit", "error", "", 0, 2),
+        ("overflow", "done", "Two reads fit the allowance.", 4, 4),
+    ] {
         let (_, session) = s.post_json("/api/sessions", json!({})).await;
         let id = session["session_id"].as_str().unwrap();
         let response = start(&s, id, message).await.text().await.unwrap();
@@ -149,28 +172,36 @@ async fn multiple_streamed_tools_then_buffered_synthesis_keep_the_total_call_bud
         let last = events.last().unwrap();
         assert_eq!(last["type"], expected, "{response}");
         if expected == "done" {
-            assert_eq!(last["data"]["reply"], "Both streamed reads succeeded.");
-            assert_eq!(last["data"]["web_tools"].as_array().unwrap().len(), 2);
+            assert_eq!(last["data"]["reply"], reply);
+            let events = last["data"]["web_tools"].as_array().unwrap();
+            assert_eq!(events.len(), tools);
+            assert!(events[..2].iter().all(|event| event["ok"] == true));
+            assert!(events[2..]
+                .iter()
+                .all(|event| event["ok"] == false && event["code"] == "WEB_TOOL_LIMIT"));
             assert_eq!(s.state.store.for_owner("local").get(id).unwrap().messages.len(), 2);
         } else {
-            assert!(response.contains("WEB_TOOL_LIMIT"), "{response}");
+            assert!(response.contains("WEB_TOOL_ARGUMENTS"), "{response}");
             assert!(s.state.store.for_owner("local").get(id).unwrap().messages.is_empty());
         }
         assert_eq!(
             reads.load(Ordering::SeqCst),
-            2,
-            "over-budget batches cannot execute a valid prefix"
+            read,
+            "a refused batch reads nothing; an over-allowance one reads only what the allowance covers"
         );
         assert!(!s.state.generation_gate.is_held());
     }
     s.state.audit.flush_async().await;
     let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
     let rows: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[1]["outcome"], "failed_after_billing");
     assert_eq!(rows[1]["input_tokens"], 10);
     assert_eq!(rows[1]["output_tokens"], 2);
     assert_eq!(rows[1]["usage_missing"], false);
+    assert!(rows[2]
+        .get("outcome")
+        .is_none_or(|outcome| outcome != "failed_after_billing"));
     task.abort();
 }
 /// A docs site whose `/docs/{page}` reads are counted, and a model that
