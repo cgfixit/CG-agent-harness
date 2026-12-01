@@ -228,6 +228,31 @@ fn comparison_anchors<'a>(available: &'a [Passage], event: Option<&str>) -> impl
         .chain(measure.filter(|measure| date.is_none_or(|dated| dated.id != measure.id)))
 }
 
+// A focused read of a dated revision can jump from the first disclosure
+// fragment to an appendix. Use the third slot to continue the best focus
+// when the two selected fragments skip text between them.
+fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
+    let [date, primary, secondary] = selected else { return };
+    if !has_publication_date(date) {
+        return;
+    }
+    let position = |passage: &Passage| available.iter().position(|p| p.id == passage.id);
+    let (Some(primary_index), Some(secondary_index)) = (position(primary), position(secondary)) else {
+        return;
+    };
+    if primary_index.abs_diff(secondary_index) > 1 {
+        let next_index = if primary_index < secondary_index {
+            primary_index + 1
+        } else {
+            primary_index - 1
+        };
+        let next = &available[next_index];
+        if next.id != date.id {
+            *secondary = next.clone();
+        }
+    }
+}
+
 pub(super) async fn read<'a>(
     web: &WebTool,
     url: &str,
@@ -300,17 +325,20 @@ pub(super) async fn read<'a>(
                 selected.extend(available.as_deref().and_then(|all| all.first()).cloned());
             }
             let ranked = if focused.is_empty() {
-                available.unwrap_or_default()
+                available.as_deref().unwrap_or_default()
             } else {
-                focused
+                &focused
             };
             for passage in ranked {
                 if selected.len() == 3 {
                     break;
                 }
                 if !selected.iter().any(|p| p.id == passage.id) {
-                    selected.push(passage);
+                    selected.push(passage.clone());
                 }
+            }
+            if comparison && event.is_none() {
+                continue_revision_passage(&mut selected, available.as_deref().unwrap_or_default());
             }
             checkpoint()?;
             Ok(selected)
@@ -391,6 +419,14 @@ mod tests {
         web.cache_page(&page, None).unwrap();
         let available = passages(&page, &web.policy().unwrap());
         assert_eq!(available.len(), 4);
+        for (focused, expected) in [([0, 1, 3], [0, 1, 2]), ([0, 1, 2], [0, 1, 2]), ([0, 3, 1], [0, 3, 2])] {
+            let mut selected = focused.map(|index| available[index].clone());
+            continue_revision_passage(&mut selected, &available);
+            assert_eq!(
+                selected.map(|p| p.id),
+                expected.map(|index| available[index].id.clone())
+            );
+        }
         for reads in [[[0, 2, 3], [0, 1, 2]], [[0, 1, 2], [0, 1, 3]]] {
             let mut run = RunEvidence::default();
             for indices in reads.into_iter().chain([reads[1]]) {
