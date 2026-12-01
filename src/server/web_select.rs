@@ -10,7 +10,6 @@
 //! an id; an unknown, stale or invented one dispatches nothing.
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 use super::web_policy::error;
 use crate::common::errors::{HarnessError, Result};
@@ -54,7 +53,7 @@ pub(super) const REVIEW_LISTING: &str = "Use web_select with decision read and a
 
 /// The `web_select` tool offered beside a listing when typed selection is on.
 pub fn select_tool() -> Value {
-    json!({"type":"function","function":{"name":"web_select","description":"Choose from this turn's web_search listings by candidate id. Read a matching primary source before another search. Only choose read when the title and snippet identify a source relevant to a requested fact. If they are ambiguous, refine the search for a missing detail. decision read reads that one candidate's page; skip records that a candidate is not worth reading; insufficient_signal means no listed candidate can answer, which ends web use this turn: then answer with what you have and say what is missing. Ids from another turn, or ones no listing gave, read nothing.","parameters":{"type":"object","properties":{"decision":{"type":"string","enum":["read","skip","insufficient_signal"]},"candidate":{"type":"string","maxLength":16}},"required":["decision"],"additionalProperties":false}}})
+    json!({"type":"function","function":{"name":"web_select","description":"Choose a candidate id from a delivered web_search listing or this active run's listed_candidates. Read a matching primary source before another search. Only choose read when the title and snippet identify a source relevant to a requested fact. If they are ambiguous, refine the search for a missing detail. decision read reads that one candidate's page; skip records that a candidate is not worth reading; insufficient_signal means no listed candidate can answer, which ends web use this turn: then answer with what you have and say what is missing. Plain chat ids expire after the turn. Loop ids expire with their run.","parameters":{"type":"object","properties":{"decision":{"type":"string","enum":["read","skip","insufficient_signal"]},"candidate":{"type":"string","maxLength":16}},"required":["decision"],"additionalProperties":false}}})
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -96,16 +95,15 @@ impl SelectArgs {
     }
 }
 
-/// The candidate ids one turn's listings gave, each resolving to the
-/// canonical URL of the row it was put on.
-#[derive(Debug, Default)]
+/// Only IDs the model received can resolve. Loop entries keep a bounded suffix between turns.
+#[derive(Clone, Debug, Default)]
 pub struct Candidates {
-    urls: BTreeMap<String, String>,
+    urls: Vec<(String, String)>,
 }
 
 impl Candidates {
     /// Add IDs before sizing the result. Only the delivered rows become selectable.
-    pub fn label(&self, listing: &mut Value) {
+    pub fn label(&self, listing: &mut Value, loop_run: bool) {
         let Some(rows) = listing["results"].as_array_mut() else {
             return;
         };
@@ -115,7 +113,12 @@ impl Candidates {
                 .as_str()
                 .is_some_and(|raw| super::web_policy::canonical_url(raw).is_ok())
             {
-                row["candidate"] = json!(format!("c{next}"));
+                // Run-level IDs must not alias a different run's first row.
+                row["candidate"] = if loop_run {
+                    json!(crate::common::random_urlsafe(12))
+                } else {
+                    json!(format!("c{next}"))
+                };
                 next += 1;
             }
         }
@@ -134,18 +137,29 @@ impl Candidates {
                     .as_str()
                     .and_then(|raw| super::web_policy::canonical_url(raw).ok()),
             ) {
-                self.urls.insert(id.to_owned(), url.to_string());
+                if !self.urls.iter().any(|(old, _)| old == id) {
+                    self.urls.push((id.to_owned(), url.to_string()));
+                }
             }
         }
         self.urls.len() != before
     }
 
+    /// Keep only the newest bindings between turns. A retained ID never changes target.
+    pub fn keep_latest(&mut self, max: usize) {
+        self.urls.drain(..self.urls.len().saturating_sub(max));
+    }
+
+    pub fn entries(&self) -> &[(String, String)] {
+        &self.urls
+    }
+
     /// The URL a candidate id names, or `WEB_CANDIDATE_UNKNOWN`.
     pub fn resolve(&self, id: &str) -> Result<&str> {
-        self.urls.get(id).map(String::as_str).ok_or_else(|| {
+        self.urls.iter().find(|(issued, _)| issued == id).map(|(_, url)| url.as_str()).ok_or_else(|| {
             error(
                 "WEB_CANDIDATE_UNKNOWN",
-                "no listing this turn gave that candidate id; nothing was read. Use an id from this turn's web_search results",
+                "unknown candidate id; nothing was read. Use an id from a delivered listing for this turn or active run",
             )
         })
     }
@@ -225,15 +239,35 @@ mod tests {
     }
 
     #[test]
+    fn loop_ids_survive_a_bounded_carry_without_rebinding_between_runs() {
+        let listing = json!({"results":[{"url":"https://example.com/one"},{"url":"https://example.com/two"}]});
+        let mut first = Candidates::default();
+        let mut delivered = listing.clone();
+        first.label(&mut delivered, true);
+        first.remember(&delivered);
+        let old = delivered["results"][0]["candidate"].as_str().unwrap();
+        let kept = delivered["results"][1]["candidate"].as_str().unwrap();
+        first.keep_latest(1);
+        assert!(first.resolve(old).is_err());
+        assert_eq!(first.resolve(kept).unwrap(), "https://example.com/two");
+
+        let mut other = Candidates::default();
+        let mut next = listing;
+        other.label(&mut next, true);
+        other.remember(&next);
+        assert!(other.resolve(kept).is_err());
+    }
+
+    #[test]
     fn only_ids_a_listing_gave_resolve_and_each_names_its_own_row() {
         let mut candidates = Candidates::default();
         let mut first =
             json!({"results":[{"url":"https://a.example/x"},{"url":"not a url"},{"url":"HTTPS://B.example/y"}]});
         let mut second = json!({"results":[{"url":"https://c.example/z"}]});
-        candidates.label(&mut first);
+        candidates.label(&mut first, false);
         assert!(candidates.resolve("c1").is_err(), "a row sized out is never selectable");
         assert!(candidates.remember(&first));
-        candidates.label(&mut second);
+        candidates.label(&mut second, false);
         assert!(candidates.remember(&second));
         assert_eq!(first["results"][0]["candidate"], "c1");
         assert!(
