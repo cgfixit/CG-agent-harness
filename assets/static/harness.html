@@ -5161,6 +5161,11 @@ function onServerLoopEvent(event, activeLoop) {
     }
     return;
   }
+  if (event.type === 'paced') {
+    /* The server run waits out the loop limiter, as the page-driven loop does. */
+    if (loopState === activeLoop) sys('rate limited (LOOP_RATE_LIMIT) — waiting ' + (Number(event.wait_sec) || 0) + 's then retrying this turn; /loop stop ends the wait');
+    return;
+  }
   if (event.type === 'state') {
     if (['stopped', 'failed', 'done'].includes(run.state)) {
       if (loopState === activeLoop) stopLoop('loop ' + run.state + (run.reason ? ' — ' + run.reason : ''));
