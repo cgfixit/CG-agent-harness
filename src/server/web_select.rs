@@ -74,11 +74,18 @@ pub struct SelectArgs {
 }
 
 impl SelectArgs {
-    /// Structure only: `read` and `skip` name one candidate,
-    /// `insufficient_signal` names none.
+    /// The JSON shape alone: a known decision, an optional string candidate
+    /// and no other field. A batch holding a call that fails this is refused
+    /// whole, before any of its calls runs.
+    pub fn shape(args: &str) -> Result<Self> {
+        serde_json::from_str(args).map_err(|_| error("WEB_TOOL_ARGUMENTS", "invalid selection arguments"))
+    }
+
+    /// The shape and what it must say: `read` and `skip` name one candidate,
+    /// `insufficient_signal` names none. A well-shaped call that says
+    /// otherwise fails alone, as an out-of-bound search or fetch argument does.
     pub fn parse(args: &str) -> Result<Self> {
-        let parsed: Self =
-            serde_json::from_str(args).map_err(|_| error("WEB_TOOL_ARGUMENTS", "invalid selection arguments"))?;
+        let parsed = Self::shape(args)?;
         match (parsed.decision, &parsed.candidate) {
             (Decision::InsufficientSignal, None) | (Decision::Read | Decision::Skip, Some(_)) => Ok(parsed),
             _ => Err(error(
@@ -192,6 +199,28 @@ mod tests {
             r#"{"decision":"read","candidate":"c1","url":"https://example.com/"}"#,
         ] {
             assert_eq!(SelectArgs::parse(bad).unwrap_err().code, "WEB_TOOL_ARGUMENTS", "{bad}");
+        }
+        // Wrongly worded but well shaped: that call's failure, not the batch's.
+        for worded in [
+            r#"{"decision":"read"}"#,
+            r#"{"decision":"skip"}"#,
+            r#"{"decision":"insufficient_signal","candidate":"c1"}"#,
+        ] {
+            assert!(SelectArgs::shape(worded).is_ok(), "{worded}");
+        }
+        // Not the tool's shape at all: the whole batch is refused.
+        for misshapen in [
+            r#"{"decision":"fetch","candidate":"c1"}"#,
+            r#"{"decision":"read","candidate":"c1","url":"https://example.com/"}"#,
+            r#"{"decision":"read","candidate":7}"#,
+            "[]",
+            "",
+        ] {
+            assert_eq!(
+                SelectArgs::shape(misshapen).unwrap_err().code,
+                "WEB_TOOL_ARGUMENTS",
+                "{misshapen}"
+            );
         }
     }
 

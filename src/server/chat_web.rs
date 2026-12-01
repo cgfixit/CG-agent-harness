@@ -1405,14 +1405,19 @@ async fn run_inner(
         // Some OpenAI-compatible servers (older Ollama streaming among them) end a
         // complete tool-call message with `stop` instead of `tool_calls`. Either
         // is a finished message; `length` or anything else is not.
-        if !matches!(choice["finish_reason"].as_str(), Some("tool_calls" | "stop"))
-            || available.is_empty()
-            || calls.len() > web.limits.chat_tool_calls - used_calls
-        {
+        if !matches!(choice["finish_reason"].as_str(), Some("tool_calls" | "stop")) || available.is_empty() {
             return Err(error("WEB_TOOL_LIMIT", "model exceeded the bounded tool protocol"));
         }
+        // #1231 decision 6: a well-formed batch larger than the allowance left
+        // (`remaining` is above zero whenever tools were offered) runs the
+        // calls that fit. Each later call gets `WEB_TOOL_LIMIT` as its own
+        // result, so every call id is answered, and no further tools are
+        // offered: the model answers from what was read. Before, the whole
+        // turn ended as 502 and the evidence it had gathered was lost.
+        let affordable = calls.len().min(remaining);
         // Validate the whole protocol batch before the first request. In
-        // particular a malformed trailing call cannot hide behind a valid read.
+        // particular a malformed trailing call cannot hide behind a valid read,
+        // whether or not the allowance reaches it.
         let mut call_ids = std::collections::BTreeSet::new();
         let mut closed_search = false;
         for call in calls {
@@ -1452,7 +1457,10 @@ async fn run_inner(
             }
             match name {
                 "web_select" => {
-                    super::web_select::SelectArgs::parse(args)?;
+                    // Structure only, as for the two tools below: a decision
+                    // that names the wrong number of candidates fails that
+                    // call alone when it runs (#1231 decision 1).
+                    super::web_select::SelectArgs::shape(args)?;
                 }
                 "web_search" => {
                     serde_json::from_str::<SearchArgs>(args)
@@ -1502,8 +1510,12 @@ async fn run_inner(
                 "message":format!("web.total_tokens has no room for a minimal result from each call in this {}-call batch; none ran, and web tools were withdrawn", calls.len())}));
             continue;
         }
-        used_calls += calls.len();
+        used_calls += affordable;
         messages.push(batch);
+        if affordable < calls.len() {
+            state.audit.log(json!({"event":"web_tool_overflow","ran":affordable,
+                "refused":calls.len() - affordable,"loop_turn":loop_turn}));
+        }
         let mut batch_ok = 0usize;
         let mut review_listing = false;
         for (index, call) in calls.iter().enumerate() {
@@ -1523,6 +1535,18 @@ async fn run_inner(
                 .as_str()
                 .filter(|s| s.len() <= 4096)
                 .ok_or_else(|| error("WEB_TOOL_ARGUMENTS", "invalid tool arguments"))?;
+            if index >= affordable {
+                // Past the allowance: nothing is resolved, charged or sent.
+                let message = "this turn's web call allowance (web.chat_tool_calls) is spent; this call did not run";
+                events.push(json!({"tool":name,"ok":false,"target":tool_argv(name, args).first(),
+                    "args":tool_args_record(name, args),"code":"WEB_TOOL_LIMIT","message":message}));
+                messages.push(tool_message(
+                    id,
+                    &json!({"error":"WEB_TOOL_LIMIT","message":message,
+                        "notice":"No web tools remain this turn. Answer from the results above, and say what could not be read."}),
+                )?);
+                continue;
+            }
             authorize_turn(state, owner, sign_in)?;
             // A sibling formulated before this listing arrives is deferred
             // before dispatch. It still uses its slot in the model's tool batch.
@@ -1542,28 +1566,41 @@ async fn run_inner(
             let resolved;
             let (name, args, selected_outcome) = if name == "web_select" {
                 use super::web_select::Decision;
-                let choice = super::web_select::SelectArgs::parse(args)?;
-                let candidate = choice.candidate.clone().unwrap_or_default();
-                let outcome = match choice.decision {
-                    Decision::Read => candidates.resolve(&candidate).map(|url| url.to_string()),
-                    Decision::Skip => candidates.resolve(&candidate).map(|_| String::new()),
-                    Decision::InsufficientSignal => Ok(String::new()),
+                // The batch's structure was checked before any call ran; a
+                // decision this call words wrongly is this call's result.
+                let choice = super::web_select::SelectArgs::parse(args);
+                let decision = choice.as_ref().ok().map(|choice| choice.decision);
+                let candidate = choice
+                    .as_ref()
+                    .ok()
+                    .and_then(|choice| choice.candidate.clone())
+                    .unwrap_or_default();
+                let outcome = match choice {
+                    Err(invalid) => Err(invalid),
+                    Ok(choice) => match choice.decision {
+                        Decision::Read => candidates.resolve(&candidate).map(|url| url.to_string()),
+                        Decision::Skip => candidates.resolve(&candidate).map(|_| String::new()),
+                        Decision::InsufficientSignal => Ok(String::new()),
+                    },
                 };
-                let label = match choice.decision {
-                    Decision::Read => "read",
-                    Decision::Skip => "skip",
-                    Decision::InsufficientSignal => "insufficient_signal",
+                let label = match decision {
+                    Some(Decision::Read) => "read",
+                    Some(Decision::Skip) => "skip",
+                    Some(Decision::InsufficientSignal) => "insufficient_signal",
+                    None => "invalid",
                 };
                 state.audit.log(
                     json!({"event":"web_select","decision":label,"resolved":outcome.is_ok(),"loop_turn":loop_turn}),
                 );
-                match (choice.decision, outcome) {
-                    (Decision::Read, Ok(url)) => {
+                match (decision, outcome) {
+                    (Some(Decision::Read), Ok(url)) => {
                         resolved = json!({"url":url}).to_string();
                         ("web_fetch", resolved.as_str(), None)
                     }
-                    (_, Err(unknown)) => (name, args, Some(Err(unknown))),
-                    (Decision::Skip, Ok(_)) => (name, args, Some(Ok(json!({"decision":"skip","candidate":candidate})))),
+                    (_, Err(refused)) => (name, args, Some(Err(refused))),
+                    (Some(Decision::Skip), Ok(_)) => {
+                        (name, args, Some(Ok(json!({"decision":"skip","candidate":candidate}))))
+                    }
                     (_, Ok(_)) => {
                         insufficient_signal = true;
                         (
@@ -1833,9 +1870,10 @@ async fn run_inner(
             }
             messages.push(tool);
         }
-        if insufficient_signal {
+        if insufficient_signal || affordable < calls.len() {
             // #772: a legitimate stop, not a failure: no further round is
-            // offered, and the model answers with what it has.
+            // offered, and the model answers with what it has. A spent call
+            // allowance ends the rounds the same way.
             tools_withheld = true;
         }
         if batch_ok == 0 {
