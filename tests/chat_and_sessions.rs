@@ -1082,6 +1082,64 @@ async fn history_compaction_cannot_shrink_below_the_trigger_is_sent_within_the_h
     assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
+/// At the same retained size, only an actual quoted-source note incurs its
+/// extra framing. The final hard-cap check happens before the reply is sent.
+#[tokio::test]
+async fn compaction_near_the_hard_limit_counts_only_the_framing_that_will_be_sent() {
+    use cgagentharness::server::{compaction, routes::core::prompt_history, sessions::Message};
+    const SUMMARY: &str = "Facts and constraints from the user:\n- None";
+    const HARD_LIMIT: u64 = 30_000;
+    let (url, requests) = summary_model(Some(SUMMARY)).await;
+    let s = spawn_server(
+        &url,
+        ServerOptions::default()
+            .with("chat.compact_prompt_tokens", "24000")
+            .with("models.local_llm.max_tokens", "4096"),
+    )
+    .await;
+    s.post_json("/api/web", json!({"enabled":false})).await;
+    let store = s.state.store.for_owner("local");
+    for (middle_reply, expected_status, expected_calls) in [("ok", 200, 2), ("> Sample line", 422, 1)] {
+        let (_, created) = s.post_json("/api/sessions", json!({})).await;
+        let sid = created["session_id"].as_str().unwrap();
+        let (_, preview) = s.post_json("/api/prompt/preview", json!({"session_id":sid})).await;
+        let system = preview["prompt"].as_str().unwrap();
+        let note = format!("{}{SUMMARY}\n", compaction::COMPACT_PREFIX);
+        let stored = [
+            ("user", "pinned"),
+            ("assistant", &note),
+            ("user", "tail"),
+            ("assistant", "ok"),
+        ]
+        .map(|(role, text)| Message {
+            role: role.into(),
+            text: text.into(),
+            ts: 0.0,
+        });
+        let history = prompt_history(&stored);
+        let base = compaction::projected_prompt_tokens(system, &history, "next", 4096, 1.0, 0);
+        // Give the ordinary note 32 tokens of headroom, less than the quote guide.
+        let tail = format!("tail{}", "x".repeat(4 * (HARD_LIMIT - base - 32) as usize));
+        let usage = Default::default();
+        let middle = "m".repeat(8000);
+        for (user, reply) in [("pinned", "ok"), (middle.as_str(), middle_reply), (tail.as_str(), "ok")] {
+            store.record_exchange(sid, user, reply, "fixture", &usage, &[]).unwrap();
+        }
+        requests.lock().unwrap().clear();
+        let (status, body) = s
+            .post_json("/api/chat", json!({"session_id":sid,"message":"next"}))
+            .await;
+        assert_eq!(status, expected_status, "{body}");
+        assert_eq!(requests.lock().unwrap().len(), expected_calls);
+        if status == 200 {
+            assert!(body["compaction"]["compacted_projected"].as_u64().unwrap() <= HARD_LIMIT);
+        } else {
+            assert_eq!(code(&body), "CHAT_PROMPT_TOO_LARGE");
+            assert_eq!(store.get(sid).unwrap().compactions, 0);
+        }
+    }
+}
+
 /// A turn between the trigger and the hard limit whose removable middle is
 /// smaller than the summary scaffold is sent uncompacted, not refused because
 /// a compaction that frees nothing would not fit.

@@ -460,12 +460,10 @@ pub fn worth_summarizing(middle: &[Message], allowance: u64, ratio: f64) -> bool
     calibrated_tokens(size, ratio) >= allowance.saturating_mul(2)
 }
 
-/// Estimate tokens the sent summary framing adds around the stored summary.
+/// Estimate the ordinary framing before a summary exists. Optional quote guidance
+/// is counted with the rendered summary in the final hard-limit projection.
 pub fn scaffold_tokens() -> u64 {
-    estimate_tokens(BRIDGE_TEXT)
-        + estimate_tokens(NOTE_TEXT)
-        + estimate_tokens(QUOTE_CONTEXT_GUIDE)
-        + estimate_tokens(ACK_TEXT)
+    estimate_tokens(BRIDGE_TEXT) + estimate_tokens(NOTE_TEXT) + estimate_tokens(ACK_TEXT)
 }
 
 /// The history the model receives: user and assistant turns, with the stored
