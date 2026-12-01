@@ -36,6 +36,9 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "For a publication_date entry, select the correct document's marked publication_date_line with ",
     "{\"id\":1,\"result\":\"date_line\",\"passage\":\"S1\"}. The server copies the line exactly. ",
     "If it has no marked line, use an exact cited excerpt or gap. ",
+    "For original_declarants, cite the complete sentence identifying the authors and their number, ",
+    "with the next sentence if it explains what those authors declared. An invitation or a bare we-statement ",
+    "does not identify the original declarants. Use gap if the displayed sources do not identify them. ",
     "For a collective declaration, name and count the original declarants when documented. ",
     "Cite the original statement and include a second excerpt under attribution that identifies ",
     "the group as making it. Look for the notice's description of the original signers and declaration. ",
@@ -123,8 +126,9 @@ fn publication_date_fact(fact: &RequestedFact) -> bool {
 const MAX_FACTS: usize = 12;
 const MAX_LABEL_CHARS: usize = 80;
 pub(super) const MAX_EXCERPT_CHARS: usize = 600;
-// One additional row can preserve a documented relationship omitted by the planner.
-const MAX_RENDERED_FACTS: usize = MAX_FACTS + 1;
+// The server may add a declarant and a collaboration row to a full planner inventory.
+const MAX_RENDERED_FACTS: usize = MAX_FACTS + 2;
+const ORIGINAL_DECLARANTS: &str = "Original declarants, their number and their statement";
 pub(super) const PLAN_UNAVAILABLE: &str =
     "The requested facts could not be inventoried from this question and its retrieved evidence.";
 
@@ -254,6 +258,27 @@ impl FactPlan {
                 }
             }
         }
+        if revision
+            && requests_disclosure(question)
+            && words
+                .iter()
+                .any(|word| matches!(*word, "authors" | "signers" | "signatories"))
+            && words
+                .iter()
+                .any(|word| matches!(*word, "declare" | "declared" | "declaration" | "disclose" | "disclosed"))
+        {
+            // A quote such as “we declare” can verify the statement without identifying who made it.
+            if !plan
+                .facts
+                .iter()
+                .any(|fact| fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS))
+            {
+                plan.facts.push(RequestedFact {
+                    label: ORIGINAL_DECLARANTS.into(),
+                    kind: FactKind::Fact,
+                });
+            }
+        }
         Some(plan)
     }
 
@@ -282,6 +307,8 @@ impl FactPlan {
             if fact.kind == FactKind::AffiliationChange {
                 rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "affiliation_original"}));
                 rows.push(serde_json::json!({"id": id + 1, "fact": index + 1, "label": fact.label, "kind": "affiliation_correction"}));
+            } else if fact.label == ORIGINAL_DECLARANTS {
+                rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "original_declarants"}));
             } else if publication_date_fact(fact) {
                 rows.push(
                     serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "publication_date"}),
@@ -681,6 +708,42 @@ mod tests {
     }
 
     #[test]
+    fn a_collective_declaration_separates_the_signers_from_their_statement() {
+        let question = "What did the authors declare about competing interests then, and what did the journal later add or correct?";
+        let input = r#"{"facts":[{"label":"Original declaration","kind":"fact"}]}"#;
+        let plan = FactPlan::parse(input, question).unwrap();
+        let rows = plan.prompt();
+        let actor = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "original_declarants")
+            .unwrap();
+        let id = actor["id"].as_u64().unwrap();
+        let response = serde_json::json!({"facts":[
+            {"id":1, "result":"cited", "excerpt":{"id":"S1","quote":"We declared no fees."}},
+            {"id":id, "result":"cited", "excerpt":{"id":"S2","quote":"Nine authors signed the letter. They declared no fees."}}
+        ]});
+        let shown = [
+            passage("We declared no fees.", 0),
+            passage("Nine authors signed the letter. They declared no fees.", 200),
+        ];
+        assert!(plan
+            .render(&response.to_string(), &shown)
+            .contains("Nine authors signed the letter. They declared no fees.\n\nSource [S2]"));
+        let incomplete = plan.render(&response.to_string(), &shown[..1]);
+        assert!(incomplete.contains("Source [S1]"));
+        assert!(incomplete.contains(&format!("{ORIGINAL_DECLARANTS}**\n\nUnresolved")));
+        let single = FactPlan::parse(input, "What did the author declare about competing interests?").unwrap();
+        assert!(single
+            .prompt()
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["kind"] != "original_declarants"));
+    }
+
+    #[test]
     fn chronology_keeps_both_dates_without_inventing_values() {
         let json = r#"{"facts":[{"label":"Notice publication date","kind":"fact"},{"label":"Journal action","kind":"journal_action"}]}"#;
         for question in [
@@ -934,7 +997,7 @@ mod tests {
             question,
             &[passage("The institute collaborates with the university.", 0)],
         );
-        assert_eq!(plan.prompt().as_array().unwrap().len(), MAX_RENDERED_FACTS);
+        assert_eq!(plan.prompt().as_array().unwrap().len(), MAX_FACTS + 1);
         assert_eq!(plan.prompt()[MAX_FACTS - 1]["label"], "Requested detail 11");
     }
 
