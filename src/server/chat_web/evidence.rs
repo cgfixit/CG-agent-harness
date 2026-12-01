@@ -306,10 +306,7 @@ fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize)
     Some(passage)
 }
 
-fn include_disclosure_sentence(selected: &mut [Passage], text: &str, available: &[Passage]) {
-    if selected.len() != 3 {
-        return;
-    }
+fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, available: &[Passage]) {
     let mut start = 0;
     for (offset, ch) in text.char_indices() {
         let end = offset + ch.len_utf8();
@@ -335,7 +332,11 @@ fn include_disclosure_sentence(selected: &mut [Passage], text: &str, available: 
                         if selected.iter().any(|p| p.text.contains(trimmed)) {
                             return;
                         }
-                        selected[2] = passage;
+                        if selected.len() < 3 {
+                            selected.push(passage);
+                        } else {
+                            selected[2] = passage;
+                        }
                         return;
                     }
                 }
@@ -585,14 +586,21 @@ mod tests {
         let page = revision_page("https://example.com/notice", text);
         let policy = crate::server::web_policy::Policy::empty();
         let available = passages(&page, &policy);
-        let mut selected = [available[0].clone(), available[0].clone(), available[0].clone()];
+        let mut selected = vec![available[0].clone(), available[0].clone(), available[0].clone()];
         include_disclosure_sentence(&mut selected, &page.text, &available);
         assert_eq!(selected[2].text, "Élodie collaborates with the municipal archive.");
+        for count in 1..=2 {
+            let mut partial = vec![available[0].clone(); count];
+            include_disclosure_sentence(&mut partial, &page.text, &available);
+            assert_eq!(partial.len(), count + 1);
+            assert_eq!(partial[count].text, selected[2].text);
+            assert!(partial[..count].iter().all(|p| p.id == available[0].id));
+        }
         assert_eq!(
             page.text.get(selected[2].start..selected[2].end),
             Some(selected[2].text.as_str())
         );
-        let mut already_shown = [available[0].clone(), available[1].clone(), available[0].clone()];
+        let mut already_shown = vec![available[0].clone(), available[1].clone(), available[0].clone()];
         let prior = already_shown[2].id.clone();
         include_disclosure_sentence(&mut already_shown, &page.text, &available);
         assert_eq!(

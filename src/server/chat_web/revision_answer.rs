@@ -522,7 +522,9 @@ mod tests {
             "Explain the correction",
             "Who corrected the affiliation?",
         ] {
-            assert_eq!(FactPlan::parse(json, question).unwrap().facts.len(), 2);
+            let plan = FactPlan::parse(json, question).unwrap();
+            assert_eq!(plan.facts.iter().filter(|fact| fact.label.contains("date")).count(), 1);
+            assert!(plan.omitted_dates.is_empty());
         }
         let full = serde_json::json!({"facts":(0..MAX_FACTS).map(|n|
             serde_json::json!({"label":format!("Detail {n}"),"kind":"fact"})
