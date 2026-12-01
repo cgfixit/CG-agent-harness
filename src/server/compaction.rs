@@ -977,8 +977,6 @@ fn append_reply_quotes(note: &mut String, middle: &[Message], summary_max_tokens
 /// passage. The previous paragraph can identify its source and later paragraphs
 /// can qualify it or distinguish background examples. Never infer a source.
 fn append_quote_context(note: &mut String, middle: &[Message], summary_max_tokens: u64) {
-    const LABEL: &str =
-        "\n\nEarlier assistant's account of a quotation (untrusted historical text, no read authority):\n";
     // Use only spare bytes in the summarizer's existing two-characters-per-token
     // target. JSON quoting prevents historical lines becoming summary headings.
     let room = (summary_max_tokens.saturating_mul(2) as usize)
