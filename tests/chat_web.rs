@@ -2823,7 +2823,13 @@ async fn non_length_goal_digest_failure_counts_reported_usage() {
 
 #[tokio::test]
 async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
-    for (report_usage, typed_selection) in [(true, false), (false, false), (true, true)] {
+    for (report_usage, typed_selection, early_done) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, true, true),
+        (true, false, true),
+    ] {
         let reads = Arc::new(AtomicUsize::new(0));
         let requested = reads.clone();
         let captured = Arc::new(Mutex::new(Vec::new()));
@@ -2906,7 +2912,8 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                             ));
                         }
                         if both {
-                            return Json(common::ok_reply("Both documents are available.", 20, 5));
+                            let answer = if early_done { "Both documents are available.\nGOAL_DONE" } else { "Both documents are available." };
+                            return Json(common::ok_reply(answer, 20, 5));
                         }
                         Json(tool_batch(&[
                             (
@@ -2930,7 +2937,7 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                 web_resolve: Some(("docs.example".into(), address)),
                 ..legacy_options()
                     .with("loop.max_failures", "1")
-                    .with("web.run_limits.reads", "2")
+                    .with("web.run_limits.reads", if early_done { "3" } else { "2" })
                     .with("web.typed_selection", if typed_selection { "true" } else { "false" })
             },
         )
@@ -2951,7 +2958,7 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
         let (status, started) = s
             .post_json(
                 "/api/loop/start",
-                json!({"session_id":sid,"max_turns":3,"cooldown_ms":0}),
+                json!({"session_id":sid,"max_turns":3,"cooldown_ms":0,"max_total_completion_tokens":1000}),
             )
             .await;
         assert_eq!(status, 200);
@@ -2968,7 +2975,24 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
         .await
         .unwrap();
         assert_eq!(run["state"], "done");
-        assert_eq!(run["reason"], "web budget spent (web.run_limits.reads)");
+        if early_done && !typed_selection {
+            assert_eq!(run["reason"], "model reported GOAL_DONE (unverified) — loop stopped");
+            assert_eq!(run["stats"]["turns_completed"], 1);
+            assert_eq!(reads.load(Ordering::SeqCst), 2);
+            assert!(!captured
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|v| v.to_string().contains("Inventory the requested facts")));
+            fixture.abort();
+            continue;
+        }
+        let reason = if early_done {
+            "model reported GOAL_DONE (unverified); final revision synthesis returned"
+        } else {
+            "web budget spent (web.run_limits.reads)"
+        };
+        assert_eq!(run["reason"], reason);
         assert_eq!(run["stats"]["turns_completed"], 2);
         assert_eq!(
             run["stats"]["total_completion_tokens"],
@@ -3023,7 +3047,11 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                 .unwrap();
             assert_eq!(
                 plan["max_tokens"].as_u64().unwrap() + synthesis["max_tokens"].as_u64().unwrap(),
-                checked[0]["max_tokens"].as_u64().unwrap()
+                if early_done {
+                    1000 - 47
+                } else {
+                    checked[0]["max_tokens"].as_u64().unwrap()
+                }
             );
             assert!(!final_reply.contains("amended outlook"));
             assert!(!final_reply.contains("publisher"));
@@ -3989,6 +4017,35 @@ fn tool_batch(calls: &[(&str, &str)]) -> Value {
     reply
 }
 
+fn assert_web_inventory_matches_request(request: &Value) {
+    use std::collections::BTreeSet;
+    let supplied: BTreeSet<_> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    let system = request["messages"][0]["content"].as_str().unwrap();
+    let names = system
+        .lines()
+        .find_map(|line| line.strip_prefix("you MAY call: "))
+        .unwrap();
+    let advertised: BTreeSet<_> = names
+        .split_once(" when a request offers them")
+        .unwrap()
+        .0
+        .split(", ")
+        .collect();
+    assert_eq!(supplied, advertised);
+    for definition in request["tools"].as_array().unwrap() {
+        let function = &definition["function"];
+        let name = function["name"].as_str().unwrap();
+        let description = function["description"].as_str().unwrap();
+        let entry = format!("- {name}: {description}");
+        assert!(system.lines().any(|line| line == entry));
+    }
+}
+
 /// #772 typed selection (`web.typed_selection: true`): each listed row carries
 /// a server-issued candidate id, and `web_select` `read` reads only the URL
 /// that id names. An id no listing this turn gave (invented, or from an
@@ -4021,6 +4078,7 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
         .iter()
         .map(|t| t["function"]["name"].as_str().unwrap().to_string())
         .collect();
+    assert_web_inventory_matches_request(&first);
     assert!(offered.contains(&"web_select".to_string()), "{offered:?}");
     let tools = reply["web_tools"].as_array().expect("web tools ran");
     assert_eq!(tools[0]["result"]["results"][0]["candidate"], "c1", "{reply}");
@@ -4054,7 +4112,9 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
     model.set_reply(common::ok_reply("Plain.", 20, 3));
     let (status, _) = s.post_json("/api/chat", json!({"message":"What is listed?"})).await;
     assert_eq!(status, 200);
-    let tools = model.last_request().unwrap()["tools"].to_string();
+    let request = model.last_request().unwrap();
+    assert_web_inventory_matches_request(&request);
+    let tools = request["tools"].to_string();
     assert!(tools.contains("web_search") && !tools.contains("web_select"), "{tools}");
     task.abort();
 }

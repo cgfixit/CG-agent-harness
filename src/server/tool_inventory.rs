@@ -1,7 +1,7 @@
 //! Chat-callable tool inventory for prompt composition and the chat tool path.
 //!
 //! This is not `GET /api/tools` / `HARNESS_SURFACES` and not `src/llm/inventory.rs`.
-//! Names come from the same pair `chat_web::tools()` exposes: `web_search`, `web_fetch`.
+//! Names come from the web tool definitions available for this mode and configuration.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -37,7 +37,11 @@ static URL_READ_DENIAL_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 
 /// Names are derived from the definitions actually supplied to the model.
 pub fn chat_callable_names(mode: impl Into<super::sessions::GoalWebMode>) -> BTreeSet<String> {
-    super::chat_web::tools_for(mode.into())
+    names_from_definitions(&super::chat_web::offered_tools(mode.into(), false))
+}
+
+pub(super) fn names_from_definitions(definitions: &[serde_json::Value]) -> BTreeSet<String> {
+    definitions
         .iter()
         .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
         .collect()
@@ -45,8 +49,12 @@ pub fn chat_callable_names(mode: impl Into<super::sessions::GoalWebMode>) -> BTr
 
 /// Prompt block for this turn. Does not list console HTTP adapters.
 pub fn available_tools_markdown(mode: impl Into<super::sessions::GoalWebMode>) -> String {
-    let mode = mode.into();
-    let names = chat_callable_names(mode);
+    available_web_tools_markdown(mode.into(), false)
+}
+
+pub(super) fn available_web_tools_markdown(mode: super::sessions::GoalWebMode, typed_selection: bool) -> String {
+    let definitions = super::chat_web::offered_tools(mode, typed_selection);
+    let names = names_from_definitions(&definitions);
     let mut out = String::from(
         "## Harness capabilities (application contract)\n\
 You have no filesystem, shell, gh, account or policy-editing tools in this chat.",
@@ -59,7 +67,7 @@ You have no filesystem, shell, gh, account or policy-editing tools in this chat.
 When a request offers none, answer without them and claim no web result.",
         );
         out.push('\n');
-        for tool in super::chat_web::tools_for(mode) {
+        for tool in definitions {
             let function = &tool["function"];
             if let (Some(name), Some(description)) = (function["name"].as_str(), function["description"].as_str()) {
                 out.push_str(&format!("\n- {name}: {description}"));
@@ -95,7 +103,9 @@ fn tool_from_access_phrase(phrase: &str) -> Option<&'static str> {
         .trim()
         .trim_end_matches([',', ';', '!', '?'])
         .to_ascii_lowercase();
-    if p.contains("web_search") || p.contains("web search") {
+    if p.contains("web_select") {
+        Some("web_select")
+    } else if p.contains("web_search") || p.contains("web search") {
         Some("web_search")
     } else if p.contains("web_fetch") || p.contains("web fetch") {
         Some("web_fetch")

@@ -1,5 +1,4 @@
-//! #772 baseline corpus shape. While the corpus is a proposal no label exists;
-//! once frozen, a sha256 pin replaces the second test, as for d7/corpus.json.
+//! Frozen #772 scoring corpus. A changed question or label requires a new version and baseline.
 //! The provenance matrix names, per read path, the test that locks it.
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -221,17 +220,28 @@ fn the_corpus_is_six_investigations_and_six_forecasts_covering_every_required_ca
 }
 
 #[test]
-fn a_proposal_carries_no_label_and_no_approval() {
+fn approved_labels_pin_the_prompts_and_each_point_has_a_source() {
+    let expected = "e7daa499c1af15a5becf0af33c2dbc2ee2069fbb09bd630876240ca675026ccb"; // DevSkim: ignore DS173237 because this is the approved fixture's SHA-256.
+    assert_eq!(cgagentharness::common::sha256_hex(CORPUS), expected);
     let corpus = corpus();
-    assert!(corpus["status"].as_str().expect("status").starts_with("proposal"));
+    assert_eq!(corpus["version"], 1);
+    assert_eq!(corpus["status"], "operator-approved");
     assert_eq!(corpus["model"]["context"], 32768);
+    assert_eq!(corpus["approval"]["forecast_cutoff"], "2026-02-28");
     for q in corpus["questions"].as_array().expect("questions") {
-        assert_eq!(q["label_status"], "unlabeled", "{}", q["id"]);
-        assert!(
-            q["label"].is_null(),
-            "{}: labels come from an independent labeler",
-            q["id"]
-        );
+        let label = &q["label"];
+        assert_eq!(q["label_status"], "approved");
+        assert_eq!(label["operator_verified"], true);
+        assert_eq!(label["drafting_model"], "gpt-6.2-astra");
+        let points = label["points"].as_array().expect("scoring points");
+        assert_eq!(points.len(), 4, "{}", q["id"]);
+        for point in points {
+            assert!(point["criterion"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(point["evidence"]["quote"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(point["evidence"]["source"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("https://")));
+        }
     }
 }
 

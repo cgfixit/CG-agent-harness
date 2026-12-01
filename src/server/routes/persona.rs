@@ -539,6 +539,7 @@ pub async fn preview(
                 crate::server::structured_memory_suggest::Source::Coding,
             ),
         chat_web_mode,
+        typed_selection: state.web.limits.typed_selection,
         web_enabled: settings.web_enabled,
         attachment_fence: Some(attachment_fence.as_str()),
         live_state: live_block.as_deref(),

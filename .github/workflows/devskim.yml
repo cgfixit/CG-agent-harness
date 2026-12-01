@@ -41,6 +41,13 @@ jobs:
           # loopback-only by design. Code checks enforce that (bind and resolver
           # assertions, LOOPBACK_HOSTS guards), not this text match.
           exclude-rules: DS162092
+          # The default globs stay. The approved research-baseline corpus is
+          # frozen prose pinned by its SHA-256 (tests/research_baseline_corpus.rs),
+          # so it cannot take an inline suppression: any byte change re-opens
+          # the approval. DS117838's pattern (secret|license|key|pass).*[a-f0-9]{30,}
+          # matches the word "passage" followed by a public World Bank document
+          # ID (hex digits only), not a credential. Only that one file is skipped.
+          ignore-globs: "**/.git/**,**/bin/**,**/tests/fixtures/research-baseline/corpus.json"
 
       - name: Save DevSkim SARIF
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

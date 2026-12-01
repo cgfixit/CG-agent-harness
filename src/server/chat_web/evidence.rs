@@ -36,24 +36,36 @@ pub(crate) struct RunEvidence {
 }
 
 impl RunEvidence {
+    pub(crate) fn has_revision_passages(&self, goal: &str) -> bool {
+        !self.receipts.is_empty() && Comparison::for_goal(goal).is_some_and(Comparison::uses_verbatim_answer)
+    }
+
     pub(super) fn remember(&mut self, delivered: &[Passage], comparison: Option<Comparison<'_>>) {
         let Some(first) = delivered.first() else { return };
-        if !self
+        // Both lists are kept in recency order and evicted from the front. A
+        // page or passage delivered again moves to the back, as a new one
+        // does: left in its first slot, the passage a run had just been
+        // handed twice was the first one dropped.
+        let known = self
             .receipts
             .iter()
-            .any(|r| r.url == first.url && r.content_hash == first.content_hash)
-        {
-            self.receipts.retain(|r| r.url != first.url);
-            self.receipts.push(Receipt {
-                url: first.url.clone(),
-                content_hash: first.content_hash.clone(),
-                passages: Vec::new(),
-            });
-            if self.receipts.len() > 9 {
-                self.receipts.remove(0);
+            .position(|r| r.url == first.url && r.content_hash == first.content_hash);
+        let receipt = match known {
+            Some(index) => self.receipts.remove(index),
+            None => {
+                self.receipts.retain(|r| r.url != first.url);
+                Receipt {
+                    url: first.url.clone(),
+                    content_hash: first.content_hash.clone(),
+                    passages: Vec::new(),
+                }
             }
+        };
+        self.receipts.push(receipt);
+        if self.receipts.len() > 9 {
+            self.receipts.remove(0);
         }
-        let receipt = self.receipts.iter_mut().find(|r| r.url == first.url).unwrap();
+        let receipt = self.receipts.last_mut().expect("the receipt was just pushed");
         let event = comparison.and_then(|c| c.event).map(str::to_ascii_lowercase);
         let anchors: Vec<_> = comparison
             .into_iter()
@@ -64,25 +76,25 @@ impl RunEvidence {
         for (rank, passage) in delivered.iter().enumerate() {
             let wanted_anchor = anchors.contains(&&passage.id)
                 || comparison.is_some_and(|c| c.disclosure && c.publication_notice && c.event.is_none())
-                    && passage.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS
+                    && (passage.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS
+                        || describes_capacity(&passage.text))
                     && super::revision_answer::mentions_collaboration(&passage.text.to_ascii_lowercase());
-            if let Some(saved) = receipt.passages.iter_mut().find(|p| p.id == passage.id) {
-                saved.best_rank = saved.best_rank.min(rank);
-                if !saved.anchor && wanted_anchor && anchor_count < 2 {
-                    saved.anchor = true;
-                    anchor_count += 1;
-                }
-            } else {
-                let anchor = wanted_anchor && anchor_count < 2;
-                anchor_count += usize::from(anchor);
-                receipt.passages.push(RetainedPassage {
+            let mut saved = match receipt.passages.iter().position(|p| p.id == passage.id) {
+                Some(index) => receipt.passages.remove(index),
+                None => RetainedPassage {
                     id: passage.id.clone(),
                     start: passage.start,
                     end: passage.end,
                     best_rank: rank,
-                    anchor,
-                });
+                    anchor: false,
+                },
+            };
+            saved.best_rank = saved.best_rank.min(rank);
+            if !saved.anchor && wanted_anchor && anchor_count < 2 {
+                saved.anchor = true;
+                anchor_count += 1;
             }
+            receipt.passages.push(saved);
         }
         if comparison.is_some() && event.is_none() {
             // A later low-ranked result should not replace an earlier focus.
@@ -206,6 +218,10 @@ impl<'a> From<&Query<'a>> for Query<'a> {
 }
 
 fn has_publication_date(passage: &Passage) -> bool {
+    passage.text.lines().any(is_publication_date_line)
+}
+
+pub(super) fn is_publication_date_line(line: &str) -> bool {
     use std::sync::LazyLock;
     static DATE: LazyLock<regex::Regex> = LazyLock::new(|| {
         let month = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
@@ -218,7 +234,7 @@ fn has_publication_date(passage: &Passage) -> bool {
         ))
         .expect("publication date pattern")
     });
-    DATE.is_match(&passage.text)
+    DATE.is_match(line)
 }
 
 fn states_probability(passage: &Passage, event: &str) -> bool {
@@ -294,7 +310,11 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
 // complete source sentence in one existing slot, with offsets bound to the cache.
 fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
     let slice = text.get(start..end)?;
-    if slice.is_empty() || slice.chars().count() > super::revision_answer::MAX_EXCERPT_CHARS {
+    let length = slice.chars().count();
+    if slice.is_empty()
+        || length > crate::server::retrieval_ranking::CHUNK_CHARS
+        || (length > super::revision_answer::MAX_EXCERPT_CHARS && !describes_capacity(slice))
+    {
         return None;
     }
     let mut passage = available.iter().find(|p| p.start <= start && start < p.end)?.clone();
@@ -306,8 +326,22 @@ fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize)
     Some(passage)
 }
 
+fn describes_capacity(sentence: &str) -> bool {
+    let lower = sentence.to_ascii_lowercase();
+    [
+        "private capacity",
+        "personal capacity",
+        "independent capacity",
+        "independent expert",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
 fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, available: &[Passage]) {
     let mut start = 0;
+    let mut previous_sentence = 0;
+    let mut capacity_start = None;
     for (offset, ch) in text.char_indices() {
         let end = offset + ch.len_utf8();
         if ch == '.' {
@@ -326,10 +360,21 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
             {
                 let trimmed = candidate.trim();
                 let begin = start + candidate.len() - candidate.trim_start().len();
-                if let Some(passage) = sentence_passage(text, available, begin, begin + trimmed.len()) {
+                if trimmed.chars().count() > super::revision_answer::MAX_EXCERPT_CHARS {
+                    previous_sentence = begin;
+                    start = end;
+                    continue;
+                }
+                let finish = begin + trimmed.len();
+                // A capacity qualifier often refers to the actor in its preceding sentence.
+                // Retain that contiguous context when it fits in a single normal passage.
+                let passage = capacity_start
+                    .and_then(|from| sentence_passage(text, available, from, finish))
+                    .or_else(|| sentence_passage(text, available, begin, finish));
+                if let Some(passage) = passage {
                     // Never present a fragment as a complete quote.
                     if trimmed.ends_with(['.', '!', '?']) {
-                        if selected.iter().any(|p| p.text.contains(trimmed)) {
+                        if selected.iter().any(|p| p.text.contains(&passage.text)) {
                             return;
                         }
                         if selected.len() < 3 {
@@ -340,6 +385,15 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
                         return;
                     }
                 }
+            }
+            if ch == '\n' {
+                capacity_start = None;
+                previous_sentence = end;
+            } else {
+                if describes_capacity(candidate) {
+                    capacity_start = Some(previous_sentence);
+                }
+                previous_sentence = start + candidate.len() - candidate.trim_start().len();
             }
             start = end;
         }
@@ -503,6 +557,21 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn reported_completion_needs_a_publication_revision_and_delivered_evidence() {
+        let question = "What did the journal later add to the original notice?";
+        let mut evidence = RunEvidence::default();
+        evidence.searched(question);
+        assert!(!evidence.has_revision_passages(question));
+        let page = revision_page(
+            "https://example.org/notice",
+            "The journal corrected the affiliation.".into(),
+        );
+        evidence.remember(&passages(&page, &crate::server::web_policy::Policy::empty()), None);
+        assert!(evidence.has_revision_passages(question));
+        assert!(!evidence.has_revision_passages("What was the article about?"));
+    }
+
     fn revision_chunk(body: &str, boundary: &str) -> String {
         let padding = " ".repeat(1200 - body.len() - boundary.len());
         format!("{body}{padding}{boundary}")
@@ -574,6 +643,21 @@ mod tests {
         web.cache_page(&revision_page(url, format!("{} Later version.", page.text)), None)
             .unwrap();
         assert!(run.restore(&web).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn retained_disclosure_includes_nearby_actor_and_personal_capacity() {
+        let role = "Ira joined the advisory board. This work was undertaken in a personal capacity.";
+        let collaboration = "The institute collaborates with the municipal archive.";
+        let page = revision_page("https://example.com/notice", format!("Notice. {role} {collaboration}"));
+        let chunks = passages(&page, &crate::server::web_policy::Policy::empty());
+        let mut selected = Vec::new();
+        include_disclosure_sentence(&mut selected, &page.text, &chunks);
+        let [p] = selected.as_slice() else {
+            panic!("expected one disclosure passage")
+        };
+        assert_eq!(p.text, format!("{role} {collaboration}"));
+        assert_eq!(page.text.get(p.start..p.end), Some(p.text.as_str()));
     }
 
     #[test]
@@ -656,6 +740,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Retention is by recency. A passage a later read delivers again is as
+    /// recent as a new one, so it outlives a passage that read left out. It
+    /// used to keep its first slot and be evicted first.
+    #[test]
+    fn a_passage_delivered_again_outlives_one_the_later_read_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/report";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let text = format!(
+            "{}{}{}{}Section five closes the report.",
+            revision_chunk("Section one states the finding.", "\n"),
+            revision_chunk("Section two gives the method.", "\n"),
+            revision_chunk("Section three lists the data.", "\n"),
+            revision_chunk("Section four names the limits.", "\n"),
+        );
+        let page = revision_page(url, text);
+        web.cache_page(&page, None).unwrap();
+        let available = passages(&page, &web.policy().unwrap());
+        assert_eq!(available.len(), 5);
+        let mut run = RunEvidence::default();
+        run.remember(&[0, 1, 2].map(|index| available[index].clone()), None);
+        run.remember(&[0, 3, 4].map(|index| available[index].clone()), None);
+        let (restored, _) = run.restore(&web).unwrap();
+        assert_eq!(
+            restored.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            [0, 3, 4].map(|index| available[index].id.as_str()),
+            "the three passages the latest read delivered"
+        );
+    }
+
+    /// The same at the page level: a page read again keeps its place ahead of
+    /// pages not read since, when a tenth page needs a slot.
+    #[test]
+    fn a_page_read_again_outlives_pages_not_read_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        web.allow_rule("https://example.com/*", "notices", &[], true).unwrap();
+        let policy = web.policy().unwrap();
+        let first_passage = |index: usize| {
+            let page = revision_page(
+                &format!("https://example.com/page-{index}"),
+                format!("Page {index} states one fact."),
+            );
+            passages(&page, &policy).remove(0)
+        };
+        let mut run = RunEvidence::default();
+        for index in 0..9 {
+            run.remember(&[first_passage(index)], None);
+        }
+        run.remember(&[first_passage(0)], None);
+        run.remember(&[first_passage(9)], None);
+        let kept: Vec<_> = run.receipts.iter().map(|receipt| receipt.url.as_str()).collect();
+        assert_eq!(kept.len(), 9);
+        assert!(kept.contains(&"https://example.com/page-0"), "{kept:?}");
+        assert!(!kept.contains(&"https://example.com/page-1"), "{kept:?}");
     }
 
     #[tokio::test]

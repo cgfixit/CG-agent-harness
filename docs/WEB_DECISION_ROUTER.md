@@ -3,23 +3,22 @@
 ## Routing design
 
 Use `/goal --web off <goal>` to disable web, `fetch` for reads, and
-`all` for search plus reads. Loops inherit the goal's mode, which defaults
-to `web.goal_web_default`. Uploaded notes withhold search until the user asks
-for outside sources. The server enforces authority, provenance and budgets.
+`all` for search plus reads. Loops inherit the goal mode (default `web.goal_web_default`). Uploaded notes
+withhold search until the user requests outside sources. The server enforces authority, provenance and budgets.
 Standalone `/web research` runs separately.
 
-1. Use sufficient local evidence; otherwise search for leads.
-2. Read primary sources with focused queries; identify gaps.
+1. Search when local evidence is insufficient.
+2. Read primary sources and identify gaps.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
 Opt-in typed revision comparisons retain dates and requested probabilities.
-Disclosures can reserve one of three slots for an exact collaboration sentence
-(up to 600 characters), restored only from the same permitted cache snapshot.
-Already-visible sentences keep their surrounding passages. Carryover keeps dates,
-that sentence and focused evidence. Other dated revisions can continue split sentences.
+Disclosures can retain a complete collaboration sentence (600 characters maximum)
+with nearby actor and capacity context in one passage. Restore requires the
+delivered offsets and permitted snapshot. Revision answers can select exact date
+lines. Other dated revisions can continue split sentences.
 
-## Implemented behavior and measured limits
+## Behavior and limits
 
 ### Provider selection
 
@@ -100,36 +99,37 @@ A useful changed batch generates a digest of up to 1,024 tokens before the
 next decision. Invalid digest JSON leaves valid passages and a visible
 failure. Validation binds quotes to supplied passages; quotes above 160
 characters drop their claim. Exact quotes still need semantic review.
-Each run starts empty and retains nine URL/hash references (three passage IDs
-each), sixteen queries and one validated packet. Restore checks permissions,
+Each run starts empty and retains its nine latest URL/hash references (the
+latest three passage IDs each), sixteen queries and one validated packet. Restore checks permissions,
 age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
-The server validates IDs, offered tools and argument structure for the
-entire batch before any send. A field bound or selection wording fails that
-call alone. Calls past the allowance get `WEB_TOOL_LIMIT` as their result
-while earlier ones run. Then, or if every call fails, the model gets a
-tools-off answer attempt. An empty answer
-gets one tools-off retry. The server then reports the outcome itself.
+The server validates IDs, offered tools and argument structure before dispatch.
+Field bounds and selection wording fail per call. If the batch and replies fit
+the token budget, calls within the allowance run and excess calls receive
+`WEB_TOOL_LIMIT`. Overflow or total failure triggers a tools-off answer.
+An empty answer gets one tools-off retry.
 `WEB_FINAL_EMPTY` can count toward loop failure limits when a read
 succeeded. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
-`GOAL_DONE` is a model marker, with no independent proof.
+`GOAL_DONE` reports unverified completion. For opt-in publication revisions with retained passages,
+it requests one tools-off synthesis within the remaining turn and completion limits.
 
 ### Budgets and verification
 
 At the shipped 32,768-token profile, `web.total_tokens` is 28,000,
 `web.evidence_tokens` is 6,000 and `web.chat_tool_calls` is 30.
-The tool loop reserves room for definitions, a reply, restored evidence and
-minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
+Budgets reserve room for offered tools (including opt-in `web_select`), a reply,
+restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
 A truncated digest keeps passages. Opt-in correction answers show quotes or gaps.
+Signer rows select unique spans or quote separate attribution.
 Chronology requests retain both publication-date rows; full inventories report
 missing dates without discarding facts. Affiliation changes require matching
 original/correction sources. Planning and synthesis share the reply cap.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
-reserve one answer turn within their caps. See [config](../assets/config.default.yaml)
-for `when_asked` and `web_select`. Verify the loaded window in [Models](MODELS.md).
+reserve one answer turn within their caps. See [config](../assets/config.default.yaml) for `when_asked` and
+[Models](MODELS.md) for the loaded window.
 Standalone research discovery (shipped 1,200 seconds) and synthesis
 (shipped 1,800 seconds) have separate deadlines; discovery also bounds
 pages, bytes, per-origin reads and time. Account, URL policy and

@@ -126,8 +126,7 @@ impl RuntimeLimits {
             None => (super::compaction::web_total_cap(None), None, configured_reply),
         };
         let reservation = super::compaction::reply_reservation(backend, reply);
-        let tool_tokens =
-            super::compaction::estimate_tokens(&serde_json::to_string(&super::chat_web::tools()).unwrap_or_default());
+        let tool_tokens = super::chat_web::offered_tool_tokens(super::sessions::GoalWebMode::All, web.typed_selection);
         if let Some(warning) = super::compaction::configured_web_budget_warning(
             web.total_tokens,
             ceiling,
