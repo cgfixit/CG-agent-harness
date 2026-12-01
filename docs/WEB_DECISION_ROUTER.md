@@ -14,10 +14,10 @@ Standalone `/web research` runs separately.
    sources.
 
 Opt-in typed revision comparisons retain dates and requested probabilities.
-Disclosures can reserve one of three slots for an exact collaboration sentence
-(up to 600 characters), restored only from the same permitted cache snapshot.
-Already-visible sentences keep their surrounding passages. Carryover keeps dates,
-that sentence and focused evidence. Other dated revisions can continue split sentences.
+Disclosures can retain a complete collaboration sentence (600 characters maximum)
+with nearby actor and capacity context in one passage. Restore requires the
+delivered offsets and permitted snapshot. Revision answers can select exact date
+lines. Other dated revisions can continue split sentences.
 
 ## Implemented behavior and measured limits
 
