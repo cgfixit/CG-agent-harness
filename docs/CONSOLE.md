@@ -37,8 +37,8 @@ See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist run state under `loops/` and recheck the owner per turn.
 Reattach through `/api/loop/status` and `/api/loop/events/{run_id}`.
-A page-driven loop can wait out a bounded rate-limit delay. Server runs
-count a rate-limit response as a failed turn.
+Loops wait out a bounded rate-limit delay; a server run's failed turn
+retries after a doubling pause.
 Attachment and manual loops are browser-driven. Server loops wait up to
 two hours for a busy model. Ordinary chat refuses busy immediately.
 Restart does not resume loops. To code from a goal use
@@ -219,7 +219,7 @@ or truncated model streams fail. The owner and URL permissions are
 rechecked before evidence delivery. Revocation cannot retract sent text.
 
 `POST /api/chat/cancel` stops a local turn or browser-driven loop turn.
-`POST /api/loop/stop` stops a server run. Closing a chat stream aborts
+`POST /api/loop/stop` stops a server run mid-turn. Closing a chat stream aborts
 its request and releases claims. Client disconnect does not promise
 immediate model-service GPU release. The transport requires a completion
 reason and terminal marker; tool calls validate before network dispatch.
