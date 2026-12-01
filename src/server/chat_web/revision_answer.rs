@@ -1,3 +1,7 @@
+#[path = "revision_answer/affiliation_addition.rs"]
+mod affiliation_addition;
+
+use affiliation_addition::{affiliation_comparison, reported_addition};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
@@ -24,6 +28,7 @@ pub(super) const PLAN_INSTRUCTIONS: &str = concat!(
     "Use kind journal_action for the journal's documented action, author_action for each distinct ",
     "author action, affiliation_change for a changed affiliation, and correcting_actor when asked ",
     "who applied a change. Use one affiliation_change entry for each old-to-new affiliation. ",
+    "For a reported addition, label that entry as an added affiliation, without inventing an original value. ",
     "Use fact for other entries. Never combine journal and author actions."
 );
 
@@ -51,7 +56,9 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "and states that actor's action. ",
     "For affiliation_original choose the affiliation line from the original article. ",
     "For affiliation_correction choose the line identifying the change from the correction notice. ",
-    "Use result cited for each of those two rows. For an affected author, copy the whole byline ",
+    "Use result cited for each of those two rows. For affiliation_addition_subject and ",
+    "affiliation_addition_value, select the notice sentences naming the person and the added institution. ",
+    "These report an addition, not the original affiliation. For an affected author, copy the whole byline ",
     "with affiliation numbers, or a whole sentence naming the affected author. ",
     "For correcting_actor, use result actor_unstated with excerpt if the wording is passive ",
     "and does not name who made the correction. Do not infer an actor from the byline. ",
@@ -218,6 +225,8 @@ enum FactKind {
     JournalAction,
     AuthorAction,
     AffiliationChange,
+    #[serde(skip)]
+    AffiliationAddition,
     CorrectingActor,
 }
 
@@ -234,6 +243,8 @@ pub(super) struct FactPlan {
     facts: Vec<RequestedFact>,
     #[serde(skip)]
     omitted_dates: Vec<&'static str>,
+    #[serde(skip)]
+    question: String,
 }
 
 impl FactPlan {
@@ -255,8 +266,28 @@ impl FactPlan {
         {
             return None;
         }
+        plan.question = question.into();
+        let addition =
+            !affiliation_comparison(question) && !plan.facts.iter().any(|fact| affiliation_comparison(&fact.label));
+        if addition {
+            for fact in &mut plan.facts {
+                if matches!(fact.kind, FactKind::Fact | FactKind::AffiliationChange)
+                    && mentions_affiliation(&fact.label)
+                    && fact
+                        .label
+                        .to_ascii_lowercase()
+                        .split_whitespace()
+                        .any(|word| matches!(word, "added" | "addition" | "additional"))
+                {
+                    fact.kind = FactKind::AffiliationAddition;
+                }
+            }
+        }
         if mentions_affiliation(question) {
-            let mut has_affiliation = plan.facts.iter().any(|f| f.kind == FactKind::AffiliationChange);
+            let mut has_affiliation = plan
+                .facts
+                .iter()
+                .any(|f| matches!(f.kind, FactKind::AffiliationChange | FactKind::AffiliationAddition));
             plan.facts.retain_mut(|fact| {
                 if fact.kind == FactKind::Fact && affiliation_value_label(&fact.label) {
                     if has_affiliation {
@@ -386,6 +417,9 @@ impl FactPlan {
             if fact.kind == FactKind::AffiliationChange {
                 rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "affiliation_original"}));
                 rows.push(serde_json::json!({"id": id + 1, "fact": index + 1, "label": fact.label, "kind": "affiliation_correction"}));
+            } else if fact.kind == FactKind::AffiliationAddition {
+                rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "affiliation_addition_subject"}));
+                rows.push(serde_json::json!({"id": id + 1, "fact": index + 1, "label": fact.label, "kind": "affiliation_addition_value"}));
             } else if fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS) {
                 rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "original_declarants"}));
             } else if publication_date_fact(fact) {
@@ -435,6 +469,62 @@ impl FactPlan {
                 continue;
             }
             match (&fact.kind, evidence) {
+                (FactKind::AffiliationAddition, evidence) => {
+                    let next = answer
+                        .as_ref()
+                        .and_then(|answer| answer.unique_row(next_id).and_then(parse_evidence));
+                    next_id += 1;
+                    let selections = [evidence, next]
+                        .into_iter()
+                        .map(|evidence| match evidence {
+                            Some(FactEvidence::Cited {
+                                excerpt,
+                                attribution: None,
+                            }) => Some(Some(excerpt)),
+                            Some(FactEvidence::Gap) => Some(None),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>();
+                    if let Some(selections) = selections {
+                        let selections: Vec<_> = selections.into_iter().flatten().collect();
+                        let subjects: Vec<_> = self
+                            .prompt()
+                            .as_array()
+                            .expect("fact rows")
+                            .iter()
+                            .filter(|row| {
+                                matches!(
+                                    row["label"].as_str(),
+                                    Some(
+                                        "author whose record changed"
+                                            | "affected author"
+                                            | "author with corrected affiliation"
+                                    )
+                                )
+                            })
+                            .filter_map(|row| {
+                                answer
+                                    .as_ref()?
+                                    .unique_row(row["id"].as_u64()? as usize)
+                                    .and_then(parse_evidence)
+                            })
+                            .filter_map(|evidence| match evidence {
+                                FactEvidence::Cited {
+                                    excerpt,
+                                    attribution: None,
+                                } => Some(excerpt),
+                                _ => None,
+                            })
+                            .collect();
+                        if let Some(excerpt) = reported_addition(&selections, &subjects, &self.question, shown) {
+                            if let Some(verified) = verify(&excerpt, shown) {
+                                reply.push_str("Reported addition in the correction notice\n\n");
+                                verified.write(&mut reply, &excerpt);
+                                continue;
+                            }
+                        }
+                    }
+                }
                 (FactKind::AffiliationChange, evidence) => {
                     let next = answer
                         .as_ref()
@@ -807,7 +897,7 @@ fn ends_sentence(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn passage(text: &str, start: usize) -> Passage {
+    pub(super) fn passage(text: &str, start: usize) -> Passage {
         Passage {
             id: format!("test-{start}"),
             source_id: "original-source".into(),
