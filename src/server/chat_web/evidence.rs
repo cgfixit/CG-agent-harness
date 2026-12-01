@@ -38,22 +38,30 @@ pub(crate) struct RunEvidence {
 impl RunEvidence {
     pub(super) fn remember(&mut self, delivered: &[Passage], comparison: Option<Comparison<'_>>) {
         let Some(first) = delivered.first() else { return };
-        if !self
+        // Both lists are kept in recency order and evicted from the front. A
+        // page or passage delivered again moves to the back, as a new one
+        // does: left in its first slot, the passage a run had just been
+        // handed twice was the first one dropped.
+        let known = self
             .receipts
             .iter()
-            .any(|r| r.url == first.url && r.content_hash == first.content_hash)
-        {
-            self.receipts.retain(|r| r.url != first.url);
-            self.receipts.push(Receipt {
-                url: first.url.clone(),
-                content_hash: first.content_hash.clone(),
-                passages: Vec::new(),
-            });
-            if self.receipts.len() > 9 {
-                self.receipts.remove(0);
+            .position(|r| r.url == first.url && r.content_hash == first.content_hash);
+        let receipt = match known {
+            Some(index) => self.receipts.remove(index),
+            None => {
+                self.receipts.retain(|r| r.url != first.url);
+                Receipt {
+                    url: first.url.clone(),
+                    content_hash: first.content_hash.clone(),
+                    passages: Vec::new(),
+                }
             }
+        };
+        self.receipts.push(receipt);
+        if self.receipts.len() > 9 {
+            self.receipts.remove(0);
         }
-        let receipt = self.receipts.iter_mut().find(|r| r.url == first.url).unwrap();
+        let receipt = self.receipts.last_mut().expect("the receipt was just pushed");
         let event = comparison.and_then(|c| c.event).map(str::to_ascii_lowercase);
         let anchors: Vec<_> = comparison
             .into_iter()
@@ -66,23 +74,22 @@ impl RunEvidence {
                 || comparison.is_some_and(|c| c.disclosure && c.publication_notice && c.event.is_none())
                     && passage.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS
                     && super::revision_answer::mentions_collaboration(&passage.text.to_ascii_lowercase());
-            if let Some(saved) = receipt.passages.iter_mut().find(|p| p.id == passage.id) {
-                saved.best_rank = saved.best_rank.min(rank);
-                if !saved.anchor && wanted_anchor && anchor_count < 2 {
-                    saved.anchor = true;
-                    anchor_count += 1;
-                }
-            } else {
-                let anchor = wanted_anchor && anchor_count < 2;
-                anchor_count += usize::from(anchor);
-                receipt.passages.push(RetainedPassage {
+            let mut saved = match receipt.passages.iter().position(|p| p.id == passage.id) {
+                Some(index) => receipt.passages.remove(index),
+                None => RetainedPassage {
                     id: passage.id.clone(),
                     start: passage.start,
                     end: passage.end,
                     best_rank: rank,
-                    anchor,
-                });
+                    anchor: false,
+                },
+            };
+            saved.best_rank = saved.best_rank.min(rank);
+            if !saved.anchor && wanted_anchor && anchor_count < 2 {
+                saved.anchor = true;
+                anchor_count += 1;
             }
+            receipt.passages.push(saved);
         }
         if comparison.is_some() && event.is_none() {
             // A later low-ranked result should not replace an earlier focus.
@@ -656,6 +663,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Retention is by recency. A passage a later read delivers again is as
+    /// recent as a new one, so it outlives a passage that read left out. It
+    /// used to keep its first slot and be evicted first.
+    #[test]
+    fn a_passage_delivered_again_outlives_one_the_later_read_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/report";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let text = format!(
+            "{}{}{}{}Section five closes the report.",
+            revision_chunk("Section one states the finding.", "\n"),
+            revision_chunk("Section two gives the method.", "\n"),
+            revision_chunk("Section three lists the data.", "\n"),
+            revision_chunk("Section four names the limits.", "\n"),
+        );
+        let page = revision_page(url, text);
+        web.cache_page(&page, None).unwrap();
+        let available = passages(&page, &web.policy().unwrap());
+        assert_eq!(available.len(), 5);
+        let mut run = RunEvidence::default();
+        run.remember(&[0, 1, 2].map(|index| available[index].clone()), None);
+        run.remember(&[0, 3, 4].map(|index| available[index].clone()), None);
+        let (restored, _) = run.restore(&web).unwrap();
+        assert_eq!(
+            restored.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            [0, 3, 4].map(|index| available[index].id.as_str()),
+            "the three passages the latest read delivered"
+        );
+    }
+
+    /// The same at the page level: a page read again keeps its place ahead of
+    /// pages not read since, when a tenth page needs a slot.
+    #[test]
+    fn a_page_read_again_outlives_pages_not_read_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        web.allow_rule("https://example.com/*", "notices", &[], true).unwrap();
+        let policy = web.policy().unwrap();
+        let first_passage = |index: usize| {
+            let page = revision_page(
+                &format!("https://example.com/page-{index}"),
+                format!("Page {index} states one fact."),
+            );
+            passages(&page, &policy).remove(0)
+        };
+        let mut run = RunEvidence::default();
+        for index in 0..9 {
+            run.remember(&[first_passage(index)], None);
+        }
+        run.remember(&[first_passage(0)], None);
+        run.remember(&[first_passage(9)], None);
+        let kept: Vec<_> = run.receipts.iter().map(|receipt| receipt.url.as_str()).collect();
+        assert_eq!(kept.len(), 9);
+        assert!(kept.contains(&"https://example.com/page-0"), "{kept:?}");
+        assert!(!kept.contains(&"https://example.com/page-1"), "{kept:?}");
     }
 
     #[tokio::test]
