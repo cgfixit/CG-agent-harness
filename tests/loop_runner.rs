@@ -641,6 +641,11 @@ async fn a_busy_model_makes_a_loop_turn_wait_not_fail() {
     let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
     let waiting = loop_status(&s, &run_id).await;
+    assert_eq!(
+        waiting["reason"],
+        "Waiting for the local model to become available. This run will continue automatically."
+    );
+    assert_eq!(s.get_json("/api/status").await.1["measuring_model_speed"], false);
     assert_eq!(waiting["state"], "running", "{waiting}");
     assert_eq!(waiting["stats"]["consecutive_failures"], 0, "{waiting}");
     assert_eq!(
@@ -666,7 +671,11 @@ async fn a_busy_model_makes_a_loop_turn_wait_not_fail() {
         )
         .await;
     let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    wait_for(&s, &run_id, "visible measurement wait", |run| {
+        run["reason"] == "Waiting for model speed measurement. This run will continue automatically."
+    })
+    .await;
+    assert_eq!(s.get_json("/api/status").await.1["measuring_model_speed"], true);
     let (status, stopped) = s.post_json("/api/loop/stop", json!({"run_id": run_id})).await;
     assert_eq!(status, 200, "{stopped}");
     let run = wait_for(&s, &run_id, "stop during the wait", |run| run["state"] == "stopped").await;

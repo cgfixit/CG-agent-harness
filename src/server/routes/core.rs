@@ -109,6 +109,7 @@ pub async fn status(
                 && settings.selected_model != state.cfg.str_or("models.local_llm.model", &state.backend.model).trim(),
             "provider": state.provider_for(&model),
             "model_status": model_status,
+            "measuring_model_speed": !cloud && state.generation_gate.owner() == crate::server::model_limits::TUNE_OWNER,
             // Compatibility field: `security.api_key_optional` is never read (INVARIANTS.md).
             "api_key_optional": true,
             "base_url": if cloud { Value::Null } else { json!(state.backend.base_url) },

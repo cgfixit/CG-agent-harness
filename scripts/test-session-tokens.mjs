@@ -27,6 +27,7 @@ vm.runInContext(html.slice(html.indexOf('async function refreshStatus()'), html.
 ctx.applyLoopConfig = () => {};
 ctx.refreshStyle = async () => {};
 ctx.paintStyle = () => {};
+const refreshReadiness = ctx.refreshReadiness;
 ctx.refreshReadiness = async () => {};
 await ctx.refreshStatus();
 assert.equal($('hTokens').textContent, '0', 'new session must not display the all-session aggregate');
@@ -62,3 +63,23 @@ for (const boundary of ['switch','completion','logout','newer refresh']) {
   assert.equal($('hTokens').textContent, ['switch','logout'].includes(boundary) ? '0' : '42', boundary+' must invalidate late usage');
 }
 console.log('session tokens: selected tally, zero, unavailable, switch, completion, logout and stale refresh passed');
+
+// A busy measurement must appear even before the independent web probe returns.
+// A newer status must not be overwritten when that original request finishes.
+const pendingWeb = deferred();
+const requested = [];
+ctx.api = path => { requested.push(path); return pendingWeb.promise; };
+const local = {model:'fixture', provider:'ollama', base_url:'local-fixture'};
+const measuring = refreshReadiness({...local, measuring_model_speed:true});
+assert.equal($('hModelV').textContent, '· measuring speed');
+assert.deepEqual(requested, ['/api/web']);
+ctx.api = async path => path === '/api/ollama/inventory'
+  ? {configured_state:'installed', configured_model:'fixture', endpoint:'local-fixture'} : undefined;
+await refreshReadiness({...local, measuring_model_speed:false});
+pendingWeb.resolve(undefined); await measuring;
+assert.equal($('hModelV').textContent, '· ready');
+await refreshReadiness({model:'remote', provider:'fixture', base_url:null, measuring_model_speed:true});
+assert.equal($('hModelV').textContent, '· cloud');
+await refreshReadiness({});
+assert.equal($('hModelV').textContent, '· sign in');
+console.log('model readiness: measurement, release, stale response, cloud and signed-out states passed');

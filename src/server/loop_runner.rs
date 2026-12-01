@@ -77,9 +77,32 @@ async fn wait_for_model(
     state: &crate::server::state::AppState,
     cancel: &CancellationToken,
     limit: std::time::Duration,
+    run_id: &str,
 ) -> std::result::Result<(), BusyWait> {
     let started = tokio::time::Instant::now();
-    while state.generation_gate.is_held() {
+    let mut previous = "";
+    loop {
+        let holder = state.generation_gate.busy_owner();
+        // Only the reason category is visible to the run owner. A holder can
+        // identify another session and must never appear in the status or SSE.
+        let reason = match holder.as_deref() {
+            None => "",
+            Some(super::model_limits::TUNE_OWNER) => {
+                "Waiting for model speed measurement. This run will continue automatically."
+            }
+            _ => "Waiting for the local model to become available. This run will continue automatically.",
+        };
+        if reason != previous {
+            let mut runs = state.loops.runs.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = runs.get_mut(run_id) {
+                entry.run.reason = reason.to_owned();
+                let _ = entry.events.send(json!({"type":"state","run": entry.run}));
+            }
+            previous = reason;
+        }
+        if holder.is_none() {
+            return Ok(());
+        }
         if started.elapsed() >= limit {
             return Err(BusyWait::TimedOut);
         }
@@ -89,7 +112,6 @@ async fn wait_for_model(
             _ = tokio::time::sleep(MODEL_BUSY_POLL) => {}
         }
     }
-    Ok(())
 }
 
 /// Web tool codes that refuse the same way on every later turn (console
@@ -721,7 +743,7 @@ async fn run_turns(
             finish(&state, &run_id, run, LoopRunState::Done, reason, &events, &dir).await;
             return;
         }
-        match wait_for_model(&state, &cancel, MODEL_BUSY_WAIT).await {
+        match wait_for_model(&state, &cancel, MODEL_BUSY_WAIT, &run_id).await {
             Ok(()) => {}
             Err(BusyWait::Stopped) => {
                 finish(
