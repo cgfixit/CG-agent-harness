@@ -17,7 +17,7 @@ image="$(grep -oE 'rhysd/actionlint:[0-9.]+@sha256:[0-9a-f]{64}' .github/workflo
 [[ -n "$image" ]] || { echo "lint-workflows: no actionlint pin in workflow-lint.yml" >&2; exit 3; }
 actionlint_version="${image#rhysd/actionlint:}"; actionlint_version="${actionlint_version%%@*}"
 # The release zizmorcore/zizmor-action hash-locks; move it with that pin.
-zizmor_version="${ZIZMOR_VERSION:-1.31.1}"
+zizmor_version="${ZIZMOR_VERSION:-1.33.1}"
 
 rc=0
 echo "== actionlint ${actionlint_version}"
