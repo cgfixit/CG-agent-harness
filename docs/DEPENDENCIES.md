@@ -12,8 +12,8 @@ installed Google Chrome. The daily advisory workflow audits the npm lock.
   `ordered-float` 5.4 is held by Rust 1.89. Check the target lock before
   treating newer major versions as drift. Keep provider/runtime upgrades
   separate from version refreshes.
-- `rmcp` is exactly pinned at 3.9.0. Desktop Tauri is pinned at 2.12.4.
-  Desktop `tauri-utils` 2.10.2 uses ICU for `urlpattern`.
+- `rmcp` is exactly pinned at 3.9.0. Desktop Tauri is pinned at 2.12.7.
+  Desktop `tauri-utils` 2.10.4 uses ICU for `urlpattern`.
   Keep `cargo tree` free of Git sources and retired `unic-*` crates. Linux-only
   GTK3 dependencies `glib` and `proc-macro-error` are absent from both
   shipped Apple target graphs. Keep desktop deny ignores empty.
