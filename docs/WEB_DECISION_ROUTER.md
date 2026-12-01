@@ -3,13 +3,12 @@
 ## Routing design
 
 Use `/goal --web off <goal>` to disable web, `fetch` for reads, and
-`all` for search plus reads. Loops inherit the goal's mode, which defaults
-to `web.goal_web_default`. Uploaded notes withhold search until the user asks
-for outside sources. The server enforces authority, provenance and budgets.
+`all` for search plus reads. Loops inherit the goal mode (default `web.goal_web_default`). Uploaded notes
+withhold search until the user requests outside sources. The server enforces authority, provenance and budgets.
 Standalone `/web research` runs separately.
 
-1. Use sufficient local evidence; otherwise search for leads.
-2. Read primary sources with focused queries; identify gaps.
+1. Search when local evidence is insufficient.
+2. Read primary sources and identify gaps.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
@@ -19,7 +18,7 @@ with nearby actor and capacity context in one passage. Restore requires the
 delivered offsets and permitted snapshot. Revision answers can select exact date
 lines. Other dated revisions can continue split sentences.
 
-## Implemented behavior and measured limits
+## Behavior and limits
 
 ### Provider selection
 
