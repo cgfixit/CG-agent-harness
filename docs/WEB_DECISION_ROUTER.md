@@ -120,6 +120,7 @@ The tool loop reserves room for definitions, a reply, restored evidence and
 minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
 A truncated digest keeps passages. Opt-in correction answers show quotes or gaps.
+Signer rows select unique spans or quote separate attribution.
 Chronology requests retain both publication-date rows; full inventories report
 missing dates without discarding facts. Affiliation changes require matching
 original/correction sources. Planning and synthesis share the reply cap.

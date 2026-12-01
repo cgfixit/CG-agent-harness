@@ -36,12 +36,11 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "For a publication_date entry, select the correct document's marked publication_date_line with ",
     "{\"id\":1,\"result\":\"date_line\",\"passage\":\"S1\"}. The server copies the line exactly. ",
     "If it has no marked line, use an exact cited excerpt or gap. ",
-    "For original_declarants, cite the complete sentence identifying the authors and their number, ",
-    "with the next sentence if it explains what those authors declared. An invitation or a bare we-statement ",
-    "does not identify the original declarants. Use gap if the displayed sources do not identify them. ",
-    "For a collective declaration, name and count the original declarants when documented. ",
-    "Cite the original statement and include a second excerpt under attribution that identifies ",
-    "the group as making it. Look for the notice's description of the original signers and declaration. ",
+    "For original_declarants, select the passage marked original_declarant_context with ",
+    "{\"id\":1,\"result\":\"declarant_context\",\"passage\":\"S2\"}. The server copies the linked authorship ",
+    "and declaration from the source. Without a marker use an exact declaration plus separate ",
+    "attribution identifying its makers, or gap. For the original statement ",
+    "itself cite the authors' declaration. ",
     "For a capacity or role, include the preceding sentence naming the person if the qualifier ",
     "uses a pronoun or refers to this work. A cited row may include \"attribution\":{\"id\":\"S2\",",
     "\"quote\":\"Exact source sentence naming the subject.\"} alongside excerpt. ",
@@ -88,6 +87,70 @@ fn publication_line(passage: &Passage) -> Option<&str> {
         .filter(|line| super::evidence::is_publication_date_line(line) && whole_excerpt(&passage.text, line, None));
     let first = lines.next()?;
     lines.all(|line| line == first).then_some(first)
+}
+
+/// A counted group must be the subject of authorship and the following disclosure, or
+/// make the disclosure directly. An invitation addressed to a group establishes neither.
+fn original_declarant_context(shown: &[Passage]) -> Result<Option<(usize, String)>, ()> {
+    static DECLARANTS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let count = r"(?:[1-9][0-9]*|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)";
+        let role = r"(?:authors|co-authors|signers|signatories|experts|researchers|scientists|physicians|editors)";
+        let work = r"(?:letter|correspondence|statement|paper|report|article)";
+        let declaration = r"(?:declared|reported|disclosed)\s+(?:no|their)\s+(?:competing interests?|conflicts? of interest|financial interests?|fees)\.";
+        let date_prefix = r"(?:in\s+(?:[[:alpha:]]+,?\s+)?[12][0-9]{3},\s+)?";
+        let authorship = format!(
+            r"(?:co[- ]?authored|authored|signed|wrote)\s+(?:a|an|the|their)\s+(?:original\s+)?{work}\b(?P<work>[^.!?;\n]{{0,440}})\."
+        );
+        let subject = format!(
+            r"(?:in\s+(?:this|that|their)\s+{work},\s+)?(?:they|(?:the|these)\s+(?:authors|signers|signatories))"
+        );
+        regex::Regex::new(&format!(
+            r"(?i){date_prefix}(?:the\s+)?{count}\s+(?P<group>(?:[[:alpha:]-]+\s+){{0,3}}{role})\s+(?:{authorship}\s+{subject}\s+)?{declaration}"
+        )).expect("collective disclosure pattern")
+    });
+    let mut selected: Option<(usize, String)> = None;
+    for (index, left) in shown.iter().enumerate() {
+        let mut consider = |text: &str, seam: Option<usize>| {
+            for capture in DECLARANTS.captures_iter(text) {
+                let quote = capture.get(0).expect("a complete match").as_str();
+                let ambiguous = capture["group"].split_whitespace().any(|word| {
+                    matches!(
+                        word.to_ascii_lowercase().as_str(),
+                        "and" | "or" | "of" | "for" | "said" | "that"
+                    )
+                }) || capture.name("work").is_some_and(|work| {
+                    work.as_str().split_whitespace().any(|word| {
+                        matches!(
+                            word.to_ascii_lowercase().as_str(),
+                            "signed" | "authored" | "co-authored" | "wrote"
+                        )
+                    })
+                });
+                if !whole_excerpt(text, quote, seam) {
+                    continue;
+                }
+                if ambiguous {
+                    return Err(());
+                }
+                if let Some((previous, old_quote)) = &selected {
+                    if shown[*previous].url != left.url
+                        || shown[*previous].content_hash != left.content_hash
+                        || old_quote != quote
+                    {
+                        return Err(());
+                    }
+                } else {
+                    selected = Some((index, quote.to_owned()));
+                }
+            }
+            Ok(())
+        };
+        consider(&left.text, None)?;
+        for right in shown.iter().filter(|right| contiguous(left, right)) {
+            consider(&format!("{}{}", left.text, right.text), Some(left.text.len()))?;
+        }
+    }
+    Ok(selected)
 }
 
 fn publication_date_fact(fact: &RequestedFact) -> bool {
@@ -323,7 +386,7 @@ impl FactPlan {
             if fact.kind == FactKind::AffiliationChange {
                 rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "affiliation_original"}));
                 rows.push(serde_json::json!({"id": id + 1, "fact": index + 1, "label": fact.label, "kind": "affiliation_correction"}));
-            } else if fact.label == ORIGINAL_DECLARANTS {
+            } else if fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS) {
                 rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "original_declarants"}));
             } else if publication_date_fact(fact) {
                 rows.push(
@@ -336,17 +399,46 @@ impl FactPlan {
         serde_json::Value::Array(rows)
     }
 
+    /// Budget fitting can remove the second half of an adjacent quote or a competing group.
+    pub(super) fn mark_visible_declarants(&self, displayed: &mut [serde_json::Value], passages: &[Passage]) {
+        if !self
+            .facts
+            .iter()
+            .any(|fact| fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS))
+        {
+            return;
+        }
+        for passage in displayed.iter_mut() {
+            passage
+                .as_object_mut()
+                .expect("displayed passage")
+                .remove("original_declarant_context");
+        }
+        if let Ok(Some((index, _))) = original_declarant_context(&passages[..displayed.len()]) {
+            displayed[index]["original_declarant_context"] = true.into();
+        }
+    }
+
     pub(super) fn render(&self, text: &str, shown: &[Passage]) -> String {
         let answer: Option<FactAnswer> = serde_json::from_str(reply_json_text(text)).ok();
         let mut reply = String::new();
         let mut next_id = 1;
         for (index, fact) in self.facts.iter().enumerate() {
             writeln!(reply, "**{}. {}**\n", index + 1, fact.label).expect("writing into a String");
-            let evidence = answer.as_ref().and_then(|answer| answer.unique(next_id));
+            let row = answer.as_ref().and_then(|answer| answer.unique_row(next_id));
+            let evidence = row.and_then(parse_evidence);
             next_id += 1;
+            if fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS) {
+                if write_declarants(&mut reply, row, evidence, shown).is_none() {
+                    reply.push_str("Unresolved in the retrieved evidence.\n\n");
+                }
+                continue;
+            }
             match (&fact.kind, evidence) {
                 (FactKind::AffiliationChange, evidence) => {
-                    let next = answer.as_ref().and_then(|answer| answer.unique(next_id));
+                    let next = answer
+                        .as_ref()
+                        .and_then(|answer| answer.unique_row(next_id).and_then(parse_evidence));
                     next_id += 1;
                     if let (
                         Some(FactEvidence::Cited {
@@ -396,10 +488,7 @@ impl FactPlan {
                         attribution: Some(actor),
                     }),
                 ) => {
-                    if let (Some(statement), Some(subject)) = (verify(&excerpt, shown), verify(&actor, shown)) {
-                        statement.write(&mut reply, &excerpt);
-                        reply.push_str("Attribution\n\n");
-                        subject.write(&mut reply, &actor);
+                    if write_attribution(&mut reply, &excerpt, &actor, shown).is_some() {
                         continue;
                     }
                 }
@@ -465,7 +554,7 @@ struct FactAnswer {
 }
 
 impl FactAnswer {
-    fn unique(&self, id: usize) -> Option<FactEvidence> {
+    fn unique_row(&self, id: usize) -> Option<&serde_json::Value> {
         if self.facts.len() > 2 * MAX_RENDERED_FACTS {
             return None;
         }
@@ -474,10 +563,14 @@ impl FactAnswer {
         if matches.next().is_some() {
             return None;
         }
-        serde_json::from_value::<FactRow>(first.clone())
-            .ok()
-            .map(|row| row.evidence)
+        Some(first)
     }
+}
+
+fn parse_evidence(row: &serde_json::Value) -> Option<FactEvidence> {
+    serde_json::from_value::<FactRow>(row.clone())
+        .ok()
+        .map(|row| row.evidence)
 }
 
 #[derive(Deserialize)]
@@ -496,6 +589,9 @@ enum FactEvidence {
         attribution: Option<Citation>,
     },
     DateLine {
+        passage: String,
+    },
+    DeclarantContext {
         passage: String,
     },
     ActorUnstated {
@@ -521,6 +617,70 @@ impl VerifiedExcerpt<'_> {
         }
         writeln!(reply, "] {}\n", self.url).expect("writing into a String");
     }
+}
+
+fn write_declarants(
+    reply: &mut String,
+    row: Option<&serde_json::Value>,
+    evidence: Option<FactEvidence>,
+    shown: &[Passage],
+) -> Option<()> {
+    if let Some((index, quote)) = original_declarant_context(shown).ok()? {
+        let marked_id = format!("S{}", index + 1);
+        // Older replies nested attribution inside excerpt. Read only the passage choice;
+        // the displayed source supplies the entire verified text, independently of the model.
+        let selected = match (&evidence, row) {
+            (Some(FactEvidence::DeclarantContext { passage }), _) => passage.as_str(),
+            (_, Some(row)) if row["result"] == "cited" => row["excerpt"]["id"].as_str()?,
+            _ => return None,
+        };
+        if selected != marked_id {
+            return None;
+        }
+        let excerpt = Citation { id: marked_id, quote };
+        verify(&excerpt, shown)?.write(reply, &excerpt);
+        return Some(());
+    }
+    // Unmarked phrasings and other languages can still supply two independent excerpts.
+    let FactEvidence::Cited {
+        excerpt,
+        attribution: Some(actor),
+    } = evidence?
+    else {
+        return None;
+    };
+    let identifying = actor.quote.trim().to_lowercase();
+    let bare_subject = [
+        "we declare",
+        "they declare",
+        "we report",
+        "they report",
+        "we disclose",
+        "they disclose",
+    ]
+    .iter()
+    .any(|bare| identifying.starts_with(bare));
+    let invitation = [excerpt.quote.as_str(), actor.quote.as_str()].iter().any(|quote| {
+        quote.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "invite" | "invited" | "invitation" | "requested" | "asked"
+            )
+        })
+    });
+    if actor.quote == excerpt.quote || bare_subject || invitation {
+        return None;
+    }
+    write_attribution(reply, &excerpt, &actor, shown)
+}
+
+fn write_attribution(reply: &mut String, excerpt: &Citation, actor: &Citation, shown: &[Passage]) -> Option<()> {
+    let statement = verify(excerpt, shown)?;
+    let subject = verify(actor, shown)?;
+    statement.write(reply, excerpt);
+    reply.push_str("Attribution\n\n");
+    subject.write(reply, actor);
+    Some(())
 }
 
 fn verify_pair<'a>(
@@ -777,6 +937,100 @@ mod tests {
             .unwrap()
             .iter()
             .all(|row| row["kind"] != "original_declarants"));
+    }
+
+    #[test]
+    fn a_declarant_selection_copies_a_unique_actor_and_disclosure_from_visible_text() {
+        let question = "What did the authors declare about competing interests before the correction?";
+        let plan = FactPlan::parse(r#"{"facts":[{"label":"Original statement","kind":"fact"}]}"#, question).unwrap();
+        let row = plan
+            .prompt()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "original_declarants")
+            .unwrap()["id"]
+            .clone();
+        let link = "In May, 2022, twenty-three field researchers co-authored a paper on regional rainfall. In this paper, the authors reported no financial interests.";
+        let split = link.find("rainfall").unwrap();
+        let shown = [passage(&link[..split], 0), passage(&link[split..], split)];
+        let mut prompt = context(question, &shown, 0);
+        let displayed = prompt["passages"].as_array_mut().unwrap();
+        plan.mark_visible_declarants(displayed, &shown);
+        assert_eq!(displayed[0]["original_declarant_context"], true);
+        displayed.pop();
+        plan.mark_visible_declarants(displayed, &shown);
+        assert!(displayed[0].get("original_declarant_context").is_none());
+        let quote = format!("> {link}\n\nSource [S1+S2]");
+        for selection in [
+            serde_json::json!({"id":row,"result":"declarant_context","passage":"S1"}),
+            serde_json::json!({"id":row,"result":"cited","excerpt":{"id":"S1","quote":"not source text","attribution":{"id":"S2"}}}),
+        ] {
+            let response = serde_json::json!({"facts":[selection, {"id":1,"result":"cited","excerpt":{"id":"S1","quote":"invented","attribution":{"id":"S2"}}}]});
+            let rendered = plan.render(&response.to_string(), &shown);
+            assert!(rendered.contains(&quote));
+            assert_eq!(rendered.matches("Unresolved in the retrieved evidence.").count(), 1);
+            assert!(!rendered.contains("invented") && !rendered.contains("not source text"));
+        }
+        let invalid = serde_json::json!({"facts":[{"id":row,"result":"declarant_context","passage":"S2"}]});
+        assert!(!plan.render(&invalid.to_string(), &shown).contains("Source ["));
+        let mut changed = shown.clone();
+        changed[1].content_hash = "other revision".into();
+        assert!(original_declarant_context(&changed) == Ok(None));
+        let mut gap = shown;
+        gap[1].start += 1;
+        assert!(original_declarant_context(&gap) == Ok(None));
+    }
+
+    #[test]
+    fn uncounted_authors_can_supply_an_explicit_verified_pair_without_a_marker() {
+        let question = "What did the authors declare about competing interests before the correction?";
+        let plan = FactPlan::parse(r#"{"facts":[{"label":"Original statement","kind":"fact"}]}"#, question).unwrap();
+        let id = plan
+            .prompt()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "original_declarants")
+            .unwrap()["id"]
+            .clone();
+        let statement = "Nous déclarons ne pas avoir de conflits d’intérêts.";
+        for (actor, accepted) in [
+            (
+                "Les signataires de cette déclaration étaient les membres du comité scientifique.",
+                true,
+            ),
+            ("The editors invited the authors to update their declarations.", false),
+            ("We declared no fees.", false),
+        ] {
+            let shown = [passage(statement, 0), passage(actor, 300)];
+            let output = serde_json::json!({"facts":[{"id":id,"result":"cited","excerpt":{"id":"S1","quote":statement},"attribution":{"id":"S2","quote":actor}}]});
+            let answer = plan.render(&output.to_string(), &shown);
+            assert_eq!(answer.contains("Attribution\n\n"), accepted);
+            if actor.contains("invited") {
+                let reversed = serde_json::json!({"facts":[{"id":id,"result":"cited","excerpt":{"id":"S2","quote":actor},"attribution":{"id":"S1","quote":statement}}]});
+                assert!(!plan.render(&reversed.to_string(), &shown).contains("Attribution\n\n"));
+            }
+        }
+    }
+
+    #[test]
+    fn invitations_and_competing_groups_do_not_identify_original_declarants() {
+        for text in [
+            "The journal invited nine authors to review their competing interests. They declared no fees.",
+            "Nine authors and five editors signed the letter. They declared no fees.",
+            "Nine authors signed the letter and five editors wrote a second letter. They declared no fees.",
+            "Nine authors wrote a paper. The editors declared no fees.",
+            "Nine authors signed the letter. They did not say who declared no fees.",
+            "Nine authors signed the letter. They declared no fees. Five signers wrote a report. They declared no fees.",
+        ] {
+            assert!(!matches!(original_declarant_context(&[passage(text, 0)]), Ok(Some(_))), "{text}");
+        }
+        let explicit = "Eight signatories declared no competing interests.";
+        assert_eq!(
+            original_declarant_context(&[passage(explicit, 0)]),
+            Ok(Some((0, explicit.to_owned())))
+        );
     }
 
     #[test]

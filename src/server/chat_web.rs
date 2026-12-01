@@ -980,9 +980,14 @@ async fn run_inner(
                     let shown = context["passages"].as_array().unwrap().len();
                     plan.include_disclosed_collaboration(question, &passages[..shown]);
                     context["requested_facts"] = plan.prompt();
-                    while !fits(&context, cap - plan_reservation)?
-                        && context["passages"].as_array_mut().unwrap().pop().is_some()
-                    {}
+                    loop {
+                        plan.mark_visible_declarants(context["passages"].as_array_mut().unwrap(), &passages);
+                        if fits(&context, cap - plan_reservation)?
+                            || context["passages"].as_array_mut().unwrap().pop().is_none()
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         }
