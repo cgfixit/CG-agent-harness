@@ -1,0 +1,4 @@
+web:
+  run_limits:
+    searches: 3
+    reads: 3

@@ -1,12 +1,13 @@
 {
   "issue": 772,
-  "version": 0,
+  "version": 1,
   "status": "template: what every baseline or candidate run records. A run fills a copy of it; a filled copy is never edited after the run, and a changed template is a new version",
   "repetitions": {
     "min": 3,
     "rule": "Declared before the baseline runs. Baseline and candidate run the same count on the same replay inputs; no run is added after any candidate result is seen.",
     "variability_rule": "Run three repeats in each arm. If any baseline label metric has spread above 0.2, add two repeats to every arm before scoring any candidate."
   },
+  "candidate_profiles": "A and B use the versioned overlays in candidates/. Each trial manifest records the compiled overlay SHA-256 and the effective per-home config and policy hashes.",
   "thresholds": {
     "rule": "Coverage and support may fall by at most the baseline spread d. Every provenance row must match exactly. Web calls or provider units must fall by the predeclared percentage.",
     "values": null,
@@ -15,7 +16,7 @@
   "identity": [
     {"field": "model_tag", "how": "models.local_llm.model in the run home's config.yaml"},
     {"field": "model_digest", "how": "the digest Ollama's /api/tags lists for model_tag"},
-    {"field": "modelfile_sha256", "how": "sha256 of `ollama show --modelfile <model_tag>`"},
+    {"field": "modelfile_sha256", "how": "sha256 of the UTF-8 modelfile from local /api/show plus the CLI printing newline, equivalent to ollama show --modelfile on 0.40.19"},
     {"field": "loaded_context", "how": "context_length on /api/ps while the run's model is loaded; must equal model.context in corpus.json"},
     {"field": "ollama_version", "how": "/api/version"},
     {"field": "harness_git_sha", "how": "git rev-parse HEAD of the built tree"},
