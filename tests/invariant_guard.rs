@@ -3268,7 +3268,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-22 refresh trimmed measurement narrative and restated config numbers (3871 to 3685 words with the week's provider, digest and loop changes added); the cap drops to the next 10 above it so the cut stays cut.
     // why: the 2026-11-28 edit added the operator-named URL rule (#1183) and cut two run anecdotes (1207 to 1200 words); lowered to 1210 so the cut stays cut.
     // why: the 2026-11-28 trim cut 16 words after #1194 took Guide 3 over its group cap; lowered to 1200 so the cut stays cut.
-    ("docs/WEB_DECISION_ROUTER.md", Guide, 1200),
+    // why: Christopher Grady (2026-12-01, 1:25 PM ET) raised this Guide row from 1200 to 1250 rather than trim. Stacked on #1258 the file is 1204 words.
+    ("docs/WEB_DECISION_ROUTER.md", Guide, 1250),
     // why: operator netconnect user guide; 3293 words after the doc-sync trim and the diag tier, rounded up to the next 100.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.
@@ -3334,7 +3335,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
 // The docs sweep tightened the Guide and Evidence caps to the next 500 words.
 // The Codex guidance refresh removed 1,613 Agent words. Preserve the group's headroom.
 // why: operator-approved (2026-11-25) +200 Guide words with the docs/SECURE_RESEARCH.md row raise (1190 to 1390); Guide was at 23,459 of 23,500.
-const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 23_700), (Evidence, 500), (Agent, 20_297)];
+// why: Christopher Grady (2026-12-01) raised the Guide group cap from 23_700 to 24_000 rather than trim the 7 words over it (measured 23_707).
+const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 24_000), (Evidence, 500), (Agent, 20_297)];
 
 /// A group cap this far above its words fails too, so a deletion locks in
 /// instead of leaving room to regrow.

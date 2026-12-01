@@ -20,6 +20,7 @@ pub(crate) struct Receipt {
 struct RetainedPassage {
     id: String,
     start: usize,
+    end: usize,
     best_rank: usize,
     anchor: bool,
 }
@@ -69,12 +70,16 @@ impl RunEvidence {
             .collect();
         let mut anchor_count = receipt.passages.iter().filter(|p| p.anchor).count();
         for (rank, passage) in delivered.iter().enumerate() {
-            let wanted_anchor = anchors.contains(&&passage.id);
+            let wanted_anchor = anchors.contains(&&passage.id)
+                || comparison.is_some_and(|c| c.disclosure && c.publication_notice && c.event.is_none())
+                    && passage.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS
+                    && super::revision_answer::mentions_collaboration(&passage.text.to_ascii_lowercase());
             let mut saved = match receipt.passages.iter().position(|p| p.id == passage.id) {
                 Some(index) => receipt.passages.remove(index),
                 None => RetainedPassage {
                     id: passage.id.clone(),
                     start: passage.start,
+                    end: passage.end,
                     best_rank: rank,
                     anchor: false,
                 },
@@ -114,8 +119,15 @@ impl RunEvidence {
         for receipt in &self.receipts {
             if let Ok(page) = web.read_page(&web.cache_path(&receipt.url), None) {
                 if page.content_hash == receipt.content_hash && fresh(page.fetched_at, web.limits.stale_seconds) {
-                    for passage in passages(&page, &policy) {
-                        if let Some(saved) = receipt.passages.iter().find(|saved| saved.id == passage.id) {
+                    let available = passages(&page, &policy);
+                    let mut saved_passages: Vec<_> = receipt.passages.iter().collect();
+                    saved_passages.sort_by_key(|saved| saved.start);
+                    for saved in saved_passages {
+                        let passage = available.iter().find(|p| p.id == saved.id).cloned().or_else(|| {
+                            sentence_passage(&page.text, &available, saved.start, saved.end)
+                                .filter(|p| p.id == saved.id)
+                        });
+                        if let Some(passage) = passage {
                             if saved.anchor {
                                 anchors.push(passage);
                             } else {
@@ -147,6 +159,7 @@ fn fresh(fetched_at: f64, stale_seconds: u64) -> bool {
 pub(super) struct Comparison<'a> {
     event: Option<&'a str>,
     publication_notice: bool,
+    disclosure: bool,
 }
 
 impl<'a> Comparison<'a> {
@@ -173,6 +186,7 @@ impl<'a> Comparison<'a> {
         Some(Self {
             event,
             publication_notice,
+            disclosure: super::revision_answer::requests_disclosure(goal),
         })
     }
 }
@@ -207,7 +221,7 @@ fn has_publication_date(passage: &Passage) -> bool {
             r"(?:[12][0-9]{{3}}-[01][0-9]-[0-3][0-9]|{day} +{month} +[12][0-9]{{3}}|{month} +(?:{day},? +)?[12][0-9]{{3}})"
         );
         regex::Regex::new(&format!(
-            r"(?im)^[# 	]*(?:(?:(?:first )?published(?: online)?|date published|publication date|release date|issued)[ :	]+{date}|{date}[. 	]*$)"
+            r"(?im)^[# 	]*(?:(?:(?:first )?published(?: online)?|date published|publication date|release date|issued)[ :	]+{date}|{date}[. 	]*$|\. [12][0-9]{{3}} +{month} +{day};[0-9])"
         ))
         .expect("publication date pattern")
     });
@@ -283,6 +297,62 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
     }
 }
 
+// A requested relationship can fall across two retrieval chunks. Deliver its
+// complete source sentence in one existing slot, with offsets bound to the cache.
+fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
+    let slice = text.get(start..end)?;
+    if slice.is_empty() || slice.chars().count() > super::revision_answer::MAX_EXCERPT_CHARS {
+        return None;
+    }
+    let mut passage = available.iter().find(|p| p.start <= start && start < p.end)?.clone();
+    passage.id =
+        crate::common::sha256_hex(&format!("{}:{}:{start}:{end}", passage.url, passage.content_hash))[..20].into();
+    passage.start = start;
+    passage.end = end;
+    passage.text = slice.into();
+    Some(passage)
+}
+
+fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, available: &[Passage]) {
+    let mut start = 0;
+    for (offset, ch) in text.char_indices() {
+        let end = offset + ch.len_utf8();
+        if ch == '.' {
+            let word = text[..offset].rsplit(|c: char| !c.is_alphabetic()).next().unwrap_or("");
+            if word.chars().count() == 1 || matches!(word, "Dr" | "Mr" | "Mrs" | "Ms" | "Prof") {
+                continue;
+            }
+        }
+        if ch == '\n'
+            || matches!(ch, '.' | '!' | '?') && (end == text.len() || text[end..].starts_with(char::is_whitespace))
+        {
+            let candidate = &text[start..end];
+            let lower = candidate.to_ascii_lowercase();
+            if super::revision_answer::mentions_collaboration(&lower)
+                && lower.split_whitespace().any(|word| word == "with")
+            {
+                let trimmed = candidate.trim();
+                let begin = start + candidate.len() - candidate.trim_start().len();
+                if let Some(passage) = sentence_passage(text, available, begin, begin + trimmed.len()) {
+                    // Never present a fragment as a complete quote.
+                    if trimmed.ends_with(['.', '!', '?']) {
+                        if selected.iter().any(|p| p.text.contains(trimmed)) {
+                            return;
+                        }
+                        if selected.len() < 3 {
+                            selected.push(passage);
+                        } else {
+                            selected[2] = passage;
+                        }
+                        return;
+                    }
+                }
+            }
+            start = end;
+        }
+    }
+}
+
 pub(super) async fn read<'a>(
     web: &WebTool,
     url: &str,
@@ -330,6 +400,9 @@ pub(super) async fn read<'a>(
     let query = query.into();
     let question = query.focus.to_owned();
     let comparison = query.comparison.is_some();
+    let disclosure = query
+        .comparison
+        .is_some_and(|c| c.publication_notice && c.disclosure && c.event.is_none());
     let event = query.comparison.and_then(|c| c.event).map(str::to_ascii_lowercase);
     let permit = web
         .permits
@@ -369,6 +442,13 @@ pub(super) async fn read<'a>(
             }
             if comparison && event.is_none() {
                 continue_revision_passage(&mut selected, available.as_deref().unwrap_or_default());
+                if disclosure {
+                    include_disclosure_sentence(
+                        &mut selected,
+                        &selected_page.text,
+                        available.as_deref().unwrap_or_default(),
+                    );
+                }
             }
             checkpoint()?;
             Ok(selected)
@@ -433,6 +513,109 @@ mod tests {
     fn revision_chunk(body: &str, boundary: &str) -> String {
         let padding = " ".repeat(1200 - body.len() - boundary.len());
         format!("{body}{padding}{boundary}")
+    }
+
+    #[tokio::test]
+    async fn disclosure_sentence_crossing_chunks_survives_reads_and_restore_under_the_same_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/disclosure";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        let quote = "The institute collaborates with two universities and a regional archive, which received grants from the council.";
+        let text = format!(
+            "{}{}{}{}",
+            revision_chunk(". 2022 Sep 14;12(4):23–25. doi: 10.0000/example", "\n"),
+            revision_chunk(
+                "The editor requested updated disclosures. Disclosure disclosure disclosure.",
+                "\n"
+            ),
+            revision_chunk(
+                "Background material. ",
+                "The institute collaborates with two universities "
+            ),
+            "and a regional archive, which received grants from the council.\n# Appendix\nArchival administration."
+        );
+        let page = revision_page(url, text);
+        web.cache_page(&page, None).unwrap();
+        let available = passages(&page, &web.policy().unwrap());
+        assert!(has_publication_date(&available[0]));
+        assert!(!available.iter().any(|p| p.text.contains(quote)));
+        let comparison = Comparison::for_goal("What did the later correction disclose about competing interests?");
+        let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+        let mut run = RunEvidence::default();
+        for focus in ["editor requested updated disclosures", "archival administration"] {
+            let (result, delivered, _) = read(&web, url, Query { focus, comparison }, false, true, &audit, "owner")
+                .await
+                .unwrap();
+            assert_eq!(result["receipts"].as_array().unwrap().len(), 3);
+            assert!(delivered.iter().any(|p| p.text == quote));
+            for passage in &delivered {
+                assert_eq!(page.text.get(passage.start..passage.end), Some(passage.text.as_str()));
+            }
+            run.remember(&delivered, comparison);
+        }
+        let (restored, _) = run.restore(&web).unwrap();
+        assert_eq!(restored.len(), 3);
+        assert!(restored.iter().any(has_publication_date));
+        assert!(restored
+            .iter()
+            .any(|p| p.text.contains("The editor requested updated disclosures.")));
+        assert!(restored.iter().any(|p| p.text == quote));
+        let shown = super::super::revision_answer::context("What changed?", &restored, 3600);
+        assert!(shown["passages"].as_array().unwrap().iter().any(|p| p["text"] == quote));
+        let (_, ordinary, _) = read(
+            &web,
+            url,
+            "editor requested updated disclosures",
+            false,
+            true,
+            &audit,
+            "owner",
+        )
+        .await
+        .unwrap();
+        assert!(ordinary
+            .iter()
+            .all(|p| available.iter().any(|original| original.id == p.id)));
+        web.cache_page(&revision_page(url, format!("{} Later version.", page.text)), None)
+            .unwrap();
+        assert!(run.restore(&web).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn disclosure_sentence_respects_quote_limit_and_exact_unicode_offsets() {
+        let text = format!(
+            "{}{}",
+            revision_chunk("Published: 12 June 2023", "\n"),
+            "Élodie collaborates with the municipal archive. This is unrelated."
+        );
+        let page = revision_page("https://example.com/notice", text);
+        let policy = crate::server::web_policy::Policy::empty();
+        let available = passages(&page, &policy);
+        let mut selected = vec![available[0].clone(), available[0].clone(), available[0].clone()];
+        include_disclosure_sentence(&mut selected, &page.text, &available);
+        assert_eq!(selected[2].text, "Élodie collaborates with the municipal archive.");
+        for count in 1..=2 {
+            let mut partial = vec![available[0].clone(); count];
+            include_disclosure_sentence(&mut partial, &page.text, &available);
+            assert_eq!(partial.len(), count + 1);
+            assert_eq!(partial[count].text, selected[2].text);
+            assert!(partial[..count].iter().all(|p| p.id == available[0].id));
+        }
+        assert_eq!(
+            page.text.get(selected[2].start..selected[2].end),
+            Some(selected[2].text.as_str())
+        );
+        let mut already_shown = vec![available[0].clone(), available[1].clone(), available[0].clone()];
+        let prior = already_shown[2].id.clone();
+        include_disclosure_sentence(&mut already_shown, &page.text, &available);
+        assert_eq!(
+            already_shown[2].id, prior,
+            "a complete shown sentence must not evict other evidence"
+        );
+        assert!(sentence_passage(&page.text, &available, 0, 1200).is_none());
+        assert!(sentence_passage(&page.text, &available, page.text.len() + 1, page.text.len() + 2).is_none());
     }
 
     #[test]
