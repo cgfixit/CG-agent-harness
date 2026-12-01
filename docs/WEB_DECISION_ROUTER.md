@@ -54,7 +54,10 @@ a listing refuses it. Search sends the query and count. Firecrawl sends
 a qualifying URL only. Neither receives the conversation as a search input.
 Typed selection defers sibling searches after a delivered listing with
 candidate IDs. Deferred calls consume tool slots. Search budgets remain
-available for a later round to refine an ambiguous listing.
+available for a later round to refine an ambiguous listing. Active loops retain
+up to `result_reads.max_urls` recent candidate IDs across turns. IDs name
+delivered URLs. Each read still checks current authority. Plain chat IDs expire
+after the turn.
 
 ### Read authority and fallback
 

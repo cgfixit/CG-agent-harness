@@ -1168,6 +1168,10 @@ mod tests {
         );
         let mut evidence = super::super::chat_web::evidence::RunEvidence::default();
         evidence.searched("question");
+        let mut listing = serde_json::json!({"results":[{"url":"https://listed.example/page"}]});
+        evidence.candidates.label(&mut listing, true);
+        evidence.candidates.remember(&listing);
+        let candidate = listing["results"][0]["candidate"].as_str().unwrap();
         // Search-result read grants ride with the run and end with it.
         evidence.granted = vec!["https://listed.example/page".into()];
         manager.save_web_evidence("alice", "run", "goal", evidence.clone());
@@ -1178,13 +1182,17 @@ mod tests {
             ("alice", "different", "goal"),
             ("alice", "run", "changed"),
         ] {
-            assert!(manager.web_evidence(owner, run, goal).queries.is_empty());
+            let restored = manager.web_evidence(owner, run, goal);
+            assert!(restored.queries.is_empty());
+            assert!(restored.candidates.resolve(candidate).is_err());
             manager.save_web_evidence(owner, run, goal, Default::default());
         }
         assert_eq!(manager.web_evidence("alice", "run", "goal").queries.len(), 1);
         manager.runs.lock().unwrap().get_mut("run").unwrap().cancel.cancel();
         assert!(manager.web_evidence("alice", "run", "goal").queries.is_empty());
-        assert!(manager.web_evidence("alice", "run", "goal").granted.is_empty());
+        let cancelled = manager.web_evidence("alice", "run", "goal");
+        assert!(cancelled.granted.is_empty());
+        assert!(cancelled.candidates.resolve(candidate).is_err());
         manager.save_web_evidence("alice", "run", "goal", evidence);
     }
 

@@ -853,7 +853,6 @@ async fn run_inner(
     let mut initial_prompt_tokens = None;
     let definitions = offered_tools(web_mode, web.limits.typed_selection);
     let callable_names = names_from_definitions(&definitions);
-    let mut candidates = super::web_select::Candidates::default();
     // Canonical URLs this turn already read from the origin with `refresh: true`.
     let mut refreshed = std::collections::HashSet::<String>::new();
     let question = if loop_turn && !goal.trim().is_empty() {
@@ -938,6 +937,26 @@ async fn run_inner(
         while !fits(&context, cap)? {
             if context["passages"].as_array_mut().unwrap().pop().is_none() {
                 break;
+            }
+        }
+        if web.limits.typed_selection && web_mode.allows("web_search") && !run_evidence.candidates.entries().is_empty()
+        {
+            let policy = web.off_worker(|reader, _| reader.policy()).await?;
+            context["listed_candidates"] = json!(run_evidence
+                .candidates
+                .entries()
+                .iter()
+                .rev()
+                .filter(
+                    |(_, url)| super::web_policy::canonical_url(url).is_ok_and(|target| policy.permits(&target, None))
+                )
+                .map(|(id, url)| json!({"candidate":id,"url":url}))
+                .collect::<Vec<_>>());
+            while !context["listed_candidates"].as_array().unwrap().is_empty() && !fits(&context, cap)? {
+                context["listed_candidates"].as_array_mut().unwrap().pop();
+            }
+            if context["listed_candidates"].as_array().unwrap().is_empty() {
+                context.as_object_mut().unwrap().remove("listed_candidates");
             }
         }
         if fits(&context, cap)? {
@@ -1363,6 +1382,7 @@ async fn run_inner(
                 }
             }
             if let Some(id) = run_id {
+                run_evidence.candidates.keep_latest(web.result_reads.max_urls);
                 state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
             }
             state.audit.log(json!({"event":"web_decision","action":if passages.is_empty() { if searches.is_empty() { "answer_local_or_gap" } else { "answer_listing" } } else { "answer_evidence" },"loop_turn":loop_turn,"reads":run_evidence.receipts.len(),"searches":searches.len()}));
@@ -1578,8 +1598,8 @@ async fn run_inner(
                 let outcome = match choice {
                     Err(invalid) => Err(invalid),
                     Ok(choice) => match choice.decision {
-                        Decision::Read => candidates.resolve(&candidate).map(|url| url.to_string()),
-                        Decision::Skip => candidates.resolve(&candidate).map(|_| String::new()),
+                        Decision::Read => run_evidence.candidates.resolve(&candidate).map(|url| url.to_string()),
+                        Decision::Skip => run_evidence.candidates.resolve(&candidate).map(|_| String::new()),
                         Decision::InsufficientSignal => Ok(String::new()),
                     },
                 };
@@ -1594,6 +1614,9 @@ async fn run_inner(
                 );
                 match (decision, outcome) {
                     (Some(Decision::Read), Ok(url)) => {
+                        // The original delivered listing establishes provenance only.
+                        // The normal fetch still checks current policy and caller authority.
+                        given.insert(url.clone());
                         resolved = json!({"url":url}).to_string();
                         ("web_fetch", resolved.as_str(), None)
                     }
@@ -1689,7 +1712,7 @@ async fn run_inner(
                                 web.mark_arxiv_pdfs(&mut listing);
                             }
                             if web.limits.typed_selection {
-                                candidates.label(&mut listing);
+                                run_evidence.candidates.label(&mut listing, run_id.is_some());
                             }
                             listing
                         })
@@ -1815,7 +1838,7 @@ async fn run_inner(
                         // needs the URL policy or a grant. Only the rows the
                         // model was handed, after sizing.
                         given.extend(listed_urls(&result));
-                        review_listing |= candidates.remember(&result);
+                        review_listing |= run_evidence.candidates.remember(&result);
                     }
                     if name == "web_search" && web.grants_search_results() {
                         // Only the rows the model was handed, after sizing.

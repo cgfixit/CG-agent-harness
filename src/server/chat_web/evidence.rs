@@ -33,6 +33,8 @@ pub(crate) struct RunEvidence {
     /// Exact URLs this run's search listings returned, when
     /// `web.search.result_reads` is on. They end with the run.
     pub granted: Vec<String>,
+    /// Delivered listing references only. Each read still requires current authorization.
+    pub candidates: crate::server::web_select::Candidates,
 }
 
 impl RunEvidence {

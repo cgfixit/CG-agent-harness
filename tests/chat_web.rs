@@ -4643,6 +4643,20 @@ async fn when_asked_offers_web_tools_only_to_turns_that_could_use_them() {
 /// next: turn 1 searches, turn 2 reads the page that search listed.
 #[tokio::test]
 async fn a_loop_run_keeps_its_search_result_grants_between_turns() {
+    check_loop_listing(false, false).await;
+}
+
+#[tokio::test]
+async fn a_loop_run_reuses_only_authorized_typed_candidates_between_turns() {
+    check_loop_listing(true, false).await;
+    check_loop_listing(true, true).await;
+}
+
+async fn check_loop_listing(typed: bool, revoke: bool) {
+    let issued = Arc::new(std::sync::Mutex::new(String::new()));
+    let listed = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let sync = (listed.clone(), resume.clone());
     let (address, reads, task) = listing_fixture().await;
     let handed = Arc::new(AtomicBool::new(false));
     let saw = handed.clone();
@@ -4655,6 +4669,8 @@ async fn a_loop_run_keeps_its_search_result_grants_between_turns() {
             "/v1/chat/completions",
             post(move |Json(body): Json<Value>| {
                 let saw = saw.clone();
+                let issued = issued.clone();
+                let (listed, resume) = sync.clone();
                 async move {
                     // The evidence digest after a read asks for JSON; give it none.
                     if body.get("response_format").is_some() {
@@ -4672,7 +4688,34 @@ async fn a_loop_run_keeps_its_search_result_grants_between_turns() {
                     let second = messages.iter().any(|m| {
                         m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with("Loop turn 2"))
                     });
+                    if typed && !second {
+                        if let Some(result) = results.first() {
+                            let listing: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+                            *issued.lock().unwrap() = listing["results"][0]["candidate"].as_str().unwrap().to_owned();
+                            if revoke {
+                                listed.notify_one();
+                                resume.notified().await;
+                            }
+                        }
+                    }
                     Json(match (second, results.is_empty()) {
+                        (true, true) if typed => {
+                            let id = issued.lock().unwrap().clone();
+                            let shown = messages
+                                .iter()
+                                .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
+                                .any(|context| {
+                                    context["listed_candidates"]
+                                        .as_array()
+                                        .is_some_and(|rows| rows.iter().any(|row| row["candidate"] == id))
+                                });
+                            assert_eq!(shown, !revoke, "only currently permitted candidates are re-offered");
+                            tool_call_reply(
+                                "web_select",
+                                &json!({"candidate":id,"decision":"read"}).to_string(),
+                                "loop_select",
+                            )
+                        }
                         (false, true) => tool_call_reply("web_search", r#"{"query":"listed page"}"#, "loop_search"),
                         (true, true) => tool_call_reply("web_fetch", LISTED_PAGE, "loop_fetch"),
                         (false, false) => common::ok_reply("Listing noted.", 10, 3),
@@ -4690,7 +4733,18 @@ async fn a_loop_run_keeps_its_search_result_grants_between_turns() {
         requests: Arc::default(),
         delay_ms: Arc::default(),
     };
-    let s = listing_server(&model, address, None).await;
+    let s = listing_spawn(
+        &model,
+        address,
+        legacy_options().with("web.typed_selection", if typed { "true" } else { "false" }),
+    )
+    .await;
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"url":"http://google.fixture/*"})) // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+            .await
+            .0,
+        200
+    );
     let (_, session) = s.post_json("/api/sessions", json!({"title":"loop"})).await;
     let sid = session["session_id"].as_str().unwrap().to_string();
     let (status, goal) = s
@@ -4708,6 +4762,16 @@ async fn a_loop_run_keeps_its_search_result_grants_between_turns() {
         .await;
     assert_eq!(status, 200, "{started}");
     let run_id = started["run"]["run_id"].as_str().unwrap().to_string();
+    if revoke {
+        tokio::time::timeout(Duration::from_secs(10), listed.notified())
+            .await
+            .unwrap();
+        let (status, reply) = s
+            .post_json("/api/web/block", json!({"urls":["https://docs.example/*"]}))
+            .await;
+        assert_eq!(status, 200, "{reply}");
+        resume.notify_one();
+    }
     let mut run = Value::Null;
     for _ in 0..400 {
         run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
@@ -4719,10 +4783,10 @@ async fn a_loop_run_keeps_its_search_result_grants_between_turns() {
     assert_eq!(run["stats"]["turns_completed"], 2, "{run}");
     assert_eq!(
         reads.load(Ordering::SeqCst),
-        1,
-        "turn 2 read the page turn 1's search listed"
+        usize::from(!revoke),
+        "turn 2 reads the page exactly when its URL remains permitted"
     );
-    assert!(handed.load(Ordering::SeqCst), "the model was handed the page text");
+    assert_eq!(handed.load(Ordering::SeqCst), !revoke);
     task.abort();
     model_task.abort();
 }
