@@ -230,8 +230,8 @@ Local chat and loops summarize middle turns above the estimated trigger.
 The goal, first user message and recent whole exchanges survive.
 `chat.compact_follow_window` scales the trigger for tuned larger windows.
 Defaults are 24,000 tokens, up to 10 recent messages and a 25% tail budget.
-Briefs group repetitive examples and carry bounded blockquote lines from
-assistant replies as untrusted notes. `compaction.summary_max_tokens` ships
+Briefs group repetitions and retain bounded assistant quotations with nearby
+attribution as untrusted history. `compaction.summary_max_tokens` ships
 2048 (768 if absent). Summary failures preserve history and calibration.
 Within-budget uncompacted fallback reports `compaction_skipped`.
 
