@@ -50,9 +50,11 @@ pub fn could_use_web(message: &str) -> bool {
         || super::chat_web::asks_for_outside_source(message)
 }
 
+pub(super) const REVIEW_LISTING: &str = "Use web_select with decision read and a candidate id when its title and snippet match a primary source the question needs. Read that source before repeating the search. If the listing is ambiguous or lacks the source, make one focused search for the missing detail. If further search cannot help, select insufficient_signal. A listing alone does not support a factual answer.";
+
 /// The `web_select` tool offered beside a listing when typed selection is on.
 pub fn select_tool() -> Value {
-    json!({"type":"function","function":{"name":"web_select","description":"Choose from this turn's web_search listings by the candidate id on each listed row. decision read reads that one candidate's page; skip records that a candidate is not worth reading; insufficient_signal means no listed candidate can answer, which ends web use this turn: then answer with what you have and say what is missing. Ids from another turn, or ones no listing gave, read nothing.","parameters":{"type":"object","properties":{"decision":{"type":"string","enum":["read","skip","insufficient_signal"]},"candidate":{"type":"string","maxLength":16}},"required":["decision"],"additionalProperties":false}}})
+    json!({"type":"function","function":{"name":"web_select","description":"Choose from this turn's web_search listings by candidate id. Read a matching primary source before another search. Only choose read when the title and snippet identify a source relevant to a requested fact. If they are ambiguous, refine the search for a missing detail. decision read reads that one candidate's page; skip records that a candidate is not worth reading; insufficient_signal means no listed candidate can answer, which ends web use this turn: then answer with what you have and say what is missing. Ids from another turn, or ones no listing gave, read nothing.","parameters":{"type":"object","properties":{"decision":{"type":"string","enum":["read","skip","insufficient_signal"]},"candidate":{"type":"string","maxLength":16}},"required":["decision"],"additionalProperties":false}}})
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -95,23 +97,40 @@ pub struct Candidates {
 }
 
 impl Candidates {
-    /// Put a fresh id on each row of `listing` whose URL is canonical, and
-    /// remember what it names. Ids run c1, c2, ... across the turn.
-    pub fn assign(&mut self, listing: &mut Value) {
+    /// Add IDs before sizing the result. Only the delivered rows become selectable.
+    pub fn label(&self, listing: &mut Value) {
         let Some(rows) = listing["results"].as_array_mut() else {
             return;
         };
+        let mut next = self.urls.len() + 1;
         for row in rows {
-            let Some(url) = row["url"]
+            if row["url"]
                 .as_str()
-                .and_then(|raw| super::web_policy::canonical_url(raw).ok())
-            else {
-                continue;
-            };
-            let id = format!("c{}", self.urls.len() + 1);
-            row["candidate"] = json!(id);
-            self.urls.insert(id, url.to_string());
+                .is_some_and(|raw| super::web_policy::canonical_url(raw).is_ok())
+            {
+                row["candidate"] = json!(format!("c{next}"));
+                next += 1;
+            }
         }
+        if next > self.urls.len() + 1 {
+            listing["next_step"] = json!(REVIEW_LISTING);
+        }
+    }
+
+    /// Remember only the IDs in the listing the model receives.
+    pub fn remember(&mut self, listing: &Value) -> bool {
+        let before = self.urls.len();
+        for row in listing["results"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(url)) = (
+                row["candidate"].as_str(),
+                row["url"]
+                    .as_str()
+                    .and_then(|raw| super::web_policy::canonical_url(raw).ok()),
+            ) {
+                self.urls.insert(id.to_owned(), url.to_string());
+            }
+        }
+        self.urls.len() != before
     }
 
     /// The URL a candidate id names, or `WEB_CANDIDATE_UNKNOWN`.
@@ -182,8 +201,11 @@ mod tests {
         let mut first =
             json!({"results":[{"url":"https://a.example/x"},{"url":"not a url"},{"url":"HTTPS://B.example/y"}]});
         let mut second = json!({"results":[{"url":"https://c.example/z"}]});
-        candidates.assign(&mut first);
-        candidates.assign(&mut second);
+        candidates.label(&mut first);
+        assert!(candidates.resolve("c1").is_err(), "a row sized out is never selectable");
+        assert!(candidates.remember(&first));
+        candidates.label(&mut second);
+        assert!(candidates.remember(&second));
         assert_eq!(first["results"][0]["candidate"], "c1");
         assert!(
             first["results"][1].get("candidate").is_none(),
