@@ -31,8 +31,15 @@
 //! model, otherwise a scripted model.
 //! With no question filter, replay expects every ID from the chosen corpus.
 //! `--question` selects a diagnostic subset; `--include-synthetic` permits test fixtures.
-//! Output: one `<profile>/<question>-r<n>.json` per run and `<profile>/manifest.json`.
+//! Each trial writes `<profile>/<question>-r<n>.json` and its own `.manifest.json`.
+//! Live trial manifests sample the selected model's loopback Ollama identity after each
+//! turn, without generating or loading a model. Missing, mismatched or changed identity
+//! marks the trial incomplete. Full live comparison requires the built candidate's Git SHA.
+//! The profile summary remains in `<profile>/manifest.json`.
 //! Use a fresh profile output directory for each invocation.
+#[path = "research_replay/identity.rs"]
+mod identity;
+
 use axum::{
     extract::{Request, State},
     response::{IntoResponse, Response},
@@ -64,22 +71,33 @@ const TAVILY_HOST: &str = "tavily.replay.invalid";
 const PROVIDER_KEYS: [&str; 3] = ["TAVILY_API_KEY", "SERPAPI_API_KEY", "FIRECRAWL_API_KEY"];
 
 /// The candidate profiles of the 2026-11-28 #772 decisions (decision 4).
-fn profile_overlay(profile: &str) -> anyhow::Result<Vec<(&'static str, Value)>> {
-    let a = vec![
-        ("web.run_limits.searches", json!(3)),
-        ("web.run_limits.reads", json!(3)),
-    ];
-    Ok(match profile {
-        "baseline" => vec![],
-        "A" => a,
-        "B" => {
-            let mut b = a;
-            b.push(("web.typed_selection", json!(true)));
-            b.push(("web.tool_offer", json!("when_asked")));
-            b
-        }
+fn profile_yaml(profile: &str) -> anyhow::Result<&'static str> {
+    match profile {
+        "baseline" => Ok("{}"),
+        "A" => Ok(include_str!("../tests/fixtures/research-baseline/candidates/A.yaml")),
+        "B" => Ok(include_str!("../tests/fixtures/research-baseline/candidates/B.yaml")),
         other => anyhow::bail!("unknown profile {other}: use baseline, A or B"),
-    })
+    }
+}
+
+/// Convert a nested candidate overlay to the dotted overrides used by the replay home.
+fn profile_overlay(profile: &str) -> anyhow::Result<Vec<(String, Value)>> {
+    fn leaves(prefix: &str, mapping: serde_json::Map<String, Value>, out: &mut Vec<(String, Value)>) {
+        for (key, value) in mapping {
+            let setting = if prefix.is_empty() {
+                key
+            } else {
+                format!("{prefix}.{key}")
+            };
+            match value {
+                Value::Object(child) => leaves(&setting, child, out),
+                leaf => out.push((setting, leaf)),
+            }
+        }
+    }
+    let mut settings = Vec::new();
+    leaves("", serde_yaml_ng::from_str(profile_yaml(profile)?)?, &mut settings);
+    Ok(settings)
 }
 
 /// A capture's documents and listings, keyed the way replayed requests arrive.
@@ -453,7 +471,7 @@ impl Drop for Booted {
 /// listener (replay, or a test standing in for the live web); without it the
 /// real endpoints and DNS are used. `script` replaces the configured model.
 async fn boot(
-    overlay: Vec<(&'static str, Value)>,
+    overlay: Vec<(String, Value)>,
     world: Option<(SocketAddr, Vec<String>)>,
     script: Option<Script>,
 ) -> anyhow::Result<Booted> {
@@ -489,9 +507,11 @@ async fn boot(
         }));
         overrides.push(("models.local_llm.base_url", json!(base)));
     }
-    overrides.extend(overlay);
-    for (key, value) in &overrides {
-        set_path(&mut config, key, value)?;
+    for (key, value) in overrides {
+        set_path(&mut config, key, &value)?;
+    }
+    for (key, value) in overlay {
+        set_path(&mut config, &key, &value)?;
     }
     let config_text = serde_yaml_ng::to_string(&config)?;
     AppConfig::write_private(&home.config_path(), &config_text)?;
@@ -861,6 +881,12 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     let mut captures = read_captures(&options.captures, options.include_synthetic)?;
     anyhow::ensure!(!captures.is_empty(), "no replay capture matches the selection");
     let full_corpus = options.questions.is_empty() && !options.include_synthetic;
+    if full_corpus && options.live && options.entry == Entry::Loop {
+        anyhow::ensure!(
+            options.git_sha.len() == 40 && options.git_sha.bytes().all(|b| b.is_ascii_hexdigit()),
+            "full live replay requires --git-sha with the full built commit ID"
+        );
+    }
     let ids: Vec<_> = if full_corpus {
         anyhow::ensure!(
             !questions.is_empty()
@@ -909,13 +935,14 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     let mut overlay = profile_overlay(&options.profile)?;
     // This replay-only allowance exceeds even 20 turns with 30 web calls each.
     // Each trial still exercises D4 and uses a separate cache, ledger and home.
-    overlay.push(("web.search.tavily_units_per_day", json!(1000)));
+    overlay.push(("web.search.tavily_units_per_day".into(), json!(1000)));
     let out = options.output.join(&options.profile);
     std::fs::create_dir_all(&options.output)?;
     std::fs::create_dir(&out)
         .map_err(|err| anyhow::anyhow!("creating fresh replay output {}: {err}", out.display()))?;
     let mut runs = Vec::new();
     let mut manifest = None;
+    let mut first_identity = None;
     for ((id, capture, _), world) in selected.iter().zip(worlds) {
         *state.replay.lock().unwrap() = world;
         if let Some(script) = &script {
@@ -931,21 +958,63 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
             .unwrap_or_else(|| format!("What does the {id} replay capture say?"));
         for repetition in 1..=options.repetitions {
             let booted = boot(overlay.clone(), Some((address, hosts.clone())), script.clone()).await?;
-            let record = run_one(&booted, &state, options, id, &question, repetition).await?;
-            std::fs::write(
-                out.join(format!("{id}-r{repetition}.json")),
-                serde_json::to_vec_pretty(&record)?,
-            )?;
-            runs.push(record);
-            if manifest.is_none() {
-                manifest = Some(filled_manifest(
+            let mut record = run_one(&booted, &state, options, id, &question, repetition).await?;
+            let sample = if options.live {
+                let value = |key| get_path(&booted.config, key).and_then(|v| v.as_str()).unwrap_or("");
+                identity::sample(value("models.local_llm.base_url"), value("models.local_llm.model"))
+                    .await
+                    .ok()
+            } else {
+                None
+            };
+            let cohort = match &mut manifest {
+                Some(cohort) => cohort,
+                None => manifest.insert(filled_manifest(
                     fixtures,
                     options,
                     &booted,
                     &corpus_text,
                     &capture_hashes,
-                )?);
+                )?),
+            };
+            // Record each post-turn observation and keep the first successful sample
+            // as the cohort reference. Missing metadata leaves the affected trial incomplete.
+            let identity_status = if options.live {
+                identity::status(sample.as_ref(), first_identity.as_ref(), &corpus["model"])
+            } else {
+                "scripted"
+            };
+            if options.live {
+                if identity_status != "verified_post_turn" {
+                    record["replay_complete"] = json!(false);
+                } else if let Some(observed) = sample.as_ref().filter(|_| first_identity.is_none()) {
+                    identity::fill(&mut cohort["filled"], observed);
+                    first_identity = Some(observed.clone());
+                }
             }
+            // A separate home can select an ephemeral port. Its effective config and
+            // policy hashes therefore belong to this trial, even on the same profile.
+            let mut trial = cohort.clone();
+            let filled = &mut trial["filled"];
+            if options.live {
+                identity::fill(filled, sample.as_ref().unwrap_or(&Value::Null));
+            }
+            filled["model_identity_status"] = json!(identity_status);
+            record["model_identity_status"] = json!(identity_status);
+            filled["question"] = json!(id);
+            filled["repetition"] = json!(repetition);
+            filled["replay_complete"] = record["replay_complete"].clone();
+            filled["identity"]["config_sha256"] = json!(sha256_bytes(booted.config_text.as_bytes()));
+            let policy = std::fs::read(booted.home.tools_dir().join("web_allowlist.json"))?;
+            filled["identity"]["web_policy_sha256"] = json!(sha256_bytes(&policy));
+            filled["identity"]["replay_sha256"] = json!({id: capture_hashes[id]});
+            let stem = format!("{id}-r{repetition}");
+            std::fs::write(
+                out.join(format!("{stem}.manifest.json")),
+                serde_json::to_vec_pretty(&trial)?,
+            )?;
+            std::fs::write(out.join(format!("{stem}.json")), serde_json::to_vec_pretty(&record)?)?;
+            runs.push(record);
         }
     }
     let mut manifest = manifest.ok_or_else(|| anyhow::anyhow!("no replay trials ran"))?;
@@ -1057,19 +1126,17 @@ fn filled_manifest(
         .unwrap_or("")
         .to_string();
     let fixture_model = "scripted replay model (not --live): no Ollama identity";
-    let live_or = |live: &str| {
-        if options.live {
-            json!(live)
-        } else {
-            json!(fixture_model)
-        }
+    let model_metadata = if options.live {
+        Value::Null
+    } else {
+        json!(fixture_model)
     };
     let identity = json!({
         "model_tag": if options.live { json!(model) } else { json!("replay-fixture") },
-        "model_digest": live_or("record from Ollama /api/tags"),
-        "modelfile_sha256": live_or("record from ollama show --modelfile"),
-        "loaded_context": live_or("record from /api/ps"),
-        "ollama_version": live_or("record from /api/version"),
+        "model_digest": model_metadata,
+        "modelfile_sha256": model_metadata,
+        "loaded_context": model_metadata,
+        "ollama_version": model_metadata,
         "harness_git_sha": options.git_sha,
         "binary_sha256": exe.map(|b| sha256_bytes(&b)),
         "config_sha256": sha256_bytes(booted.config_text.as_bytes()),
@@ -1094,6 +1161,7 @@ fn filled_manifest(
         .collect();
     manifest["filled"] = json!({
         "profile": options.profile,
+        "profile_overlay_sha256": sha256_bytes(profile_yaml(&options.profile)?.as_bytes()),
         "repetitions": options.repetitions,
         "identity": identity,
         "settings": settings,
@@ -1355,7 +1423,12 @@ mod tests {
         let a: BTreeMap<_, _> = profile_overlay("A").unwrap().into_iter().collect();
         assert_eq!(a.len(), 2);
         assert_eq!(a["web.run_limits.searches"], 3);
+        assert_eq!(a["web.run_limits.reads"], 3);
         let b: BTreeMap<_, _> = profile_overlay("B").unwrap().into_iter().collect();
+        assert_eq!(b.len(), 4);
+        for (key, value) in a {
+            assert_eq!(b[&key], value);
+        }
         assert_eq!(b["web.typed_selection"], true);
         assert_eq!(b["web.tool_offer"], "when_asked");
         assert!(profile_overlay("C").is_err());
@@ -1405,11 +1478,26 @@ mod tests {
             let manifest: Value =
                 serde_json::from_slice(&std::fs::read(output.path().join(profile).join("manifest.json")).unwrap())
                     .unwrap();
+            let trial: Value = serde_json::from_slice(
+                &std::fs::read(output.path().join(profile).join("SYNTHETIC-r1.manifest.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(trial["filled"]["question"], "SYNTHETIC");
+            assert_eq!(trial["filled"]["repetition"], 1);
+            assert_eq!(trial["filled"]["replay_complete"], record["replay_complete"]);
+            assert_eq!(
+                trial["filled"]["identity"]["replay_sha256"],
+                manifest["filled"]["identity"]["replay_sha256"]
+            );
             let settings = manifest["filled"]["settings"].as_object().unwrap();
             assert_eq!(settings.len(), manifest["settings"].as_array().unwrap().len());
             assert!(settings.values().all(|v| !v.is_null()), "{settings:?}");
             let expected = if profile == "B" { json!(true) } else { json!(false) };
             assert_eq!(settings["web.typed_selection"], expected);
+            assert_eq!(
+                manifest["filled"]["profile_overlay_sha256"],
+                sha256_bytes(profile_yaml(profile).unwrap().as_bytes())
+            );
             assert_eq!(
                 manifest["filled"]["identity"]["replay_sha256"]["SYNTHETIC"]
                     .as_str()
@@ -1820,7 +1908,7 @@ mod tests {
         ] {
             *state.served.lock().unwrap() = Served::default();
             let booted = boot(
-                vec![("web.run_limits.reads", json!(1))],
+                vec![("web.run_limits.reads".into(), json!(1))],
                 Some((address, hosts.clone())),
                 Some(script.clone()),
             )

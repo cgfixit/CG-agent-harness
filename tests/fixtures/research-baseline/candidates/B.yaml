@@ -1,0 +1,6 @@
+web:
+  run_limits:
+    searches: 3
+    reads: 3
+  typed_selection: true
+  tool_offer: when_asked
