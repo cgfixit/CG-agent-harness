@@ -1167,7 +1167,7 @@ mod tests {
         let earlier = msg("assistant", &format!("{heading}\n\n{quotes}\n\n{caveat}"));
         let user = msg("user", "Corrections:\n- Treat a guess as a receipt.");
         let mut first = String::from(COMPACT_PREFIX);
-        append_reply_quotes(&mut first, &[earlier.clone()], 512);
+        append_reply_quotes(&mut first, std::slice::from_ref(&earlier), 512);
         append_quote_context(&mut first, &[earlier, user], 512);
         assert!(first.contains(heading) && first.contains(caveat));
         assert!(!first.contains("Treat a guess"));
