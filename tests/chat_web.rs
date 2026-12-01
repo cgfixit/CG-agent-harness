@@ -2750,6 +2750,15 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                         let both = content.contains("Evidence from the original outlook.")
                             && content.contains("Evidence from the amended outlook.");
                         requests.lock().unwrap().push(body.clone());
+                        if content.contains("Inventory the requested facts for a publication correction") {
+                            let plan = json!({"facts":[
+                                {"label":"Original outlook","kind":"fact"},
+                                {"label":"What changed","kind":"fact"},
+                                {"label":"Who corrected the outlook","kind":"correcting_actor"},
+                                {"label":"Affected versions","kind":"fact"}
+                            ]});
+                            return Json(common::ok_reply(&plan.to_string(), 20, 3));
+                        }
                         if body["response_format"]["type"] == "json_object" {
                             let mut reply = common::ok_reply("TRUNCATED_DIGEST", 100, 40);
                             reply["choices"][0]["finish_reason"] = json!("length");
@@ -2776,14 +2785,10 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                                     .iter()
                                     .find(|p| p["text"] == "Evidence from the amended outlook.")
                                     .unwrap();
-                                let response = json!({"incomplete":false,"actor_unverified":true,"original":[
-                                    {"id":original["id"],"quote":"Evidence from the original outlook."},
-                                ],"changes":[
-                                    {"id":original["id"],"quote":"Evidence from the amended outlook."},
-                                    {"id":amended["id"],"quote":"The publisher corrected the outlook."},
-                                    {"id":amended["id"],"quote":"from the amended outlook."},
-                                ],"details":[
-                                    {"id":"S9","quote":"Evidence from the amended outlook."}
+                                let response = json!({"facts":[
+                                    {"id":1,"result":"cited","excerpt":{"id":original["id"],"quote":"Evidence from the original outlook."}},
+                                    {"id":2,"result":"cited","excerpt":{"id":original["id"],"quote":"Evidence from the amended outlook."}},
+                                    {"id":3,"result":"actor_unstated","excerpt":{"id":amended["id"],"quote":"The publisher corrected the outlook."}}
                                 ]});
                                 return Json(common::ok_reply(&response.to_string(), 20, 6));
                             }
@@ -2864,7 +2869,7 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
         assert_eq!(run["stats"]["turns_completed"], 2);
         assert_eq!(
             run["stats"]["total_completion_tokens"],
-            if report_usage { 53 } else { 13 }
+            (if report_usage { 53 } else { 13 }) + 3 * u64::from(typed_selection)
         );
         assert_eq!(reads.load(Ordering::SeqCst), 2);
         let checked = captured.lock().unwrap().clone();
@@ -2873,7 +2878,7 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                 .iter()
                 .filter(|v| v["response_format"]["type"] == "json_object")
                 .count(),
-            1
+            1 + usize::from(typed_selection)
         );
         let synthesis = checked.last().unwrap();
         assert!(synthesis["tools"].as_array().is_none_or(Vec::is_empty));
@@ -2903,10 +2908,19 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
             .as_str()
             .unwrap();
         if typed_selection {
-            assert!(final_reply.starts_with("> Evidence from the original outlook.\n\nSource ["));
+            assert!(final_reply.contains("> Evidence from the original outlook.\n\nSource ["));
             assert!(final_reply.contains("] http://docs.example/docs/original")); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
-            assert!(final_reply.contains("is unverified in the cited excerpts."));
-            assert!(final_reply.ends_with("leave part of the answer unresolved."));
+            assert!(final_reply.contains("**2. What changed**\n\nUnresolved"));
+            assert!(final_reply.contains("**3. Who corrected the outlook**\n\nUnresolved"));
+            assert!(final_reply.ends_with("**4. Affected versions**\n\nUnresolved in the retrieved evidence."));
+            let plan = checked
+                .iter()
+                .find(|v| v.to_string().contains("Inventory the requested facts"))
+                .unwrap();
+            assert_eq!(
+                plan["max_tokens"].as_u64().unwrap() + synthesis["max_tokens"].as_u64().unwrap(),
+                checked[0]["max_tokens"].as_u64().unwrap()
+            );
             assert!(!final_reply.contains("amended outlook"));
             assert!(!final_reply.contains("publisher"));
         } else {
@@ -2915,6 +2929,9 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
         s.state.audit.flush_async().await;
         let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
         let rows: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(rows
+            .iter()
+            .any(|r| r["output_tokens"] == 6 + 3 * u64::from(typed_selection)));
         if report_usage {
             assert!(rows.iter().any(|r| r["output_tokens"] == 47));
         } else {

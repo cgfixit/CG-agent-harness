@@ -895,6 +895,8 @@ async fn run_inner(
     let revision_system = (!web_mode.enabled() && comparison.is_some_and(evidence::Comparison::uses_verbatim_answer))
         .then(|| format!("{system}\n\n{}", revision_answer::INSTRUCTIONS));
     let evidence_system = revision_system.as_deref().unwrap_or(system);
+    let mut revision_plan = None;
+    let mut plan_reservation = 0;
     let mut revision_passages = 0;
     if !passages.is_empty() || !run_evidence.queries.is_empty() {
         let receipt_sources: Vec<_> = passages
@@ -921,6 +923,58 @@ async fn run_inner(
         }
         if fits(&context)? {
             sources.extend(passages.iter().map(|p| p.url.clone()));
+            let plan_cap = (cap / 4).min(1024);
+            if revision_system.is_some() && plan_cap >= 64 && !context["passages"].as_array().unwrap().is_empty() {
+                let plan_input = json!({"question":question,"passages":context["passages"]});
+                state
+                    .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
+                    .await?;
+                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                let result = state
+                    .chat
+                    .chat_json(
+                        revision_answer::PLAN_INSTRUCTIONS,
+                        &[ChatMessage {
+                            role: "user".into(),
+                            content: plan_input.to_string(),
+                        }],
+                        Some(model),
+                        plan_cap,
+                        0.0,
+                    )
+                    .await;
+                plan_reservation = plan_cap;
+                let (input, output) = match &result {
+                    Ok(reply) => (reply.reported_prompt_tokens, reply.reported_completion_tokens),
+                    Err(failure) => (
+                        failure.details["prompt_tokens"].as_u64(),
+                        failure.details["completion_tokens"].as_u64(),
+                    ),
+                };
+                *usage = Some(crate::llm::spend::UsageTokens {
+                    input_tokens: input,
+                    output_tokens: output,
+                    ..Default::default()
+                });
+                prompt_tokens = input.unwrap_or(0);
+                completion_tokens = output.unwrap_or(0);
+                *known_completion_tokens = completion_tokens;
+                *usage_snapshot.lock().unwrap() = UsageSnapshot {
+                    pending: usage.clone(),
+                    known_completion_tokens: *known_completion_tokens,
+                };
+                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                revision_plan = result
+                    .ok()
+                    .and_then(|reply| revision_answer::FactPlan::parse(&reply.body_text));
+                state.audit.log(json!({"event":"web_revision_fact_plan","accepted":revision_plan.is_some(),"completion_tokens":output}));
+                if let Some(plan) = &revision_plan {
+                    context["requested_facts"] = plan.prompt();
+                    while !fits(&context)? && context["passages"].as_array_mut().unwrap().pop().is_some() {}
+                }
+            }
+        }
+        if fits(&context)? {
             revision_passages = context["passages"].as_array().unwrap().len();
             messages.push(json!({"role":"user","content":context.to_string()}));
             restored_context = true;
@@ -936,6 +990,7 @@ async fn run_inner(
     } else {
         evidence_system
     };
+    let cap = cap - plan_reservation;
     let extra_system_tokens = super::compaction::estimate_tokens(system).saturating_sub(base_system_tokens);
     let mut evidence_changed = false;
     let mut peak_extra = 0u64;
@@ -1222,7 +1277,10 @@ async fn run_inner(
             if revision_system.is_some() {
                 // The fitted passages are a prefix. In this tools-off turn
                 // their order cannot change, so the visible S identifiers stay bound.
-                reply.body_text = revision_answer::render(&reply.body_text, &passages[..revision_passages]);
+                reply.body_text = revision_plan.as_ref().map_or_else(
+                    || revision_answer::PLAN_UNAVAILABLE.into(),
+                    |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
+                );
             }
             // No text on a call that offered no tools, after web activity this
             // turn. Before, only a turn whose every web call failed kept a
