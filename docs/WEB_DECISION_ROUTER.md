@@ -14,9 +14,9 @@ Standalone `/web research` runs separately.
    sources.
 
 Opt-in typed revision comparisons retain dates and requested probabilities.
-For a dated qualitative revision, a read fills a gap between focused
-passages by continuing the stronger passage. Carryover keeps best focused
-ranks across reads, breaking ties in document order.
+For a dated qualitative revision, a read can continue text that ends partway
+through a sentence. Carryover keeps best focused ranks across reads, breaking
+ties in document order.
 
 ## Implemented behavior and measured limits
 
