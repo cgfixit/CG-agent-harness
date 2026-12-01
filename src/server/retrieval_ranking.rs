@@ -1,7 +1,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-const CHUNK_CHARS: usize = 1200;
+pub(super) const CHUNK_CHARS: usize = 1200;
 const MAX_TERMS: usize = 32;
 pub(super) const CANDIDATE_LIMIT: usize = 64;
 const HIT_CAP: usize = 16;

@@ -3,23 +3,22 @@
 ## Routing design
 
 Use `/goal --web off <goal>` to disable web, `fetch` for reads, and
-`all` for search plus reads. Loops inherit the goal's mode, which defaults
-to `web.goal_web_default`. Uploaded notes withhold search until the user asks
-for outside sources. The server enforces authority, provenance and budgets.
+`all` for search plus reads. Loops inherit the goal mode (default `web.goal_web_default`). Uploaded notes
+withhold search until the user requests outside sources. The server enforces authority, provenance and budgets.
 Standalone `/web research` runs separately.
 
-1. Use sufficient local evidence; otherwise search for leads.
-2. Read primary sources with focused queries; identify gaps.
+1. Search when local evidence is insufficient.
+2. Read primary sources and identify gaps.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
 Opt-in typed revision comparisons retain dates and requested probabilities.
-Disclosures can reserve one of three slots for an exact collaboration sentence
-(up to 600 characters), restored only from the same permitted cache snapshot.
-Already-visible sentences keep their surrounding passages. Carryover keeps dates,
-that sentence and focused evidence. Other dated revisions can continue split sentences.
+Disclosures can retain a complete collaboration sentence (600 characters maximum)
+with nearby actor and capacity context in one passage. Restore requires the
+delivered offsets and permitted snapshot. Revision answers can select exact date
+lines. Other dated revisions can continue split sentences.
 
-## Implemented behavior and measured limits
+## Behavior and limits
 
 ### Provider selection
 
@@ -106,13 +105,12 @@ age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
 The server validates IDs, offered tools, argument structure and call count
-for the entire batch before any send. An individual field bound fails that
-call and leaves valid siblings eligible. If every call fails, the tool loop
-ends and the model gets a tools-off answer attempt. An empty answer
-gets one tools-off retry. The server then reports the outcome itself.
+for the entire batch before any send. Field violations refuse individual calls. If all calls fail, the model gets a tools-off answer attempt.
+An empty answer gets one tools-off retry before the server reports the outcome.
 `WEB_FINAL_EMPTY` can count toward loop failure limits when a read
 succeeded. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
-`GOAL_DONE` is a model marker, with no independent proof.
+`GOAL_DONE` reports unverified completion. For opt-in publication revisions with retained passages,
+it requests one tools-off synthesis within the remaining turn and completion limits.
 
 ### Budgets and verification
 
@@ -122,6 +120,7 @@ Budgets reserve room for offered tools (including opt-in `web_select`), a reply,
 restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
 A truncated digest keeps passages. Opt-in correction answers show quotes or gaps.
+Signer rows select unique spans or quote separate attribution.
 Chronology requests retain both publication-date rows; full inventories report
 missing dates without discarding facts. Affiliation changes require matching
 original/correction sources. Planning and synthesis share the reply cap.

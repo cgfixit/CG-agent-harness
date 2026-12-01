@@ -26,12 +26,12 @@ to exclude web tools/context or `fetch` for reads without search.
 
 `/loop [auto] [--web off|fetch|all] [n] [text]` continues local chat.
 Bare `/loop` defaults to three turns. Text sets a goal. Auto starts after
-five seconds, without a count runs to `GOAL_DONE` or a cap, and can be
-stopped with `/loop stop`. The last turn asks for a complete answer.
+five seconds. Use `/loop stop` to cancel. The last turn requests a complete answer.
 Goal changes, repeats, turn/token caps and consecutive failures can end a run.
-Only a final non-empty `GOAL_DONE` line signals model-reported completion.
-At `web.run_limits`, the server loop ends with one tools-off answer within
-its caps. Tuned replies obey the chat reply cap. Two unlimited caps warn.
+A final non-empty `GOAL_DONE` line signals model-reported completion.
+The server requests one tools-off answer within the remaining caps at `web.run_limits`,
+or after `GOAL_DONE` for opt-in publication revisions with retained passages.
+Tuned replies obey the chat reply cap. Two unlimited caps warn.
 See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
 
 When `/api/status` advertises `server_loop`, eligible auto runs survive

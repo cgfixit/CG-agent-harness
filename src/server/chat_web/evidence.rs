@@ -36,6 +36,10 @@ pub(crate) struct RunEvidence {
 }
 
 impl RunEvidence {
+    pub(crate) fn has_revision_passages(&self, goal: &str) -> bool {
+        !self.receipts.is_empty() && Comparison::for_goal(goal).is_some_and(Comparison::uses_verbatim_answer)
+    }
+
     pub(super) fn remember(&mut self, delivered: &[Passage], comparison: Option<Comparison<'_>>) {
         let Some(first) = delivered.first() else { return };
         // Both lists are kept in recency order and evicted from the front. A
@@ -72,7 +76,8 @@ impl RunEvidence {
         for (rank, passage) in delivered.iter().enumerate() {
             let wanted_anchor = anchors.contains(&&passage.id)
                 || comparison.is_some_and(|c| c.disclosure && c.publication_notice && c.event.is_none())
-                    && passage.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS
+                    && (passage.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS
+                        || describes_capacity(&passage.text))
                     && super::revision_answer::mentions_collaboration(&passage.text.to_ascii_lowercase());
             let mut saved = match receipt.passages.iter().position(|p| p.id == passage.id) {
                 Some(index) => receipt.passages.remove(index),
@@ -213,6 +218,10 @@ impl<'a> From<&Query<'a>> for Query<'a> {
 }
 
 fn has_publication_date(passage: &Passage) -> bool {
+    passage.text.lines().any(is_publication_date_line)
+}
+
+pub(super) fn is_publication_date_line(line: &str) -> bool {
     use std::sync::LazyLock;
     static DATE: LazyLock<regex::Regex> = LazyLock::new(|| {
         let month = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
@@ -225,7 +234,7 @@ fn has_publication_date(passage: &Passage) -> bool {
         ))
         .expect("publication date pattern")
     });
-    DATE.is_match(&passage.text)
+    DATE.is_match(line)
 }
 
 fn states_probability(passage: &Passage, event: &str) -> bool {
@@ -301,7 +310,11 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
 // complete source sentence in one existing slot, with offsets bound to the cache.
 fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
     let slice = text.get(start..end)?;
-    if slice.is_empty() || slice.chars().count() > super::revision_answer::MAX_EXCERPT_CHARS {
+    let length = slice.chars().count();
+    if slice.is_empty()
+        || length > crate::server::retrieval_ranking::CHUNK_CHARS
+        || (length > super::revision_answer::MAX_EXCERPT_CHARS && !describes_capacity(slice))
+    {
         return None;
     }
     let mut passage = available.iter().find(|p| p.start <= start && start < p.end)?.clone();
@@ -313,8 +326,22 @@ fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize)
     Some(passage)
 }
 
+fn describes_capacity(sentence: &str) -> bool {
+    let lower = sentence.to_ascii_lowercase();
+    [
+        "private capacity",
+        "personal capacity",
+        "independent capacity",
+        "independent expert",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
 fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, available: &[Passage]) {
     let mut start = 0;
+    let mut previous_sentence = 0;
+    let mut capacity_start = None;
     for (offset, ch) in text.char_indices() {
         let end = offset + ch.len_utf8();
         if ch == '.' {
@@ -333,10 +360,21 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
             {
                 let trimmed = candidate.trim();
                 let begin = start + candidate.len() - candidate.trim_start().len();
-                if let Some(passage) = sentence_passage(text, available, begin, begin + trimmed.len()) {
+                if trimmed.chars().count() > super::revision_answer::MAX_EXCERPT_CHARS {
+                    previous_sentence = begin;
+                    start = end;
+                    continue;
+                }
+                let finish = begin + trimmed.len();
+                // A capacity qualifier often refers to the actor in its preceding sentence.
+                // Retain that contiguous context when it fits in a single normal passage.
+                let passage = capacity_start
+                    .and_then(|from| sentence_passage(text, available, from, finish))
+                    .or_else(|| sentence_passage(text, available, begin, finish));
+                if let Some(passage) = passage {
                     // Never present a fragment as a complete quote.
                     if trimmed.ends_with(['.', '!', '?']) {
-                        if selected.iter().any(|p| p.text.contains(trimmed)) {
+                        if selected.iter().any(|p| p.text.contains(&passage.text)) {
                             return;
                         }
                         if selected.len() < 3 {
@@ -347,6 +385,15 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
                         return;
                     }
                 }
+            }
+            if ch == '\n' {
+                capacity_start = None;
+                previous_sentence = end;
+            } else {
+                if describes_capacity(candidate) {
+                    capacity_start = Some(previous_sentence);
+                }
+                previous_sentence = start + candidate.len() - candidate.trim_start().len();
             }
             start = end;
         }
@@ -510,6 +557,21 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn reported_completion_needs_a_publication_revision_and_delivered_evidence() {
+        let question = "What did the journal later add to the original notice?";
+        let mut evidence = RunEvidence::default();
+        evidence.searched(question);
+        assert!(!evidence.has_revision_passages(question));
+        let page = revision_page(
+            "https://example.org/notice",
+            "The journal corrected the affiliation.".into(),
+        );
+        evidence.remember(&passages(&page, &crate::server::web_policy::Policy::empty()), None);
+        assert!(evidence.has_revision_passages(question));
+        assert!(!evidence.has_revision_passages("What was the article about?"));
+    }
+
     fn revision_chunk(body: &str, boundary: &str) -> String {
         let padding = " ".repeat(1200 - body.len() - boundary.len());
         format!("{body}{padding}{boundary}")
@@ -581,6 +643,21 @@ mod tests {
         web.cache_page(&revision_page(url, format!("{} Later version.", page.text)), None)
             .unwrap();
         assert!(run.restore(&web).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn retained_disclosure_includes_nearby_actor_and_personal_capacity() {
+        let role = "Ira joined the advisory board. This work was undertaken in a personal capacity.";
+        let collaboration = "The institute collaborates with the municipal archive.";
+        let page = revision_page("https://example.com/notice", format!("Notice. {role} {collaboration}"));
+        let chunks = passages(&page, &crate::server::web_policy::Policy::empty());
+        let mut selected = Vec::new();
+        include_disclosure_sentence(&mut selected, &page.text, &chunks);
+        let [p] = selected.as_slice() else {
+            panic!("expected one disclosure passage")
+        };
+        assert_eq!(p.text, format!("{role} {collaboration}"));
+        assert_eq!(page.text.get(p.start..p.end), Some(p.text.as_str()));
     }
 
     #[test]

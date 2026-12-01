@@ -308,8 +308,23 @@ struct LoopEntry {
     /// Web tool calls this run has made against `web.run_limits` (#772 D4),
     /// charged before each call runs, so a turn that errors keeps them.
     web_spend: super::web_run_budget::RunSpend,
-    /// The first D4 limit reached schedules the run's final synthesis turn.
-    web_budget_spent: Option<super::web_run_budget::Attempt>,
+    /// Reason for the single tools-off final turn, if requested.
+    web_synthesis: Option<WebSynthesis>,
+}
+
+#[derive(Clone, Copy)]
+enum WebSynthesis {
+    Budget(super::web_run_budget::Attempt),
+    ReportedDone,
+}
+
+impl std::fmt::Display for WebSynthesis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Budget(limit) => write!(f, "web budget spent (web.run_limits.{})", limit.label()),
+            Self::ReportedDone => f.write_str("model reported GOAL_DONE (unverified)"),
+        }
+    }
 }
 
 /// Active and recently finished runs, plus the persistence directory.
@@ -368,17 +383,29 @@ impl LoopManager {
             .ok_or_else(|| HarnessError::new("WEB_CANCELLED", "this loop run has ended; nothing more is read"))?;
         let charged = entry.web_spend.charge(attempt, limits);
         if entry.web_spend.is_spent(attempt, limits) {
-            entry.web_budget_spent.get_or_insert(attempt);
+            entry.web_synthesis.get_or_insert(WebSynthesis::Budget(attempt));
         }
         charged
     }
 
-    fn web_budget_spent(&self, run_id: &str) -> Option<super::web_run_budget::Attempt> {
+    fn pending_web_synthesis(&self, run_id: &str) -> Option<WebSynthesis> {
         self.runs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(run_id)?
-            .web_budget_spent
+            .web_synthesis
+    }
+
+    fn request_revision_synthesis(&self, run_id: &str) -> bool {
+        let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = runs.get_mut(run_id) else {
+            return false;
+        };
+        if entry.web_evidence.has_revision_passages(&entry.run.goal) {
+            entry.web_synthesis = Some(WebSynthesis::ReportedDone);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn save_web_evidence(
@@ -474,7 +501,7 @@ impl LoopManager {
             user,
             web_evidence: Default::default(),
             web_spend: Default::default(),
-            web_budget_spent: None,
+            web_synthesis: None,
         };
         let cancel = entry.cancel.clone();
         let sender = entry.events.clone();
@@ -658,7 +685,7 @@ async fn run_turns(
         let (mut run, user, synthesis) = {
             let runs = state.loops.runs.lock().unwrap_or_else(|p| p.into_inner());
             let Some(entry) = runs.get(&run_id) else { return };
-            (entry.run.clone(), entry.user.clone(), entry.web_budget_spent)
+            (entry.run.clone(), entry.user.clone(), entry.web_synthesis)
         };
         if cancel.is_cancelled() {
             finish(
@@ -675,7 +702,7 @@ async fn run_turns(
         }
         if run.config.max_turns > 0 && run.stats.turns_completed >= run.config.max_turns {
             let reason = match synthesis {
-                Some(limit) => format!("{}; loop turn limit reached before synthesis", web_spent_reason(limit)),
+                Some(limit) => format!("{limit}; loop turn limit reached before synthesis"),
                 None => format!("loop budget exhausted ({} turn(s))", run.stats.turns_completed),
             };
             finish(&state, &run_id, run, LoopRunState::Done, reason, &events, &dir).await;
@@ -689,7 +716,7 @@ async fn run_turns(
                 run.stats.total_completion_tokens
             );
             if let Some(limit) = synthesis {
-                reason = format!("{}; {reason} before synthesis", web_spent_reason(limit));
+                reason = format!("{limit}; {reason} before synthesis");
             }
             finish(&state, &run_id, run, LoopRunState::Done, reason, &events, &dir).await;
             return;
@@ -756,8 +783,7 @@ async fn run_turns(
         let mut framed = loop_turn_prompt(turn, total, &run.goal);
         if let Some(limit) = synthesis {
             framed.push_str(&format!(
-                "\n{}; this is the final turn. No web tools are available. Give the final answer from the authorized evidence already read, cite its sources, and state any remaining gaps.",
-                web_spent_reason(limit)
+                "\n{limit}; this is the final turn. No web tools are available. Give the final answer from the authorized evidence already read, cite its sources, and state any remaining gaps.",
             ));
         }
         let req = ChatRequest {
@@ -775,10 +801,19 @@ async fn run_turns(
             goal: &run.goal,
             sign_ins,
             web_synthesis: synthesis.is_some(),
+            revision_completion_cap: matches!(synthesis, Some(WebSynthesis::ReportedDone)).then(|| {
+                if run.config.max_total_completion_tokens == 0 {
+                    u64::MAX
+                } else {
+                    run.config
+                        .max_total_completion_tokens
+                        .saturating_sub(run.stats.total_completion_tokens)
+                }
+            }),
             stop: &cancel,
         };
         let result = chat_inner(state.clone(), peer, user, req, None, Some(loop_turn)).await;
-        let web_spent = state.loops.web_budget_spent(&run_id);
+        let web_spent = state.loops.pending_web_synthesis(&run_id);
         let mut terminal: Option<(LoopRunState, String)> = None;
         // What a pass that does not end the run waits before the next one, and
         // what it tells a watching console.
@@ -810,7 +845,11 @@ async fn run_turns(
                 run.stats.last_reply_preview = reply.chars().take(200).collect();
                 run.stats.tool_failures = next_tool_failures(run.stats.tool_failures, &web_events);
                 if let Some(limit) = synthesis {
-                    terminal = Some((LoopRunState::Done, web_spent_reason(limit)));
+                    let reason = match limit {
+                        WebSynthesis::Budget(_) => limit.to_string(),
+                        WebSynthesis::ReportedDone => format!("{limit}; final revision synthesis returned"),
+                    };
+                    terminal = Some((LoopRunState::Done, reason));
                 } else if let Some(blocking) = loop_blocking_web_code(&web_events) {
                     terminal = Some((
                         LoopRunState::Done,
@@ -825,10 +864,12 @@ async fn run_turns(
                         ),
                     ));
                 } else if web_spent.is_none() && crate::server::routes::core::reply_has_goal_done(&reply) {
-                    terminal = Some((
-                        LoopRunState::Done,
-                        "model reported GOAL_DONE (unverified) — loop stopped".into(),
-                    ));
+                    if !state.web.limits.typed_selection || !state.loops.request_revision_synthesis(&run_id) {
+                        terminal = Some((
+                            LoopRunState::Done,
+                            "model reported GOAL_DONE (unverified) — loop stopped".into(),
+                        ));
+                    }
                 } else if web_spent.is_none() && last_reply.as_deref().is_some_and(|p| replies_nearly_repeat(p, &reply))
                 {
                     terminal = Some((
@@ -898,7 +939,7 @@ async fn run_turns(
                 if let Some(limit) = synthesis {
                     terminal = Some((
                         LoopRunState::Failed,
-                        format!("{}; final synthesis failed ({})", web_spent_reason(limit), error.code),
+                        format!("{limit}; final synthesis failed ({})", error.code),
                     ));
                 } else if web_spent.is_none() && run.stats.consecutive_failures >= run.config.max_failures {
                     // The code the last attempt ended with: the record and the
@@ -951,10 +992,6 @@ fn known_completion(error: &crate::server::errors::ApiError) -> u64 {
         .as_u64()
         .or_else(|| error.details["completion_tokens"].as_u64())
         .unwrap_or(0)
-}
-
-fn web_spent_reason(limit: super::web_run_budget::Attempt) -> String {
-    format!("web budget spent (web.run_limits.{})", limit.label())
 }
 
 async fn finish(
@@ -1076,7 +1113,7 @@ mod tests {
             user: None,
             web_evidence: Default::default(),
             web_spend: Default::default(),
-            web_budget_spent: None,
+            web_synthesis: None,
         };
         manager
             .runs
@@ -1126,7 +1163,7 @@ mod tests {
                 user: None,
                 web_evidence: Default::default(),
                 web_spend: Default::default(),
-                web_budget_spent: None,
+                web_synthesis: None,
             },
         );
         let mut evidence = super::super::chat_web::evidence::RunEvidence::default();
