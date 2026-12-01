@@ -229,6 +229,16 @@ fn comparison_anchors<'a>(available: &'a [Passage], event: Option<&str>) -> impl
         .chain(measure.filter(|measure| date.is_none_or(|dated| dated.id != measure.id)))
 }
 
+fn starts_with_atx_heading(text: &str) -> bool {
+    let text = text.trim_start();
+    let level = text.bytes().take_while(|byte| *byte == b'#').count();
+    (1..=6).contains(&level)
+        && text
+            .as_bytes()
+            .get(level)
+            .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
 // A focused read of a dated revision can jump from an unfinished passage
 // to an appendix. Use the third slot to continue the interrupted text.
 fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
@@ -259,7 +269,7 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
             && !tail
                 .trim_end_matches(['"', '\'', '”', '’', ')', ']'])
                 .ends_with(['.', '!', '?'])
-            && !later.text.trim_start().starts_with("# ")
+            && !starts_with_atx_heading(&later.text)
         {
             *secondary = next.clone();
         }
@@ -502,42 +512,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dated_revision_follows_text_before_the_next_heading() {
+    async fn dated_revision_does_not_continue_into_a_deeper_markdown_heading() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
         let web = WebTool::new(dir.path(), &cfg).unwrap();
-        let url = "https://example.com/correction-continuation";
+        let url = "https://example.com/revision.md";
         web.allow_rule(url, "notices", &[], true).unwrap();
         let text = format!(
-            "{}{}{}# Appendix\nSee the eligibility reimbursement deadline in the original notice.",
+            "{}{}{}# Eligibility\nNew members qualify after six months.",
             revision_chunk(
                 "Published: June 21, 2021\nThis correction updates the program record.",
                 "\n"
             ),
             revision_chunk(
                 &format!(
-                    "# Eligibility reimbursement deadline\n{}",
-                    "Eligibility reimbursement deadline. ".repeat(20)
+                    "# Reimbursement deadline\n{}A reimbursement request is due by September 12.",
+                    "Reimbursement deadline. ".repeat(20)
                 ),
-                "The decision is documented in the "
+                "See the program record "
             ),
-            revision_chunk(
-                "regional service log.\n# Office hours\nThe front desk answers on weekdays.",
-                "\n"
-            )
+            revision_chunk("\n## Office hours\nThe front desk answers on weekdays.", "\n")
         );
         web.cache_page(&revision_page(url, text), None).unwrap();
         let query = Query {
-            comparison: Comparison::for_goal("Where did the correction say the eligibility decision is documented?"),
+            comparison: Comparison::for_goal("What eligibility and reimbursement deadlines changed in the correction?"),
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
         let (result, _, _) = read(&web, url, query, false, true, &audit, "owner").await.unwrap();
         let delivered = result["text"].as_str().unwrap();
         assert!(delivered.contains("Published: June 21, 2021"));
-        assert!(delivered.contains("The decision is documented in the"));
-        assert!(delivered.contains("regional service log."));
+        assert!(delivered.contains("due by September 12"));
+        assert!(delivered.contains("after six months"), "{delivered}");
         assert_eq!(result["receipts"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn dated_revision_follows_text_before_the_next_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/correction-continuation";
+        web.allow_rule(url, "notices", &[], true).unwrap();
+        for continuation in ["regional service log.", "#3 in the regional service log."] {
+            let text = format!(
+                "{}{}{}# Appendix\nSee the eligibility reimbursement deadline in the original notice.",
+                revision_chunk(
+                    "Published: June 21, 2021\nThis correction updates the program record.",
+                    "\n"
+                ),
+                revision_chunk(
+                    &format!(
+                        "# Eligibility reimbursement deadline\n{}",
+                        "Eligibility reimbursement deadline. ".repeat(20)
+                    ),
+                    "The decision is documented in the "
+                ),
+                revision_chunk(
+                    &format!("{continuation}\n# Office hours\nThe front desk answers on weekdays."),
+                    "\n"
+                )
+            );
+            web.cache_page(&revision_page(url, text), None).unwrap();
+            let query = Query {
+                comparison: Comparison::for_goal(
+                    "Where did the correction say the eligibility decision is documented?",
+                ),
+                focus: "eligibility reimbursement deadline",
+            };
+            let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+            let (result, _, _) = read(&web, url, query, false, true, &audit, "owner").await.unwrap();
+            let delivered = result["text"].as_str().unwrap();
+            assert!(delivered.contains("Published: June 21, 2021"));
+            assert!(delivered.contains("The decision is documented in the"));
+            assert!(delivered.contains(continuation));
+            assert_eq!(result["receipts"].as_array().unwrap().len(), 3);
+        }
     }
 
     #[tokio::test]
