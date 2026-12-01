@@ -324,7 +324,7 @@ LAST_VERIFIED_CRATE_PINS: dict[str, str] = {
     "lopdf": "0.47.0",
     "tracing-subscriber": "0.3.23",
 }
-DESKTOP_VERIFIED_CRATE_PINS: dict[str, str] = {"tauri": "2.12.4", "reqwest": "0.13.5"}
+DESKTOP_VERIFIED_CRATE_PINS: dict[str, str] = {"tauri": "2.12.7", "reqwest": "0.13.5"}
 
 # The /browse sidecar's npm pins (browser/package-lock.json). The same version
 # is written by hand in browser/package.json and docs/Browser-Use.md, and the
@@ -639,14 +639,16 @@ INVENTORY: tuple[dict[str, object], ...] = (
     {
         "name": "tauri desktop shell", "category": 5, "controls": {},
         "url": "https://v2.tauri.app/",
-        "versions": "tauri =2.12.4, tauri-plugin-dialog 2, tauri-build 2; objc2/WebKit bindings",
+        "versions": "tauri =2.12.7, tauri-plugin-dialog 2, tauri-build 2; objc2/WebKit bindings",
         "enforcement": "no analytics or crash-reporting crate in desktop/Cargo.lock (T5); the webview's "
                        "own OS-level network behavior is Apple's, not this process's",
-        "scope": "desktop/", "reviewed": "2026-11-20",
-        "evidence": "T5 lock scan clean on 2026-11-20; tauri 2.12.0->2.12.4 changelog read 2026-11-20: "
-                    "bug fixes and tauri-utils/runtime bumps only, no telemetry, updater or crash "
-                    "reporting; MSRV 1.90 matches the desktop pin; tauri's updater plugin is NOT a "
-                    "dependency",
+        "scope": "desktop/", "reviewed": "2026-12-01",
+        "evidence": "T5 lock scan clean on 2026-12-01; tauri 2.12.4->2.12.7 source diff read "
+                    "2026-12-01 (the crates ship no changelog): the dev-server proxy forwards the "
+                    "request path without re-decoding it, event emit no longer holds the webviews lock, "
+                    "macOS restart passes open -g; no telemetry, updater or crash reporting; wry "
+                    "0.57.3's new dom_query tree is android-only; MSRV 1.90 matches the desktop pin; "
+                    "tauri's updater plugin is NOT a dependency",
     },
     {
         "name": "pure library crates", "category": 5, "controls": {},
