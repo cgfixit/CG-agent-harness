@@ -702,6 +702,11 @@ Runs end on stop, goal changes (`LOOP_GOAL_CHANGED`), `loop.max_turns`,
 `loop.max_total_completion_tokens`, `loop.max_failures` consecutive failed turns or
 web rounds, unverified `GOAL_DONE`, a near-repeat or persistent web refusal.
 A busy-model wait is stoppable and lasts at most two hours, without a failure.
+A `LOOP_RATE_LIMIT` refusal is waited out the same way (at most ten minutes,
+else the run fails with that code). A failed turn retries after the cooldown
+doubled per consecutive failure, at most five minutes. `/loop stop` ends the
+turn in flight through the run's own token, never another turn's lease, and
+is not a failure. An abort names the last failing code.
 The budgets ship 200 turns and 200,000 completion tokens (#675). Zero or absent
 means unlimited. With both unlimited, startup and transitions into unbounded
 warn and audit `loop_budgets_unlimited`.
@@ -716,6 +721,7 @@ Runs live in process memory: a restart ends them without resuming, and
 finish metadata, never replies.
 
 - Locked by: `tests/loop_runner.rs` (`runs_are_owner_bound_and_end_when_the_account_is_disabled`,
+  `a_rate_limited_loop_turn_waits_out_the_window_and_is_not_a_failure`, `stopping_a_run_ends_its_turn_in_flight`,
   `loop_start_validates_goal_config_and_run_ids`, `unlimited_turns_do_not_stop_at_five`,
   `unbounded_startup_status_and_run_audit_use_effective_limits`,
   `unbounded_reload_warns_only_on_transition_and_preserves_config`),
