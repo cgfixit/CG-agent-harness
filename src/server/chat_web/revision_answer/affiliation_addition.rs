@@ -1,8 +1,15 @@
 use super::{contiguous, identifies_pair, mentions_affiliation, passage_index, verify, Citation, Passage};
 
 pub(super) fn affiliation_comparison(text: &str) -> bool {
-    text.split(['.', '?', '!', '\n']).any(|clause| {
-        let lower = clause.to_ascii_lowercase();
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("before and after") || lower.contains("before-and-after") {
+        return true;
+    }
+    lower.split(['.', '?', '!', '\n']).any(|clause| {
+        let lower = clause
+            .replace("original article", "article")
+            .replace("original paper", "paper")
+            .replace("original publication date", "publication date");
         mentions_affiliation(clause)
             && lower.split(|c: char| !c.is_alphabetic()).any(|word| {
                 matches!(
@@ -81,12 +88,13 @@ fn addition_notice_matches(original: &Passage, notice: &Passage, shown: &[Passag
         })
 }
 
+static URL: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>\"]+"#).expect("question URL"));
+
 fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool {
     if !notice_role(source) {
         return false;
     }
-    static URL: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>\"]+"#).expect("question URL"));
     let urls: Vec<_> = URL
         .find_iter(question)
         .map(|url| url.as_str().trim_end_matches(['.', ',', ';', '?', '!', ')', ']', '}']))
@@ -116,6 +124,45 @@ fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool
     addition_notice_matches(original, source, shown)
 }
 
+fn matches_requested_person(question: &str, person: &str) -> bool {
+    static NAME_WORD: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b\p{Lu}[\p{L}'’-]*").expect("capitalized name word"));
+    URL.replace_all(question, " ")
+        .split(['.', '?', '!', '\n'])
+        .filter(|clause| mentions_affiliation(clause))
+        .all(|clause| {
+            let clause = clause.trim();
+            NAME_WORD.find_iter(clause).all(|word| {
+                let name = word
+                    .as_str()
+                    .strip_suffix("'s")
+                    .or_else(|| word.as_str().strip_suffix("’s"))
+                    .unwrap_or(word.as_str());
+                let opening = word.start() == 0
+                    && matches!(
+                        name,
+                        "What"
+                            | "Which"
+                            | "Whose"
+                            | "Who"
+                            | "Give"
+                            | "Name"
+                            | "Find"
+                            | "Report"
+                            | "For"
+                            | "Was"
+                            | "Did"
+                            | "Does"
+                            | "List"
+                            | "Identify"
+                            | "Please"
+                            | "The"
+                    );
+                opening || person.split_whitespace().any(|part| part == name)
+            })
+        })
+}
+
 pub(super) fn reported_addition(
     selections: &[Citation],
     subjects: &[Citation],
@@ -135,10 +182,6 @@ pub(super) fn reported_addition(
     static ADDITION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         let name = r"\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){1,4}";
         regex::Regex::new(&format!(r"(?:The authors note that an|An) additional affiliation should be listed for (?P<person>{name})\.\s+The new affiliation should appear as (?P<institution>[^.!?\n]+)\.|(?P<direct_person>{name}) (?:has an additional affiliation with|added an affiliation with) (?P<direct_institution>[^.!?\n]+)\.")).expect("reported affiliation addition")
-    });
-    static NAMED_PERSON: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?:for|by|did|does|about) (?P<person>\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){1,4})")
-            .expect("requested affiliation person")
     });
     let mut selected: Option<Citation> = None;
     for (index, passage) in shown
@@ -161,9 +204,7 @@ pub(super) fn reported_addition(
                     .name("institution")
                     .or_else(|| capture.name("direct_institution"))?
                     .as_str();
-                if NAMED_PERSON
-                    .captures_iter(question)
-                    .any(|named| &named["person"] != person)
+                if !matches_requested_person(question, person)
                     || subjects
                         .iter()
                         .any(|subject| !subject.quote.contains(person) || verify(subject, shown).is_none())
@@ -185,7 +226,8 @@ pub(super) fn reported_addition(
                     id: format!("S{}", index + 1),
                     quote: quote.into(),
                 };
-                if selections.iter().all(supports)
+                if selections.iter().any(|citation| citation.quote.contains(institution))
+                    && selections.iter().all(supports)
                     && (selections.len() == 2 || selections[0].quote == quote)
                     && verify(&excerpt, shown).is_some()
                 {
@@ -203,6 +245,7 @@ pub(super) fn reported_addition(
 #[cfg(test)]
 mod tests {
     use super::super::{tests::passage, *};
+    use super::matches_requested_person;
 
     const ADDITION_QUESTION: &str = "Find the original Giguère-Croteau PNAS paper on North America’s oldest boreal trees and its correction. Give the online and issue dates for each. Who reported the change, whose record changed and how? Who first discovered the omission? Cite the records and identify anything they leave unresolved.";
     const ADDITION_TITLE: &str = "North America’s oldest boreal trees are more efficient water users due to increased [CO2], but do not grow faster - PMC";
@@ -552,6 +595,35 @@ mod tests {
         ] {
             assert!(!plan.render(&input, &[passage(&text, 0)]).contains("Reported addition"));
         }
+    }
+
+    #[test]
+    fn a_subject_selection_cannot_supply_an_unselected_institution() {
+        let question = "What affiliation was added for Igor Drobyshev in https://example.org/notice?";
+        let mut input = addition_answer(false);
+        for i in [3, 4] {
+            input["facts"][i]["excerpt"] = serde_json::json!({"id":"S3","quote":ADDITION_PERSON});
+        }
+        assert!(!addition_plan(question)
+            .render(&input.to_string(), &addition_sources())
+            .contains("Reported addition"));
+    }
+
+    #[test]
+    fn named_subjects_and_before_after_intent_survive_question_phrasing() {
+        for q in [
+            "What affiliation was added to Ada Rowan’s record?",
+            "What was Ada Rowan's added affiliation?",
+        ] {
+            assert!(matches_requested_person(q, "Ada Rowan"));
+            assert!(!matches_requested_person(q, "Anne Martin"));
+        }
+        assert!(affiliation_comparison(
+            "Compare before and after this correction. What affiliation was added?"
+        ));
+        assert!(!affiliation_comparison(
+            "What affiliation was added in the correction to the original article?"
+        ));
     }
 
     #[test]
