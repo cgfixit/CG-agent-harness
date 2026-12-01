@@ -14,6 +14,7 @@ pub(super) const PLAN_INSTRUCTIONS: &str = concat!(
     "Use plain topic labels without answers or citations. Split conjunctions and do not add general background. ",
     "For an original/later comparison use separate entries for the original publication date, ",
     "the notice date, and the original statement or value when relevant. ",
+    "Reserve separate date entries for both records when the question asks for dates or compares then and later. ",
     "For what changed, list each material correction and its requested qualifiers separately. ",
     "For a broad question, use the passages to identify material changes and qualifiers, ",
     "such as disclosed collaborations and their counterparties, funding, and an actor's capacity. ",
@@ -58,7 +59,7 @@ pub(super) fn context(turn: &str, passages: &[Passage], stale_seconds: u64) -> s
 
 const MAX_FACTS: usize = 12;
 const MAX_LABEL_CHARS: usize = 80;
-const MAX_EXCERPT_CHARS: usize = 600;
+pub(super) const MAX_EXCERPT_CHARS: usize = 600;
 // One additional row can preserve a documented relationship omitted by the planner.
 const MAX_RENDERED_FACTS: usize = MAX_FACTS + 1;
 pub(super) const PLAN_UNAVAILABLE: &str =
@@ -85,6 +86,8 @@ struct RequestedFact {
 #[serde(deny_unknown_fields)]
 pub(super) struct FactPlan {
     facts: Vec<RequestedFact>,
+    #[serde(skip)]
+    omitted_dates: Vec<&'static str>,
 }
 
 impl FactPlan {
@@ -141,20 +144,58 @@ impl FactPlan {
                 fact.kind = FactKind::CorrectingActor;
             }
         }
+        // A revision comparison needs separate chronology, never an inferred date value.
+        let lower = question.to_ascii_lowercase();
+        let words: Vec<_> = lower.split(|c: char| !c.is_alphabetic()).collect();
+        let chronology = words.iter().any(|word| matches!(*word, "date" | "dates" | "when"))
+            || words.contains(&"later") && (words.contains(&"then") || words.contains(&"original"));
+        let revision = super::evidence::Comparison::for_goal(question)
+            .is_some_and(super::evidence::Comparison::uses_verbatim_answer);
+        if chronology && revision {
+            for fact in &mut plan.facts {
+                let label = fact.label.to_ascii_lowercase();
+                let words: Vec<_> = label.split(|c: char| !c.is_alphabetic()).collect();
+                if words.iter().any(|word| matches!(*word, "date" | "dates"))
+                    && words.contains(&"original")
+                    && words
+                        .iter()
+                        .any(|word| matches!(*word, "notice" | "correction" | "addendum" | "later"))
+                {
+                    fact.label = "Original publication date".into();
+                }
+            }
+            for (label, terms) in [
+                ("Original publication date", &["original", "initial", "first"][..]),
+                (
+                    "Notice publication date",
+                    &["notice", "correction", "addendum", "later", "retraction"][..],
+                ),
+            ] {
+                let present = plan.facts.iter().any(|fact| {
+                    let label = fact.label.to_ascii_lowercase();
+                    let words: Vec<_> = label.split(|c: char| !c.is_alphabetic()).collect();
+                    words.iter().any(|word| matches!(*word, "date" | "dates"))
+                        && terms.iter().any(|term| words.contains(term))
+                        && !label.contains(" and ")
+                        && !label.contains('/')
+                });
+                if !present {
+                    if plan.facts.len() == MAX_FACTS {
+                        plan.omitted_dates.push(label);
+                        continue;
+                    }
+                    plan.facts.push(RequestedFact {
+                        label: label.into(),
+                        kind: FactKind::Fact,
+                    });
+                }
+            }
+        }
         Some(plan)
     }
 
     pub(super) fn include_disclosed_collaboration(&mut self, question: &str, shown: &[Passage]) {
-        let question = question.to_ascii_lowercase();
-        let disclosure = [
-            "competing interest",
-            "conflict of interest",
-            "conflicts of interest",
-            "disclos",
-        ]
-        .iter()
-        .any(|signal| question.contains(signal));
-        if !disclosure
+        if !requests_disclosure(question)
             || self.facts.iter().any(|fact| {
                 let label = fact.label.to_ascii_lowercase();
                 mentions_collaboration(&label) || label.contains("partnership") || label.contains("worked with")
@@ -228,11 +269,27 @@ impl FactPlan {
             }
             reply.push_str("Unresolved in the retrieved evidence.\n\n");
         }
+        for label in &self.omitted_dates {
+            writeln!(reply, "{label}: unresolved; the fact inventory reached its limit.\n")
+                .expect("writing into a String");
+        }
         reply.trim_end().to_owned()
     }
 }
 
-fn mentions_collaboration(lowercase: &str) -> bool {
+pub(super) fn requests_disclosure(question: &str) -> bool {
+    let question = question.to_ascii_lowercase();
+    [
+        "competing interest",
+        "conflict of interest",
+        "conflicts of interest",
+        "disclos",
+    ]
+    .iter()
+    .any(|signal| question.contains(signal))
+}
+
+pub(super) fn mentions_collaboration(lowercase: &str) -> bool {
     lowercase
         .split(|c: char| !c.is_alphabetic())
         .any(|word| word.starts_with("collaborat"))
@@ -443,6 +500,46 @@ mod tests {
             groups: vec![],
             score: 0.0,
         }
+    }
+
+    #[test]
+    fn chronology_keeps_both_dates_without_inventing_values() {
+        let json = r#"{"facts":[{"label":"Notice publication date","kind":"fact"},{"label":"Journal action","kind":"journal_action"}]}"#;
+        for question in [
+            "Give both publication dates for the original article and later correction.",
+            "What did the authors declare then, and what did the journal later add or correct?",
+        ] {
+            let plan = FactPlan::parse(json, question).unwrap();
+            let rows = plan.prompt();
+            assert_eq!(rows.as_array().unwrap().len(), 3);
+            assert_eq!(rows[2]["label"], "Original publication date");
+            let rendered = plan.render(r#"{"facts":[]}"#, &[]);
+            assert!(rendered.contains("Original publication date**\n\nUnresolved"));
+            assert!(rendered.contains("Notice publication date**\n\nUnresolved"));
+        }
+        for question in [
+            "What is the date?",
+            "Explain the correction",
+            "Who corrected the affiliation?",
+        ] {
+            let plan = FactPlan::parse(json, question).unwrap();
+            assert_eq!(plan.facts.iter().filter(|fact| fact.label.contains("date")).count(), 1);
+            assert!(plan.omitted_dates.is_empty());
+        }
+        let full = serde_json::json!({"facts":(0..MAX_FACTS).map(|n|
+            serde_json::json!({"label":format!("Detail {n}"),"kind":"fact"})
+        ).collect::<Vec<_>>()});
+        let plan = FactPlan::parse(&full.to_string(), "Give both dates of the original and correction.").unwrap();
+        assert_eq!(plan.facts.len(), MAX_FACTS);
+        assert_eq!(plan.omitted_dates.len(), 2);
+        assert!(plan
+            .render("{}", &[])
+            .contains("Notice publication date: unresolved; the fact inventory reached its limit."));
+        let combined = r#"{"facts":[{"label":"Original and correction dates","kind":"fact"},{"label":"Updated disclosure","kind":"fact"}]}"#;
+        let plan = FactPlan::parse(combined, "Give both dates of the original and correction.").unwrap();
+        assert_eq!(plan.facts.len(), 3);
+        assert_eq!(plan.prompt()[0]["label"], "Original publication date");
+        assert_eq!(plan.prompt()[2]["label"], "Notice publication date");
     }
 
     #[test]
