@@ -36,6 +36,10 @@ pub(crate) struct RunEvidence {
 }
 
 impl RunEvidence {
+    pub(crate) fn has_revision_passages(&self, goal: &str) -> bool {
+        !self.receipts.is_empty() && Comparison::for_goal(goal).is_some_and(Comparison::uses_verbatim_answer)
+    }
+
     pub(super) fn remember(&mut self, delivered: &[Passage], comparison: Option<Comparison<'_>>) {
         let Some(first) = delivered.first() else { return };
         // Both lists are kept in recency order and evicted from the front. A
@@ -551,6 +555,21 @@ mod tests {
             "last_modified": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn reported_completion_needs_a_publication_revision_and_delivered_evidence() {
+        let question = "What did the journal later add to the original notice?";
+        let mut evidence = RunEvidence::default();
+        evidence.searched(question);
+        assert!(!evidence.has_revision_passages(question));
+        let page = revision_page(
+            "https://example.org/notice",
+            "The journal corrected the affiliation.".into(),
+        );
+        evidence.remember(&passages(&page, &crate::server::web_policy::Policy::empty()), None);
+        assert!(evidence.has_revision_passages(question));
+        assert!(!evidence.has_revision_passages("What was the article about?"));
     }
 
     fn revision_chunk(body: &str, boundary: &str) -> String {

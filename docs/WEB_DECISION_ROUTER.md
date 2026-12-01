@@ -105,13 +105,12 @@ age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
 The server validates IDs, offered tools, argument structure and call count
-for the entire batch before any send. An individual field bound fails that
-call and leaves valid siblings eligible. If every call fails, the tool loop
-ends and the model gets a tools-off answer attempt. An empty answer
-gets one tools-off retry. The server then reports the outcome itself.
+for the entire batch before any send. Field violations refuse individual calls. If all calls fail, the model gets a tools-off answer attempt.
+An empty answer gets one tools-off retry before the server reports the outcome.
 `WEB_FINAL_EMPTY` can count toward loop failure limits when a read
 succeeded. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
-`GOAL_DONE` is a model marker, with no independent proof.
+`GOAL_DONE` reports unverified completion. For opt-in publication revisions with retained passages,
+it requests one tools-off synthesis within the remaining turn and completion limits.
 
 ### Budgets and verification
 
