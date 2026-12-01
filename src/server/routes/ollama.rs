@@ -67,7 +67,10 @@ pub async fn profile(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value
     let web_chat =
         state.settings.lock().unwrap_or_else(|p| p.into_inner()).web_enabled && !state.chat_tools_unsupported(&model);
     let tool_tokens = if web_chat {
-        compaction::estimate_tokens(&serde_json::to_string(&crate::server::chat_web::tools()).unwrap_or_default())
+        crate::server::chat_web::offered_tool_tokens(
+            crate::server::sessions::GoalWebMode::All,
+            state.web.limits.typed_selection,
+        )
     } else {
         0
     };

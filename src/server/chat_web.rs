@@ -12,7 +12,7 @@ use super::{
 use crate::common::errors::Result;
 use crate::common::tool_broker::assert_allowed;
 use crate::llm::openai_chat::{parse_chat_response, ChatMessage, ChatResult};
-use crate::server::tool_inventory::chat_callable_names;
+use crate::server::tool_inventory::names_from_definitions;
 
 pub(crate) mod evidence;
 mod revision_answer;
@@ -22,6 +22,24 @@ pub fn tools_for(mode: super::sessions::GoalWebMode) -> Vec<Value> {
         .into_iter()
         .filter(|tool| mode.allows(tool["function"]["name"].as_str().unwrap_or("")))
         .collect()
+}
+
+/// Typed selection is available only together with a search that can issue candidate IDs.
+pub(super) fn offered_tools(mode: super::sessions::GoalWebMode, typed_selection: bool) -> Vec<Value> {
+    let mut definitions = tools_for(mode);
+    if typed_selection && mode.allows("web_search") {
+        definitions.push(super::web_select::select_tool());
+    }
+    definitions
+}
+
+pub(super) fn offered_tool_tokens(mode: super::sessions::GoalWebMode, typed_selection: bool) -> u64 {
+    if !mode.enabled() {
+        return 0;
+    }
+    super::compaction::estimate_tokens(
+        &serde_json::to_string(&offered_tools(mode, typed_selection)).expect("JSON definitions"),
+    )
 }
 
 pub fn tools() -> Vec<Value> {
@@ -833,12 +851,8 @@ async fn run_inner(
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
     let mut initial_prompt_tokens = None;
-    let mut definitions = tools_for(web_mode);
-    // #772 typed selection (`web.typed_selection`, ships off): offered beside
-    // search, since only a listing gives candidates.
-    if web.limits.typed_selection && web_mode.allows("web_search") {
-        definitions.push(super::web_select::select_tool());
-    }
+    let definitions = offered_tools(web_mode, web.limits.typed_selection);
+    let callable_names = names_from_definitions(&definitions);
     let mut candidates = super::web_select::Candidates::default();
     // Canonical URLs this turn already read from the origin with `refresh: true`.
     let mut refreshed = std::collections::HashSet::<String>::new();
@@ -1565,7 +1579,7 @@ async fn run_inner(
             let mut selected = Vec::new();
             let mut original_sha256 = None;
             if selected_outcome.is_none() {
-                assert_allowed(name, &argv, &chat_callable_names(web_mode), &state.audit)
+                assert_allowed(name, &argv, &callable_names, &state.audit)
                     .map_err(|e| error("WEB_TOOL_DENIED", &e.message))?;
             }
             // #772 D4: counted before it runs, whatever it returns.
@@ -1838,6 +1852,27 @@ async fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_counts_every_offered_definition_for_each_selection_mode() {
+        use super::super::sessions::GoalWebMode;
+        for mode in [GoalWebMode::Off, GoalWebMode::Fetch, GoalWebMode::All] {
+            for typed in [false, true] {
+                let definitions = offered_tools(mode, typed);
+                let names: Vec<_> = definitions
+                    .iter()
+                    .map(|d| d["function"]["name"].as_str().unwrap())
+                    .collect();
+                assert_eq!(names.contains(&"web_select"), typed && mode == GoalWebMode::All);
+                let expected = if definitions.is_empty() {
+                    0
+                } else {
+                    super::super::compaction::estimate_tokens(&serde_json::to_string(&definitions).unwrap())
+                };
+                assert_eq!(offered_tool_tokens(mode, typed), expected);
+            }
+        }
+    }
 
     #[test]
     fn every_url_in_a_word_is_the_operators() {

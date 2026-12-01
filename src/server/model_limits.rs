@@ -388,8 +388,7 @@ pub fn propose(
             notes.push(format!("At this window the scaled values fail validation: {error}."));
         }
         Ok(limits) => {
-            let tools =
-                compaction::estimate_tokens(&serde_json::to_string(&super::chat_web::tools()).unwrap_or_default());
+            let tools = super::chat_web::offered_tool_tokens(super::sessions::GoalWebMode::All, limits.typed_selection);
             let reservation = compaction::reply_reservation(backend, proposed_reply);
             // At this window the proposal is the ceiling; only a larger window raises it.
             let raise = compaction::WebRaise::for_budget(limits.total_tokens, limits.total_tokens, Some(window));
