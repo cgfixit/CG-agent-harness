@@ -31,7 +31,7 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "Copy the shortest complete source sentence that directly answers each entry. ",
     "Use additional lines only for a replacement or a list that the question specifically asks for. ",
     "Each excerpt must be at most 600 characters. No edits, ellipses or paraphrases. ",
-    "An excerpt may continue into an adjacent passage of the same source. Cite where it starts. ",
+    "An excerpt may continue into an adjacent passage of the same source. Prefer the ID where it starts. ",
     "Keep journal and author actions separate and select the sentence that names the actor ",
     "and states that actor's action. ",
     "For affiliation_original choose the affiliation line from the original article. ",
@@ -40,6 +40,8 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "with affiliation numbers, or a whole sentence naming the affected author. ",
     "For correcting_actor, use result actor_unstated with excerpt if the wording is passive ",
     "and does not name who made the correction. Do not infer an actor from the byline. ",
+    "Before marking an entry as a gap, check all shown passages and adjacent continuations for its ",
+    "actor, action or value. Support the specific fact in the label, not merely a related detail. ",
     "For any unanswered entry use result gap and no excerpt. Do not replace an entry with context."
 );
 
@@ -319,13 +321,25 @@ fn verify<'a>(excerpt: &Citation, shown: &'a [Passage]) -> Option<VerifiedExcerp
             last: None,
         });
     }
-    let (last, next) = shown.iter().enumerate().find(|(_, next)| contiguous(here, next))?;
-    let joined = format!("{}{}", here.text, next.text);
-    whole_excerpt(&joined, quote, Some(here.text.len())).then_some(VerifiedExcerpt {
-        url: &here.url,
-        first,
-        last: Some(last),
-    })
+    for (other, passage) in shown.iter().enumerate() {
+        let (first, last) = if contiguous(here, passage) {
+            (first, other)
+        } else if contiguous(passage, here) {
+            (other, first)
+        } else {
+            continue;
+        };
+        let left = &shown[first];
+        let joined = format!("{}{}", left.text, shown[last].text);
+        if whole_excerpt(&joined, quote, Some(left.text.len())) {
+            return Some(VerifiedExcerpt {
+                url: &left.url,
+                first,
+                last: Some(last),
+            });
+        }
+    }
+    None
 }
 
 fn contiguous(left: &Passage, right: &Passage) -> bool {
@@ -394,6 +408,20 @@ mod tests {
         let shown = [right.clone(), left.clone()];
         let found = verify(&quote, &shown).unwrap();
         assert_eq!((found.first, found.last, found.url), (1, Some(0), left.url.as_str()));
+        let ending_id = Citation {
+            id: "S1".into(),
+            quote: quote.quote.clone(),
+        };
+        let found = verify(&ending_id, &shown).unwrap();
+        assert_eq!((found.first, found.last, found.url), (1, Some(0), left.url.as_str()));
+        assert!(verify(
+            &Citation {
+                id: "S1".into(),
+                quote: "The acknowledgment credited Róża and".into(),
+            },
+            &shown,
+        )
+        .is_none());
         for bad in [
             Passage {
                 url: "https://example.org/other".into(),
@@ -406,7 +434,8 @@ mod tests {
             passage(&right.text, left.end + 1),
             passage(&right.text, left.end - 1),
         ] {
-            assert!(verify(&quote, &[bad, left.clone()]).is_none());
+            assert!(verify(&quote, &[bad.clone(), left.clone()]).is_none());
+            assert!(verify(&ending_id, &[bad, left.clone()]).is_none());
         }
         assert!(verify(
             &Citation {
