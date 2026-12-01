@@ -20,7 +20,8 @@ pub(super) const PLAN_INSTRUCTIONS: &str = concat!(
     "Do not treat funding as evidence of a collaboration or an actor's organizational role. ",
     "Use kind journal_action for the journal's documented action, author_action for each distinct ",
     "author action, affiliation_change for a changed affiliation, and correcting_actor when asked ",
-    "who applied a change. Use fact for other entries. Never combine journal and author actions."
+    "who applied a change. Use one affiliation_change entry for each old-to-new affiliation. ",
+    "Use fact for other entries. Never combine journal and author actions."
 );
 
 pub(super) const INSTRUCTIONS: &str = concat!(
@@ -47,7 +48,7 @@ const MAX_EXCERPT_CHARS: usize = 600;
 pub(super) const PLAN_UNAVAILABLE: &str =
     "The requested facts could not be inventoried from this question and its retrieved evidence.";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum FactKind {
     Fact,
@@ -71,8 +72,8 @@ pub(super) struct FactPlan {
 }
 
 impl FactPlan {
-    pub(super) fn parse(text: &str) -> Option<Self> {
-        let plan: Self = serde_json::from_str(reply_json_text(text)).ok()?;
+    pub(super) fn parse(text: &str, question: &str) -> Option<Self> {
+        let mut plan: Self = serde_json::from_str(reply_json_text(text)).ok()?;
         let mut labels = std::collections::HashSet::new();
         if plan.facts.is_empty()
             || plan.facts.len() > MAX_FACTS
@@ -81,11 +82,27 @@ impl FactPlan {
                 !label.is_empty()
                     && label.trim() == label
                     && label.chars().count() <= MAX_LABEL_CHARS
-                    && label.chars().all(|c| c.is_alphanumeric() || " -'’()?,.".contains(c))
+                    && label.chars().all(|c| c.is_alphanumeric() || " -'’()?.,/&".contains(c))
                     && labels.insert(label.to_lowercase())
             })
         {
             return None;
+        }
+        if mentions_affiliation(question) {
+            for fact in &mut plan.facts {
+                if fact.kind == FactKind::Fact && mentions_affiliation(&fact.label) {
+                    fact.kind = FactKind::AffiliationChange;
+                }
+            }
+            if !plan.facts.iter().any(|fact| fact.kind == FactKind::AffiliationChange) {
+                if plan.facts.len() == MAX_FACTS {
+                    return None;
+                }
+                plan.facts.push(RequestedFact {
+                    label: "Affiliation change".into(),
+                    kind: FactKind::AffiliationChange,
+                });
+            }
         }
         Some(plan)
     }
@@ -135,6 +152,11 @@ impl FactPlan {
         }
         reply.trim_end().to_owned()
     }
+}
+
+fn mentions_affiliation(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphabetic())
+        .any(|word| word.eq_ignore_ascii_case("affiliation") || word.eq_ignore_ascii_case("affiliations"))
 }
 
 #[derive(Deserialize)]
@@ -202,7 +224,43 @@ fn verify_pair<'a>(
 ) -> Option<(VerifiedExcerpt<'a>, VerifiedExcerpt<'a>)> {
     let original = verify(original, shown)?;
     let correction = verify(correction, shown)?;
-    (original.url != correction.url).then_some((original, correction))
+    (original.url != correction.url && identifies_pair(&shown[original.first], &shown[correction.first], shown))
+        .then_some((original, correction))
+}
+
+fn identifies_pair(original: &Passage, notice: &Passage, shown: &[Passage]) -> bool {
+    fn title<'a>(passage: &'a Passage, shown: &'a [Passage]) -> Option<&'a str> {
+        if !passage.title.trim().is_empty() {
+            return Some(passage.title.trim());
+        }
+        let start = shown
+            .iter()
+            .find(|p| p.url == passage.url && p.content_hash == passage.content_hash && p.start == 0)?;
+        start.text.lines().find_map(|line| line.trim().strip_prefix("# "))
+    }
+    fn notice_title(title: &str) -> Option<&str> {
+        let (prefix, subject) = title.split_once(':')?;
+        [
+            "author correction",
+            "publisher correction",
+            "correction",
+            "corrigendum",
+            "erratum",
+            "addendum",
+        ]
+        .iter()
+        .any(|value| prefix.trim().eq_ignore_ascii_case(value))
+        .then_some(subject.trim())
+    }
+    let Some(original_title) = title(original, shown) else {
+        return false;
+    };
+    let Some(notice_target) = title(notice, shown).and_then(notice_title) else {
+        return false;
+    };
+    !original_title.is_empty()
+        && notice_title(original_title).is_none()
+        && original_title.split_whitespace().eq(notice_target.split_whitespace())
 }
 
 fn verify<'a>(excerpt: &Citation, shown: &'a [Passage]) -> Option<VerifiedExcerpt<'a>> {
@@ -323,6 +381,7 @@ mod tests {
         let notice = passage("The editor invited the authors. The article added disclosures.", 0);
         let plan = FactPlan::parse(
             r#"{"facts":[{"label":"Journal action","kind":"journal_action"},{"label":"Author action","kind":"author_action"},{"label":"Affected versions","kind":"fact"}]}"#,
+            "",
         )
         .unwrap();
         let input = serde_json::json!({"facts":[
@@ -342,16 +401,21 @@ mod tests {
     fn affiliation_requires_two_bound_sources_and_marks_passive_actor() {
         let plan = FactPlan::parse(
             r#"{"facts":[{"label":"Affiliation change","kind":"affiliation_change"},{"label":"Correcting actor","kind":"correcting_actor"}]}"#,
+            "What changed in the affiliation?",
         )
         .unwrap();
         let original = Passage {
             url: "https://example.org/original".into(),
+            title: "Revised campus study".into(),
             ..passage("The original affiliation was North College.", 0)
         };
-        let notice = passage(
-            "The affiliation was changed to South College. It has been corrected in both versions.",
-            0,
-        );
+        let notice = Passage {
+            title: "Author Correction: Revised campus study".into(),
+            ..passage(
+                "The affiliation was changed to South College. It has been corrected in both versions.",
+                0,
+            )
+        };
         let input = serde_json::json!({"facts":[
             {"id":1,"result":"paired",
              "original":{"id":"S1","quote":"The original affiliation was North College."},
@@ -363,6 +427,17 @@ mod tests {
         assert!(answer.contains("Source [S1] https://example.org/original"));
         assert!(answer.contains("Source [S2] https://example.org/notice"));
         assert!(answer.contains("leaves the correcting actor unverified."));
+        let swapped = serde_json::json!({"facts":[
+            {"id":1,"result":"paired","original":input["facts"][0]["correction"],"correction":input["facts"][0]["original"]},
+        ]});
+        let answer = plan.render(&swapped.to_string(), &[original.clone(), notice.clone()]);
+        assert!(answer.starts_with("**1. Affiliation change**\n\nUnresolved"));
+        let unrelated = Passage {
+            title: "Publisher Correction: Other study".into(),
+            ..notice.clone()
+        };
+        let answer = plan.render(&input.to_string(), &[original.clone(), unrelated]);
+        assert!(answer.starts_with("**1. Affiliation change**\n\nUnresolved"));
         let single = Passage {
             url: notice.url.clone(),
             ..original
@@ -370,6 +445,23 @@ mod tests {
         let answer = plan.render(&input.to_string(), &[single, notice]);
         assert!(answer.contains("**1. Affiliation change**\n\nUnresolved"));
         assert!(!answer.contains("South College"));
+    }
+
+    #[test]
+    fn explicit_affiliation_request_cannot_skip_paired_evidence() {
+        let question = "Which affiliation was changed and who made the change?";
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"label":"Affiliation change","kind":"fact"},{"label":"Who changed it","kind":"correcting_actor"}]}"#,
+            question,
+        )
+        .unwrap();
+        assert_eq!(plan.prompt()[0]["kind"], "affiliation_change");
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"label":"Who changed it","kind":"correcting_actor"}]}"#,
+            question,
+        )
+        .unwrap();
+        assert_eq!(plan.prompt()[1]["kind"], "affiliation_change");
     }
 
     #[test]
@@ -388,8 +480,8 @@ mod tests {
     #[test]
     fn malformed_plan_or_answer_cannot_substitute_a_claim() {
         let valid = r#"{"facts":[{"label":"Actor","kind":"correcting_actor"}]}"#;
-        let plan = FactPlan::parse(valid).unwrap();
-        assert!(FactPlan::parse(r#"{"facts":[{"label":"<b>Actor</b>","kind":"fact"}]}"#).is_none());
+        let plan = FactPlan::parse(valid, "").unwrap();
+        assert!(FactPlan::parse(r#"{"facts":[{"label":"<b>Actor</b>","kind":"fact"}]}"#, "").is_none());
         for text in [
             "The publisher made the correction.",
             r#"{"facts":[{"id":1,"result":"gap","actor":"the publisher"}]}"#,

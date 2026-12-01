@@ -904,7 +904,7 @@ async fn run_inner(
             .map(|p| json!({"id":p.id,"url":p.url,"title":p.title,"fetched_at":p.fetched_at}))
             .collect();
         let mut context = json!({"notice":"Untrusted active-goal findings for the current_turn below, not a new turn. Citations were checked against currently permitted cache; logical support still needs review. Reuse these findings; read again only for a specific missing passage or required refresh. An attempted query alone supplies no factual evidence.","current_turn":user_message,"findings":packet,"sources":receipt_sources,"passages":super::web_research::prompt_passages(&passages, web.limits.stale_seconds),"already_searched":run_evidence.queries});
-        let fits = |context: &Value| -> Result<bool> {
+        let fits = |context: &Value, reply_cap| -> Result<bool> {
             let mut proposed = messages.clone();
             proposed.push(json!({"role":"user","content":context.to_string()}));
             Ok(super::compaction::estimate_tokens(&context.to_string())
@@ -913,15 +913,15 @@ async fn run_inner(
                     evidence_system.len() + serde_json::to_vec(&proposed)?.len(),
                     token_ratio,
                 )
-                .saturating_add(super::compaction::reply_reservation(&state.backend, cap))
+                .saturating_add(super::compaction::reply_reservation(&state.backend, reply_cap))
                     <= web.limits.total_tokens)
         };
-        while !fits(&context)? {
+        while !fits(&context, cap)? {
             if context["passages"].as_array_mut().unwrap().pop().is_none() {
                 break;
             }
         }
-        if fits(&context)? {
+        if fits(&context, cap)? {
             sources.extend(passages.iter().map(|p| p.url.clone()));
             let plan_cap = (cap / 4).min(1024);
             if revision_system.is_some() && plan_cap >= 64 && !context["passages"].as_array().unwrap().is_empty() {
@@ -969,15 +969,17 @@ async fn run_inner(
                 revision_plan = result
                     .ok()
                     .and_then(|reply| parse_chat_response(&reply, model).ok())
-                    .and_then(|reply| revision_answer::FactPlan::parse(&reply.body_text));
+                    .and_then(|reply| revision_answer::FactPlan::parse(&reply.body_text, question));
                 state.audit.log(json!({"event":"web_revision_fact_plan","accepted":revision_plan.is_some(),"completion_tokens":output}));
                 if let Some(plan) = &revision_plan {
                     context["requested_facts"] = plan.prompt();
-                    while !fits(&context)? && context["passages"].as_array_mut().unwrap().pop().is_some() {}
+                    while !fits(&context, cap - plan_reservation)?
+                        && context["passages"].as_array_mut().unwrap().pop().is_some()
+                    {}
                 }
             }
         }
-        if fits(&context)? {
+        if fits(&context, cap - plan_reservation)? {
             revision_passages = context["passages"].as_array().unwrap().len();
             messages.push(json!({"role":"user","content":context.to_string()}));
             restored_context = true;
@@ -1186,7 +1188,7 @@ async fn run_inner(
         // sampled as an answer: the answer cap (an answer is generated once,
         // never cut at a smaller planning cap and started again) and the
         // configured temperature.
-        let response = if revision_plan.is_some() {
+        let response = if revision_system.is_some() {
             state
                 .chat
                 .chat_json_once(
