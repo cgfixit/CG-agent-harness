@@ -976,7 +976,9 @@ async fn run_inner(
                     .and_then(|reply| parse_chat_response(&reply, model).ok())
                     .and_then(|reply| revision_answer::FactPlan::parse(&reply.body_text, question));
                 state.audit.log(json!({"event":"web_revision_fact_plan","accepted":revision_plan.is_some(),"completion_tokens":output}));
-                if let Some(plan) = &revision_plan {
+                if let Some(plan) = &mut revision_plan {
+                    let shown = context["passages"].as_array().unwrap().len();
+                    plan.include_disclosed_collaboration(question, &passages[..shown]);
                     context["requested_facts"] = plan.prompt();
                     while !fits(&context, cap - plan_reservation)?
                         && context["passages"].as_array_mut().unwrap().pop().is_some()

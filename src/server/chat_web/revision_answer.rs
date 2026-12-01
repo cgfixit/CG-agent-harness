@@ -17,7 +17,8 @@ pub(super) const PLAN_INSTRUCTIONS: &str = concat!(
     "For what changed, list each material correction and its requested qualifiers separately. ",
     "For a broad question, use the passages to identify material changes and qualifiers, ",
     "such as disclosed collaborations and their counterparties, funding, and an actor's capacity. ",
-    "Do not treat funding as evidence of a collaboration or an actor's organizational role. ",
+    "Keep documented institutional collaborators and counterparties in their own entry, distinct ",
+    "from who funded the work and the capacity in which an individual acted. ",
     "Use kind journal_action for the journal's documented action, author_action for each distinct ",
     "author action, affiliation_change for a changed affiliation, and correcting_actor when asked ",
     "who applied a change. Use one affiliation_change entry for each old-to-new affiliation. ",
@@ -58,6 +59,8 @@ pub(super) fn context(turn: &str, passages: &[Passage], stale_seconds: u64) -> s
 const MAX_FACTS: usize = 12;
 const MAX_LABEL_CHARS: usize = 80;
 const MAX_EXCERPT_CHARS: usize = 600;
+// One additional row can preserve a documented relationship omitted by the planner.
+const MAX_RENDERED_FACTS: usize = MAX_FACTS + 1;
 pub(super) const PLAN_UNAVAILABLE: &str =
     "The requested facts could not be inventoried from this question and its retrieved evidence.";
 
@@ -141,6 +144,33 @@ impl FactPlan {
         Some(plan)
     }
 
+    pub(super) fn include_disclosed_collaboration(&mut self, question: &str, shown: &[Passage]) {
+        let question = question.to_ascii_lowercase();
+        let disclosure = [
+            "competing interest",
+            "conflict of interest",
+            "conflicts of interest",
+            "disclos",
+        ]
+        .iter()
+        .any(|signal| question.contains(signal));
+        if !disclosure
+            || self.facts.iter().any(|fact| {
+                let label = fact.label.to_ascii_lowercase();
+                mentions_collaboration(&label) || label.contains("partnership") || label.contains("worked with")
+            })
+            || !shown
+                .iter()
+                .any(|p| mentions_collaboration(&p.text.to_ascii_lowercase()))
+        {
+            return;
+        }
+        self.facts.push(RequestedFact {
+            label: "Disclosed institutional collaborations and counterparties".into(),
+            kind: FactKind::Fact,
+        });
+    }
+
     pub(super) fn prompt(&self) -> serde_json::Value {
         let mut rows = Vec::new();
         for (index, fact) in self.facts.iter().enumerate() {
@@ -202,6 +232,12 @@ impl FactPlan {
     }
 }
 
+fn mentions_collaboration(lowercase: &str) -> bool {
+    lowercase
+        .split(|c: char| !c.is_alphabetic())
+        .any(|word| word.starts_with("collaborat"))
+}
+
 fn mentions_affiliation(text: &str) -> bool {
     text.split(|c: char| !c.is_alphabetic())
         .any(|word| word.eq_ignore_ascii_case("affiliation") || word.eq_ignore_ascii_case("affiliations"))
@@ -223,7 +259,7 @@ struct FactAnswer {
 
 impl FactAnswer {
     fn unique(&self, id: usize) -> Option<FactEvidence> {
-        if self.facts.len() > 2 * MAX_FACTS {
+        if self.facts.len() > 2 * MAX_RENDERED_FACTS {
             return None;
         }
         let mut matches = self.facts.iter().filter(|row| row["id"].as_u64() == Some(id as u64));
@@ -589,6 +625,42 @@ mod tests {
         ));
         assert!(!whole_excerpt(source, "as the publisher.", None));
         assert!(!whole_excerpt(source, "It was reported that the", None));
+    }
+
+    #[test]
+    fn a_visible_collaboration_gets_a_distinct_disclosure_row() {
+        let funding = passage("Public grants financed the work.", 0);
+        let collaboration = passage("The institute collaborated with three universities.", 50);
+        let question = "What changed in the competing interests disclosure?";
+        let json = r#"{"facts":[{"label":"Institutional funding","kind":"fact"},{"label":"The author's private capacity","kind":"fact"}]}"#;
+        let mut plan = FactPlan::parse(json, question).unwrap();
+        plan.include_disclosed_collaboration(question, &[funding]);
+        plan.include_disclosed_collaboration("What date changed?", std::slice::from_ref(&collaboration));
+        assert_eq!(plan.prompt().as_array().unwrap().len(), 2);
+        plan.include_disclosed_collaboration(question, std::slice::from_ref(&collaboration));
+        plan.include_disclosed_collaboration(question, std::slice::from_ref(&collaboration));
+        assert_eq!(plan.prompt().as_array().unwrap().len(), 3);
+        assert_eq!(
+            plan.prompt()[2]["label"],
+            "Disclosed institutional collaborations and counterparties"
+        );
+        let reply = r#"{"facts":[{"id":3,"result":"cited","excerpt":{"id":"S1","quote":"The institute collaborated with three universities."}}]}"#;
+        assert!(plan.render(reply, &[collaboration]).contains("Source [S1]"));
+    }
+
+    #[test]
+    fn an_at_capacity_inventory_keeps_all_rows_when_a_collaboration_was_omitted() {
+        let question = "What did the competing interests notice disclose?";
+        let facts = (0..MAX_FACTS)
+            .map(|n| serde_json::json!({"label":format!("Requested detail {n}"),"kind":"fact"}))
+            .collect::<Vec<_>>();
+        let mut plan = FactPlan::parse(&serde_json::json!({"facts":facts}).to_string(), question).unwrap();
+        plan.include_disclosed_collaboration(
+            question,
+            &[passage("The institute collaborates with the university.", 0)],
+        );
+        assert_eq!(plan.prompt().as_array().unwrap().len(), MAX_RENDERED_FACTS);
+        assert_eq!(plan.prompt()[MAX_FACTS - 1]["label"], "Requested detail 11");
     }
 
     #[test]
