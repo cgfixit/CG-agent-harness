@@ -83,10 +83,10 @@ carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_
 ### Passage selection and loop carryover
 
 [Evidence selection](../src/server/chat_web/evidence.rs) uses focused BM25
-queries. Single-page reads yield three passages at most. Multi-page ranking
-keeps two per page. Receipts describe complete passages. Omitted `refresh`
-favors fresh active-goal cache entries. Other reads default fresh. `true`
-refreshes once per page per turn. `false` allows policy-checked cache reuse.
+queries. Reads return three passages maximum. Multi-page ranking keeps two per page.
+Receipts cover complete passages. Markdown headings end dated-revision continuations.
+Omitted `refresh` favors fresh goal cache. Other reads refresh.
+`true` refreshes once per page per turn. `false` permits policy-checked reuse.
 [Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) distinguishes `cached-passages` tool results from `restored-passages` shown in the goal context.
 
 A useful changed batch generates a digest of up to 1,024 tokens before the
