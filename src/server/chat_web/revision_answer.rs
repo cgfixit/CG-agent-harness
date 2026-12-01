@@ -83,7 +83,9 @@ impl FactPlan {
                 !label.is_empty()
                     && label.trim() == label
                     && label.chars().count() <= MAX_LABEL_CHARS
-                    && label.chars().all(|c| c.is_alphanumeric() || " -'’()?.,/&".contains(c))
+                    && label
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || " -–—'’()?.,/&".contains(c))
                     && labels.insert(label.to_lowercase())
             })
         {
@@ -537,6 +539,16 @@ mod tests {
         ));
         assert!(!whole_excerpt(source, "as the publisher.", None));
         assert!(!whole_excerpt(source, "It was reported that the", None));
+    }
+
+    #[test]
+    fn accepts_plain_labels_with_typographic_dashes() {
+        let label = "Researcher’s role in the WHO–China study";
+        let text = serde_json::json!({"facts":[{"label":label,"kind":"fact"}]}).to_string();
+        let plan = FactPlan::parse(&text, "").expect("typographic punctuation is plain text");
+        assert_eq!(plan.prompt()[0]["label"], label);
+        let markup = text.replace("WHO–China", "<b>WHO–China</b>");
+        assert!(FactPlan::parse(&markup, "").is_none());
     }
 
     #[test]
