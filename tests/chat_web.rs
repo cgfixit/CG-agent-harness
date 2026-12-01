@@ -4005,7 +4005,10 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
     let (c1, c9) = (read("c1"), read("c9"));
     let skip = r#"{"decision":"skip","candidate":"c1"}"#;
     model.set_reply(json!([
-        tool_call_reply("web_search", r#"{"query":"listed page"}"#, "search"),
+        tool_batch(&[
+            ("web_search", r#"{"query":"listed page"}"#),
+            ("web_search", r#"{"query":"premature reformulation"}"#),
+        ]),
         tool_batch(&[("web_select", &c9), ("web_select", skip), ("web_select", &c1)]),
         common::ok_reply("Answered.", 20, 6)
     ]));
@@ -4021,14 +4024,16 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
     assert!(offered.contains(&"web_select".to_string()), "{offered:?}");
     let tools = reply["web_tools"].as_array().expect("web tools ran");
     assert_eq!(tools[0]["result"]["results"][0]["candidate"], "c1", "{reply}");
-    assert_eq!(tools[1]["code"], "WEB_CANDIDATE_UNKNOWN", "an invented id: {reply}");
-    assert_eq!(tools[2]["result"]["decision"], "skip", "{reply}");
-    assert_eq!(tools[3]["ok"], true, "{reply}");
+    assert_eq!(tools[1]["code"], "WEB_SEARCH_REVIEW_LISTING", "{reply}");
+    assert!(tools[0]["result"]["next_step"].as_str().unwrap().contains("ambiguous"));
+    assert_eq!(tools[2]["code"], "WEB_CANDIDATE_UNKNOWN", "an invented id: {reply}");
+    assert_eq!(tools[3]["result"]["decision"], "skip", "{reply}");
+    assert_eq!(tools[4]["ok"], true, "{reply}");
     assert_eq!(
-        tools[3]["tool"], "web_fetch",
+        tools[4]["tool"], "web_fetch",
         "a read runs as the listed URL's fetch: {reply}"
     );
-    assert_eq!(tools[3]["target"], "http://docs.example/page", "{reply}"); // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+    assert_eq!(tools[4]["target"], "http://docs.example/page", "{reply}"); // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
     assert_eq!(reads.load(Ordering::SeqCst), 1, "only the resolved candidate was read");
     // Ids belong to the turn whose listing gave them.
     model.set_reply(json!([
@@ -4051,6 +4056,36 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
     assert_eq!(status, 200);
     let tools = model.last_request().unwrap()["tools"].to_string();
     assert!(tools.contains("web_search") && !tools.contains("web_select"), "{tools}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn typed_selection_can_refine_after_reviewing_an_ambiguous_listing() {
+    let (address, reads, task) = listing_fixture().await;
+    let model = common::start_mock_model().await;
+    let s = listing_spawn(&model, address, legacy_options().with("web.typed_selection", "true")).await;
+    let search_rule = "http://google.fixture/*"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+    assert_eq!(s.post_json("/api/web/allow", json!({"url":search_rule})).await.0, 200);
+    model.set_reply(json!([
+        tool_call_reply("web_search", r#"{"query":"ambiguous candidate"}"#, "initial"),
+        tool_call_reply(
+            "web_search",
+            r#"{"query":"candidate exact publication year"}"#,
+            "refined"
+        ),
+        common::ok_reply("The listings did not identify a source.", 20, 6)
+    ]));
+    let (status, reply) = s
+        .post_json("/api/chat", json!({"message":"Find the original publication."}))
+        .await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["web_tools"][0]["ok"], true, "{reply}");
+    assert_eq!(reply["web_tools"][1]["ok"], true, "{reply}");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "an ambiguous listing must not cause an automatic read"
+    );
     task.abort();
 }
 

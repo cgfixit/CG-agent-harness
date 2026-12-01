@@ -52,6 +52,9 @@ AI overviews, knowledge graphs and Tavily answers are excluded. Recognized
 `site:` and `-site:` operators constrain results. A provider key anywhere in
 a listing refuses it. Search sends the query and count. Firecrawl sends
 a qualifying URL only. Neither receives the conversation as a search input.
+Typed selection defers sibling searches after a delivered listing with
+candidate IDs. Deferred calls consume tool slots. Search budgets remain
+available for a later round to refine an ambiguous listing.
 
 ### Read authority and fallback
 
@@ -85,6 +88,9 @@ carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_
 [Evidence selection](../src/server/chat_web/evidence.rs) uses focused BM25
 queries. Reads return three passages maximum. Multi-page ranking keeps two per page.
 Receipts cover complete passages. Markdown headings end dated-revision continuations.
+For an exact quote crossing two shown adjacent passages of one source snapshot,
+the revision verifier binds both passages in document order even if the model
+named the passage containing the end. The quote must still support its fact.
 Omitted `refresh` favors fresh goal cache. Other reads refresh.
 `true` refreshes once per page per turn. `false` permits policy-checked reuse.
 [Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) distinguishes `cached-passages` tool results from `restored-passages` shown in the goal context.
