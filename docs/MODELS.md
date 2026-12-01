@@ -44,12 +44,11 @@ without it. `unavailable` means the probe failed.
 `not_probed` means the endpoint or provider is ineligible. The console offers
 terminal pull commands. `POST /api/ollama/pull` uses an idle deadline.
 
-`/model profile` reports declared and loaded context and effective limits.
-`auto_tune` measures a short local generate at startup and on selection:
-latency and the loaded window.
-It tightens token budgets below 32768, tunes eligible timeouts and suppresses
-tools for models declaring no support. Larger windows allow configured
-increases.
+`/model profile` reports declared/loaded context and effective limits.
+At startup and model selection, `auto_tune` measures local speed and checks the
+loaded window. The console shows measurement progress. Accepted server loops wait
+automatically. Tuning tightens budgets below 32768, adjusts timeouts and suppresses
+unsupported tools. Larger windows permit configured increases.
 Chat and eligible synthesis deadlines can scale up to one hour. Discovery
 planning accounts for cold load, planning rounds and one bounded crawl.
 `/model use local` restores the configured backend. Optional

@@ -1825,18 +1825,22 @@ async function refreshReadiness(s) {
     paintChip('hWeb', 'unknown', label, window.__cyclawRole ? 'This account cannot read web status.' : 'Sign in to see web tool status.');
     return;
   }
+  const measuring = s.measuring_model_speed === true && s.base_url !== null;
+  if (measuring) {
+    paintChip('hModelChip', 'warn', 'measuring speed', 'Server loops can start now and continue automatically after measurement.');
+  }
   const [inventory, web] = await Promise.all([
-    s.base_url === null ? Promise.resolve(null) : api('/api/ollama/inventory').catch(() => undefined),
+    s.base_url === null || measuring ? Promise.resolve(null) : api('/api/ollama/inventory').catch(() => undefined),
     api('/api/web').catch(() => undefined),
   ]);
   if (revision !== readinessRevision) return;
   if (s.base_url === null) {
     paintChip('hModelChip', 'unknown', 'cloud', 'Cloud chat model; the console does not probe cloud providers.');
-  } else if (!inventory || inventory.configured_state === 'not_probed') {
+  } else if (!measuring && (!inventory || inventory.configured_state === 'not_probed')) {
     paintChip('hModelChip', 'unknown', 'not checked', 'The console checks reachability only for a loopback Ollama endpoint. Send a message to test.');
-  } else if (inventory.configured_state === 'unavailable') {
+  } else if (inventory && inventory.configured_state === 'unavailable') {
     paintChip('hModelChip', 'bad', 'unreachable', 'Nothing is answering at ' + (inventory.endpoint || modelEndpoint()) + '. Start the model service, then retry.');
-  } else {
+  } else if (inventory) {
     const installed = Array.isArray(inventory.models) && inventory.models.some(m => m && m.name === s.model);
     if (installed || (inventory.configured_model === s.model && inventory.configured_state === 'installed')) {
       paintChip('hModelChip', 'ok', 'ready', 'Installed at ' + (inventory.endpoint || modelEndpoint()) + '.');
@@ -5170,6 +5174,8 @@ function onServerLoopEvent(event, activeLoop) {
     if (['stopped', 'failed', 'done'].includes(run.state)) {
       if (loopState === activeLoop) stopLoop('loop ' + run.state + (run.reason ? ' — ' + run.reason : ''));
     } else if (loopState === activeLoop) {
+      if (run.reason && run.reason !== activeLoop.lastStatusReason) sys(run.reason);
+      activeLoop.lastStatusReason = run.reason || '';
       paintGoalLoop();
     }
   }

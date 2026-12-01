@@ -94,12 +94,12 @@ impl GenerationGate {
     }
 
     pub fn owner(&self) -> String {
-        self.shared
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .owner
-            .clone()
+        self.busy_owner().unwrap_or_default()
+    }
+
+    pub(super) fn busy_owner(&self) -> Option<String> {
+        let gate = self.shared.state.lock().unwrap_or_else(|p| p.into_inner());
+        gate.held.then(|| gate.owner.clone())
     }
 
     pub fn is_held(&self) -> bool {
