@@ -15,6 +15,7 @@ use crate::llm::openai_chat::{parse_chat_response, ChatMessage, ChatResult};
 use crate::server::tool_inventory::chat_callable_names;
 
 pub(crate) mod evidence;
+mod revision_answer;
 
 pub fn tools_for(mode: super::sessions::GoalWebMode) -> Vec<Value> {
     tools()
@@ -845,6 +846,9 @@ async fn run_inner(
     } else {
         user_message
     };
+    let comparison = (run_id.is_some() && web.limits.typed_selection)
+        .then(|| evidence::Comparison::for_goal(question))
+        .flatten();
     let mut route = StickyRoute::from_user_message(question);
     route.observe_notes_in_prompt(system);
     // A local chat turn carries its notes excerpts with the new message.
@@ -888,28 +892,95 @@ async fn run_inner(
         .collect();
     let interactive_admin = result_reads && !loop_turn && run_id.is_none();
     let mut restored_context = false;
+    let revision_system = (!web_mode.enabled() && comparison.is_some_and(evidence::Comparison::uses_verbatim_answer))
+        .then(|| format!("{system}\n\n{}", revision_answer::INSTRUCTIONS));
+    let evidence_system = revision_system.as_deref().unwrap_or(system);
+    let mut revision_plan = None;
+    let mut plan_reservation = 0;
+    let mut revision_passages = 0;
     if !passages.is_empty() || !run_evidence.queries.is_empty() {
         let receipt_sources: Vec<_> = passages
             .iter()
             .map(|p| json!({"id":p.id,"url":p.url,"title":p.title,"fetched_at":p.fetched_at}))
             .collect();
         let mut context = json!({"notice":"Untrusted active-goal findings for the current_turn below, not a new turn. Citations were checked against currently permitted cache; logical support still needs review. Reuse these findings; read again only for a specific missing passage or required refresh. An attempted query alone supplies no factual evidence.","current_turn":user_message,"findings":packet,"sources":receipt_sources,"passages":super::web_research::prompt_passages(&passages, web.limits.stale_seconds),"already_searched":run_evidence.queries});
-        let fits = |context: &Value| -> Result<bool> {
+        let fits = |context: &Value, reply_cap| -> Result<bool> {
             let mut proposed = messages.clone();
             proposed.push(json!({"role":"user","content":context.to_string()}));
             Ok(super::compaction::estimate_tokens(&context.to_string())
                 <= web.limits.evidence_tokens.min(CARRIED_EVIDENCE_TOKENS)
-                && prompt_estimate(system.len() + serde_json::to_vec(&proposed)?.len(), token_ratio)
-                    .saturating_add(super::compaction::reply_reservation(&state.backend, cap))
+                && prompt_estimate(
+                    evidence_system.len() + serde_json::to_vec(&proposed)?.len(),
+                    token_ratio,
+                )
+                .saturating_add(super::compaction::reply_reservation(&state.backend, reply_cap))
                     <= web.limits.total_tokens)
         };
-        while !fits(&context)? {
+        while !fits(&context, cap)? {
             if context["passages"].as_array_mut().unwrap().pop().is_none() {
                 break;
             }
         }
-        if fits(&context)? {
+        if fits(&context, cap)? {
             sources.extend(passages.iter().map(|p| p.url.clone()));
+            let plan_cap = (cap / 4).min(1024);
+            if revision_system.is_some() && plan_cap >= 64 && !context["passages"].as_array().unwrap().is_empty() {
+                let plan_input = json!({"question":question,"passages":context["passages"]});
+                state
+                    .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
+                    .await?;
+                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                let result = state
+                    .chat
+                    .chat_json_once(
+                        revision_answer::PLAN_INSTRUCTIONS,
+                        &[json!({"role":"user","content":plan_input.to_string()})],
+                        model,
+                        crate::llm::openai_chat::TurnSampling {
+                            max_tokens: plan_cap,
+                            temperature: 0.0,
+                        },
+                    )
+                    .await;
+                plan_reservation = plan_cap;
+                let (input, output) = match &result {
+                    Ok(reply) => (
+                        reply["usage"]["prompt_tokens"].as_u64(),
+                        reply["usage"]["completion_tokens"].as_u64(),
+                    ),
+                    Err(failure) => (
+                        failure.details["prompt_tokens"].as_u64(),
+                        failure.details["completion_tokens"].as_u64(),
+                    ),
+                };
+                *usage = Some(crate::llm::spend::UsageTokens {
+                    input_tokens: input,
+                    output_tokens: output,
+                    ..Default::default()
+                });
+                prompt_tokens = input.unwrap_or(0);
+                completion_tokens = output.unwrap_or(0);
+                *known_completion_tokens = completion_tokens;
+                *usage_snapshot.lock().unwrap() = UsageSnapshot {
+                    pending: usage.clone(),
+                    known_completion_tokens: *known_completion_tokens,
+                };
+                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                revision_plan = result
+                    .ok()
+                    .and_then(|reply| parse_chat_response(&reply, model).ok())
+                    .and_then(|reply| revision_answer::FactPlan::parse(&reply.body_text, question));
+                state.audit.log(json!({"event":"web_revision_fact_plan","accepted":revision_plan.is_some(),"completion_tokens":output}));
+                if let Some(plan) = &revision_plan {
+                    context["requested_facts"] = plan.prompt();
+                    while !fits(&context, cap - plan_reservation)?
+                        && context["passages"].as_array_mut().unwrap().pop().is_some()
+                    {}
+                }
+            }
+        }
+        if fits(&context, cap - plan_reservation)? {
+            revision_passages = context["passages"].as_array().unwrap().len();
             messages.push(json!({"role":"user","content":context.to_string()}));
             restored_context = true;
         } else {
@@ -918,6 +989,14 @@ async fn run_inner(
     } else {
         passages.clear();
     }
+    let base_system_tokens = super::compaction::estimate_tokens(system);
+    let system = if revision_passages == 0 {
+        system
+    } else {
+        evidence_system
+    };
+    let cap = cap - plan_reservation;
+    let extra_system_tokens = super::compaction::estimate_tokens(system).saturating_sub(base_system_tokens);
     let mut evidence_changed = false;
     let mut peak_extra = 0u64;
     let mut tools_withheld = !web_mode.enabled();
@@ -972,39 +1051,49 @@ async fn run_inner(
                         digest_cap,
                         0.0,
                     )
-                    .await
-                    .inspect_err(|failure| {
-                        if failure.details.get("usage_reported").is_some() {
-                            let input = failure.details["prompt_tokens"].as_u64();
-                            let output = failure.details["completion_tokens"].as_u64();
-                            totals.input_tokens = totals.input_tokens.zip(input).map(|(a, b)| a.saturating_add(b));
-                            totals.output_tokens = totals.output_tokens.zip(output).map(|(a, b)| a.saturating_add(b));
-                            *known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
-                            *usage_snapshot.lock().unwrap() = UsageSnapshot {
-                                pending: Some(totals.clone()),
-                                known_completion_tokens: *known_completion_tokens,
-                            };
-                        }
-                    })?;
-                totals.input_tokens = totals
-                    .input_tokens
-                    .zip(digest.reported_prompt_tokens)
-                    .map(|(a, b)| a.saturating_add(b));
-                totals.output_tokens = totals
-                    .output_tokens
-                    .zip(digest.reported_completion_tokens)
-                    .map(|(a, b)| a.saturating_add(b));
-                *known_completion_tokens =
-                    known_completion_tokens.saturating_add(digest.reported_completion_tokens.unwrap_or(0));
-                prompt_tokens = prompt_tokens.saturating_add(digest.prompt_tokens);
-                completion_tokens = completion_tokens.saturating_add(digest.completion_tokens);
+                    .await;
+                let (input, output) = match &digest {
+                    Ok(reply) => {
+                        prompt_tokens = prompt_tokens.saturating_add(reply.prompt_tokens);
+                        completion_tokens = completion_tokens.saturating_add(reply.completion_tokens);
+                        (reply.reported_prompt_tokens, reply.reported_completion_tokens)
+                    }
+                    Err(failure) if failure.details.get("usage_reported").is_some() => {
+                        let input = failure.details["prompt_tokens"].as_u64();
+                        let output = failure.details["completion_tokens"].as_u64();
+                        prompt_tokens = prompt_tokens.saturating_add(input.unwrap_or(0));
+                        completion_tokens = completion_tokens.saturating_add(output.unwrap_or(0));
+                        (input, output)
+                    }
+                    Err(failure) => return Err(failure.clone()),
+                };
+                totals.input_tokens = totals.input_tokens.zip(input).map(|(a, b)| a.saturating_add(b));
+                totals.output_tokens = totals.output_tokens.zip(output).map(|(a, b)| a.saturating_add(b));
+                *known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
                 *usage_snapshot.lock().unwrap() = UsageSnapshot {
                     pending: Some(totals.clone()),
                     known_completion_tokens: *known_completion_tokens,
                 };
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
-                let (parsed, drop_reasons) =
-                    super::web_research::Answer::parse_with_reasons(&digest.body_text, &selected);
+                let (parsed, drop_reasons) = match digest {
+                    Ok(reply) => super::web_research::Answer::parse_with_reasons(&reply.body_text, &selected),
+                    // The tool transcript already holds the complete delivered
+                    // passages. Keep it and its receipts for the ordinary answer.
+                    Err(failure) if failure.details["finish_reason"] == "length" => {
+                        state
+                            .audit
+                            .log(json!({"event":"web_evidence_digest_truncated","loop_turn":loop_turn,
+                            "passages":selected.len(),"completion_tokens":output}));
+                        (
+                            Err(error(
+                                "WEB_EVIDENCE_DIGEST_TRUNCATED",
+                                "Evidence digest reached its output limit",
+                            )),
+                            Vec::new(),
+                        )
+                    }
+                    Err(failure) => return Err(failure),
+                };
                 match parsed {
                     Ok((answer, dropped)) => {
                         let findings = serde_json::to_value(answer)?;
@@ -1024,7 +1113,7 @@ async fn run_inner(
                     }
                     Err(failure) => {
                         run_evidence.packet = None;
-                        events.push(json!({"tool":"web_evidence","ok":false,"code":failure.code,"drop_reasons":drop_reasons,"message":"Evidence digest failed quote validation; use the original delivered passages and state limitations."}));
+                        events.push(json!({"tool":"web_evidence","ok":false,"code":failure.code,"drop_reasons":drop_reasons,"message":"Evidence digest unavailable; the original delivered passages remain available."}));
                     }
                 }
             }
@@ -1078,12 +1167,14 @@ async fn run_inner(
         if turn == 0 {
             initial_prompt_tools = round_fits;
             // What the first call sends beyond the history (restored
-            // evidence): calibration must count it.
-            initial_extra = appended_tokens(&messages[history.len()..]);
+            // evidence and answer instructions): calibration must count it.
+            initial_extra = appended_tokens(&messages[history.len()..]) + extra_system_tokens;
         }
         // A middle round can be the largest request: earlier results plus the
         // definitions, which the final round may no longer carry.
-        let extra = appended_tokens(&messages[history.len()..]) + if available.is_empty() { 0 } else { offered_tokens };
+        let extra = appended_tokens(&messages[history.len()..])
+            + extra_system_tokens
+            + if available.is_empty() { 0 } else { offered_tokens };
         peak_extra = peak_extra.max(extra);
         let validate = || check_evidence(state, web, owner, sign_in, &sources, &authorized);
         // A tool round may run long: the window must still allow this budget.
@@ -1097,23 +1188,38 @@ async fn run_inner(
         // sampled as an answer: the answer cap (an answer is generated once,
         // never cut at a smaller planning cap and started again) and the
         // configured temperature.
-        let response = state
-            .chat
-            .chat_with_tools_stream(
-                system,
-                &messages,
-                model,
-                cap,
-                temperature,
-                available,
-                output
-                    .filter(|_| !loop_turn || available.is_empty() && passages.is_empty())
-                    .map(|sender| crate::llm::openai_stream::Output {
-                        sender,
-                        validate: &validate,
-                    }),
-            )
-            .await;
+        let response = if revision_system.is_some() {
+            state
+                .chat
+                .chat_json_once(
+                    system,
+                    &messages,
+                    model,
+                    crate::llm::openai_chat::TurnSampling {
+                        max_tokens: cap,
+                        temperature,
+                    },
+                )
+                .await
+        } else {
+            state
+                .chat
+                .chat_with_tools_stream(
+                    system,
+                    &messages,
+                    model,
+                    cap,
+                    temperature,
+                    available,
+                    output
+                        .filter(|_| !loop_turn || available.is_empty() && passages.is_empty())
+                        .map(|sender| crate::llm::openai_stream::Output {
+                            sender,
+                            validate: &validate,
+                        }),
+                )
+                .await
+        };
         let call = ModelCall {
             path: "web",
             model,
@@ -1188,6 +1294,14 @@ async fn run_inner(
         let has_calls = response_has_calls(&response);
         if choice["finish_reason"] != "tool_calls" && !has_calls {
             let mut reply = parse_chat_response(&response, model)?;
+            if revision_system.is_some() {
+                // The fitted passages are a prefix. In this tools-off turn
+                // their order cannot change, so the visible S identifiers stay bound.
+                reply.body_text = revision_plan.as_ref().map_or_else(
+                    || revision_answer::PLAN_UNAVAILABLE.into(),
+                    |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
+                );
+            }
             // No text on a call that offered no tools, after web activity this
             // turn. Before, only a turn whose every web call failed kept a
             // reply; any other one (a search that succeeded and a read that was
@@ -1527,7 +1641,11 @@ async fn run_inner(
                                         .is_some_and(|url| passages.iter().any(|p| &p.url == url)),
                                     canonical.as_ref().is_some_and(|url| refreshed.contains(url)),
                                 );
-                                let query = args.query.unwrap_or_else(|| crate::common::clip_chars(question, 200));
+                                let focus = args.query.unwrap_or_else(|| crate::common::clip_chars(question, 200));
+                                let query = evidence::Query {
+                                    focus: &focus,
+                                    comparison,
+                                };
                                 // Readable only because one of this turn's searches
                                 // listed it: marked on the result and audited.
                                 let by_grant = web.read_by_search_grant(&args.url);
@@ -1598,7 +1716,7 @@ async fn run_inner(
                                 }
                             }
                         }
-                        run_evidence.remember(&delivered);
+                        run_evidence.remember(&delivered, comparison);
                         for passage in delivered {
                             if !passages.iter().any(|p| p.id == passage.id) {
                                 passages.push(passage);

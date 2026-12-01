@@ -19,6 +19,7 @@ struct Model {
     order: Arc<Mutex<Vec<&'static str>>>,
     bad: Arc<AtomicBool>,
     delay: Arc<AtomicU64>,
+    hold_reply: tokio::sync::watch::Sender<bool>,
     reply: Arc<Mutex<String>>,
 }
 
@@ -27,6 +28,7 @@ async fn model() -> Model {
     let order = Arc::new(Mutex::new(Vec::new()));
     let bad = Arc::new(AtomicBool::new(false));
     let delay = Arc::new(AtomicU64::new(0));
+    let (hold_reply, reply_held) = tokio::sync::watch::channel(false);
     let reply = Arc::new(Mutex::new("Acknowledged the operator's metric preference.".to_string()));
     let (seen, events, invalid, latency, response) = (
         requests.clone(),
@@ -38,6 +40,7 @@ async fn model() -> Model {
     let app = common::ollama_router().route("/v1/chat/completions", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
         let (seen, events, invalid, latency, response) =
             (seen.clone(), events.clone(), invalid.clone(), latency.clone(), response.clone());
+        let mut reply_held = reply_held.clone();
         async move {
             if body["messages"][0]["content"].as_str().unwrap_or("").contains("local structured-memory consolidator") {
                 let input: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -53,6 +56,7 @@ async fn model() -> Model {
             events.lock().unwrap().push("request");
             seen.lock().unwrap().push(body.clone());
             tokio::time::sleep(Duration::from_millis(latency.load(Ordering::SeqCst))).await;
+            let _ = reply_held.wait_for(|held| !*held).await;
             events.lock().unwrap().push("reply");
             if invalid.load(Ordering::SeqCst) { return axum::Json(ok_reply("not JSON", 10, 5)); }
             let input: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -81,6 +85,7 @@ async fn model() -> Model {
         order,
         bad,
         delay,
+        hold_reply,
         reply,
     }
 }
@@ -940,7 +945,7 @@ async fn disabling_a_running_suggestion_records_its_specific_gate() {
         ("episode_capture", "capture_disabled"),
     ] {
         let model = model().await;
-        model.delay.store(150, Ordering::SeqCst);
+        model.hold_reply.send(true).unwrap();
         let s = spawn_server(&model.base, options("both")).await;
         let store = s.state.structured_memory.as_ref().unwrap();
         let episode = stage(store, "local");
@@ -951,6 +956,8 @@ async fn disabling_a_running_suggestion_records_its_specific_gate() {
             .post_json("/api/structured-memory/gates", json!({"gate":gate,"enabled":false}))
             .await;
         assert_eq!(code, 200, "{body}");
+        assert_eq!(*model.order.lock().unwrap(), ["request"]);
+        model.hold_reply.send(false).unwrap();
         settled(&s, "local").await;
         let run = store
             .get_consolidation_run("local", active["run_id"].as_str().unwrap())
