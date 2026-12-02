@@ -34,7 +34,9 @@
 //! Each trial writes `<profile>/<question>-r<n>.json` and its own `.manifest.json`.
 //! Live trial manifests sample the selected model's loopback Ollama identity after each
 //! turn, without generating or loading a model. Missing, mismatched or changed identity
-//! marks the trial incomplete. Full live comparison requires the built candidate's Git SHA.
+//! marks the trial incomplete. For a full live comparison, build from a clean
+//! checkout with `CGAH_BUILD_COMMIT="$(git rev-parse HEAD)"` and pass the same
+//! full commit as `--git-sha`. A mismatch fails before any trials start.
 //! The profile summary remains in `<profile>/manifest.json`.
 //! Use a fresh profile output directory for each invocation.
 #[path = "research_replay/identity.rs"]
@@ -52,7 +54,7 @@ use cgagentharness::{
         credential_store::{CredentialStore, StoreError},
         home::Home,
     },
-    server::{build_app, state::AppState, transport::Transport, AppOptions},
+    server::{build_app, live_state::BUILD_COMMIT, state::AppState, transport::Transport, AppOptions},
 };
 use serde_json::{json, Value};
 use std::{
@@ -870,23 +872,32 @@ fn read_captures(dir: &Path, include_synthetic: bool) -> anyhow::Result<BTreeMap
     Ok(captures)
 }
 
+fn verify_build_commit(built: Option<&str>, requested: &str) -> anyhow::Result<()> {
+    let full_id = |sha: &str| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let built = built.filter(|sha| full_id(sha)).ok_or_else(|| {
+        anyhow::anyhow!("full live replay requires a build with CGAH_BUILD_COMMIT set to its full Git commit ID")
+    })?;
+    anyhow::ensure!(
+        requested.eq_ignore_ascii_case(built),
+        "full live replay requires --git-sha matching the executable's full build commit ID"
+    );
+    Ok(())
+}
+
 /// Run one profile over every selected capture and write its records.
 pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     if let Some(key) = PROVIDER_KEYS.iter().find(|key| std::env::var_os(key).is_some()) {
         anyhow::bail!("{key} is set in this environment and would be sent to the replay endpoint; unset it");
+    }
+    let full_corpus = options.questions.is_empty() && !options.include_synthetic;
+    if full_corpus && options.live && options.entry == Entry::Loop {
+        verify_build_commit(BUILD_COMMIT, &options.git_sha)?;
     }
     let corpus_text = std::fs::read_to_string(&options.corpus)?;
     let corpus: Value = serde_json::from_str(&corpus_text)?;
     let questions = corpus_questions(&corpus);
     let mut captures = read_captures(&options.captures, options.include_synthetic)?;
     anyhow::ensure!(!captures.is_empty(), "no replay capture matches the selection");
-    let full_corpus = options.questions.is_empty() && !options.include_synthetic;
-    if full_corpus && options.live && options.entry == Entry::Loop {
-        anyhow::ensure!(
-            options.git_sha.len() == 40 && options.git_sha.bytes().all(|b| b.is_ascii_hexdigit()),
-            "full live replay requires --git-sha with the full built commit ID"
-        );
-    }
     let ids: Vec<_> = if full_corpus {
         anyhow::ensure!(
             !questions.is_empty()
@@ -1875,6 +1886,17 @@ mod tests {
                 .any(|e| e["event"] == "web_run_budget"),
             "one turn never meets the run limit: {record}"
         );
+    }
+
+    #[test]
+    fn full_live_replay_requires_the_executables_commit() {
+        let built = "a".repeat(40);
+        assert!(verify_build_commit(Some(&built), &built).is_ok());
+        assert!(verify_build_commit(Some(&built), &built.to_ascii_uppercase()).is_ok());
+        assert!(verify_build_commit(Some(&built), &"b".repeat(40)).is_err());
+        assert!(verify_build_commit(Some(&built), &built[..8]).is_err());
+        assert!(verify_build_commit(Some("unrecorded"), &built).is_err());
+        assert!(verify_build_commit(None, &built).is_err());
     }
 
     #[test]
