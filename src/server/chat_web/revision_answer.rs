@@ -470,14 +470,10 @@ impl FactPlan {
                 continue;
             }
             let label = fact.label.to_ascii_lowercase();
-            if evidence.is_some()
-                && fact.kind == FactKind::Fact
-                && label.contains("issue date")
-                && !label.contains(" and ")
-                && !label.contains(" or ")
-                && (label.contains("original") != (label.contains("correction") || label.contains("notice")))
+            if let Some(notice) =
+                journal_notice::issue_record(&label).filter(|_| evidence.is_some() && fact.kind == FactKind::Fact)
             {
-                if let Some(excerpt) = journal_notice::issue_line(!label.contains("original"), &self.question, shown) {
+                if let Some(excerpt) = journal_notice::issue_line(notice, &self.question, shown) {
                     verify(&excerpt, shown)
                         .expect("issue field was verified")
                         .write(&mut reply, &excerpt);

@@ -17,6 +17,37 @@ fn consecutive<'a>(first: &'a Passage, shown: &'a [Passage]) -> Vec<&'a Passage>
     parts
 }
 
+pub(super) fn issue_record(label: &str) -> Option<bool> {
+    let mut words = label.split_whitespace();
+    if !words.clone().any(|w| w == "issue") || !words.clone().any(|w| w == "date") {
+        return None;
+    }
+    let original = words.clone().any(|w| w == "original");
+    let notice = words
+        .clone()
+        .any(|w| matches!(w, "notice" | "correction" | "erratum" | "addendum"));
+    (original != notice
+        && words.all(|w| {
+            matches!(
+                w,
+                "the"
+                    | "of"
+                    | "issue"
+                    | "date"
+                    | "original"
+                    | "article"
+                    | "paper"
+                    | "journal"
+                    | "publication"
+                    | "notice"
+                    | "correction"
+                    | "erratum"
+                    | "addendum"
+            )
+        }))
+    .then_some(notice)
+}
+
 /// The archive article-history line can be in the next slice after its header.
 pub(super) fn issue_line(notice: bool, question: &str, shown: &[Passage]) -> Option<Citation> {
     let header = shown
@@ -177,6 +208,42 @@ pub(super) fn write_numbered_addition(
 mod tests {
     use super::super::tests::passage;
     use super::*;
+
+    #[test]
+    fn issue_field_requires_one_identified_record_and_a_date_in_its_own_history() {
+        assert_eq!(issue_record("date of original journal issue"), Some(false));
+        assert_eq!(issue_record("correction notice issue date"), Some(true));
+        for unrelated in [
+            "original tissue date",
+            "original issue date dispute",
+            "original and correction issue date",
+        ] {
+            assert_eq!(issue_record(unrelated), None);
+        }
+        let mut article = passage(". 2021 Apr 23;220(5):e1. doi: 10.1083/example\nArticle notes\n", 0);
+        article.title = "Example paper on mapping".into();
+        article.url = "https://example.org/article".into();
+        let history = "Received 2020 Oct 1; Collection date 2021 May 3.";
+        let mut rest = article.clone();
+        rest.start = article.end;
+        rest.text = format!("{history}\nPMCID: PMC12\n");
+        rest.end = rest.start + rest.text.len();
+        let mut notice = passage(
+            ". 2021 Jun 22;220(8):e2. doi: 10.1083/notice\nArticle notes\nCollection date 2021 Aug 2.\nPMCID: PMC34\n",
+            0,
+        );
+        notice.title = format!("Correction: {}", article.title);
+        let question = "Compare https://example.org/article and https://example.org/notice";
+        let mut shown = [article, rest, notice];
+        assert_eq!(
+            issue_line(true, question, &shown).unwrap().quote,
+            "Collection date 2021 Aug 2."
+        );
+        assert_eq!(issue_line(false, question, &shown).unwrap().quote, history);
+        shown[1].content_hash = "previous publication snapshot".into();
+        assert!(issue_line(false, question, &shown).is_none());
+        assert!(issue_line(false, question, &shown[..1]).is_none());
+    }
 
     #[test]
     fn numbered_addition_binds_every_author_to_the_added_institution_in_one_notice() {
