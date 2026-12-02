@@ -977,7 +977,8 @@ fn refers_to_source_paragraph(source: &str, introduction: &str, reply: &str, pin
     static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let urls = URL.get_or_init(|| regex::Regex::new(r#"https?://[^\s<>"`]+"#).expect("static regex"));
     fn trim(m: regex::Match<'_>) -> &str {
-        m.as_str().trim_end_matches(['.', ','])
+        let literal = m.as_str();
+        literal.strip_suffix(['.', ',']).unwrap_or(literal)
     }
     let intro = introduction.to_ascii_lowercase();
     if !["from those", "from these"].iter().any(|s| intro.contains(s))
@@ -1343,6 +1344,7 @@ mod tests {
                 caveat,
                 512,
             ),
+            excerpt(&source.replace(url, &format!("{url}.")), intro, caveat, 512),
             excerpt(&source, intro, "Another source: https://journal.example/other", 512),
             excerpt(&format!("Unrelated note about {url}."), intro, caveat, 512),
             excerpt(&source, "A separate quotation:", caveat, 512),
