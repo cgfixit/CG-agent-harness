@@ -27,7 +27,7 @@ pub(super) fn url_record(label: &str) -> Option<bool> {
     edition_label(label, &["url"])
 }
 
-fn edition_label(label: &str, field: &[&str]) -> Option<bool> {
+pub(super) fn edition_label(label: &str, field: &[&str]) -> Option<bool> {
     let mut words = label.trim_end_matches(['?', '.', ':']).split_whitespace().map(|word| {
         word.strip_suffix("'s")
             .or_else(|| word.strip_suffix("’s"))
@@ -43,6 +43,7 @@ fn edition_label(label: &str, field: &[&str]) -> Option<bool> {
     (original != notice
         && words.all(|w| {
             field.contains(&w)
+                || ((field == ["url"] || field == ["title"]) && w == "record")
                 || matches!(
                     w,
                     "the"
@@ -86,14 +87,14 @@ fn requested_edition(source: &Passage, question: &str, shown: &[Passage]) -> boo
 }
 
 /// The URL is source metadata. Never copy a model-supplied link or a link inside body text.
-pub(super) fn edition_url<'a>(notice: bool, question: &str, shown: &'a [Passage]) -> Option<(usize, &'a str)> {
+pub(super) fn edition_source<'a>(notice: bool, question: &str, shown: &'a [Passage]) -> Option<(usize, &'a Passage)> {
     let mut candidates = shown.iter().enumerate().filter(|(_, p)| {
         !p.content_hash.is_empty() && notice_role(p) == notice && requested_edition(p, question, shown)
     });
     let (index, source) = candidates.next()?;
     candidates
         .all(|(_, p)| same_record(source, p))
-        .then_some((index + 1, source.url.as_str()))
+        .then_some((index + 1, source))
 }
 
 fn explicit_fields_agree(source: &Passage, field: &str, shown: &[Passage]) -> bool {

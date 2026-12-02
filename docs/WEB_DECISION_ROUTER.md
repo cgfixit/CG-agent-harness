@@ -90,7 +90,7 @@ carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_
 queries. Reads return three passages maximum. Multi-page ranking keeps two per page.
 Receipts cover complete passages. Markdown headings end dated-revision continuations.
 Revision quotes may cross adjacent displayed passages of one snapshot in either selection order.
-Each requested edition URL comes from its identified displayed source.
+Edition titles and URLs use identified source metadata. A reported missing affiliation occupies its existing fact row.
 Omitted `refresh` favors fresh goal cache. Other reads refresh.
 `true` refreshes once per page per turn. `false` permits policy-checked reuse.
 [Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) distinguishes `cached-passages` tool results from `restored-passages` shown in the goal context.

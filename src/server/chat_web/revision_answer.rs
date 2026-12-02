@@ -61,6 +61,7 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "affiliation_addition_value, select the notice sentences naming the person and the added institution. ",
     "These report an addition, not the original affiliation. For an affected author, copy the whole byline ",
     "with affiliation numbers, or a whole sentence naming the affected author. ",
+    "For reported_affiliation, copy the correction notice sentence naming the affected person and missing institution. ",
     "For correcting_actor, use result actor_unstated with excerpt if the wording is passive ",
     "and does not name who made the correction. Do not infer an actor from the byline. ",
     "Before marking an entry as a gap, check all shown passages and adjacent continuations for its ",
@@ -86,6 +87,31 @@ pub(super) fn context(turn: &str, passages: &[Passage], stale_seconds: u64) -> s
 // Date selection uses the same visible header line in the prompt and the saved citation.
 fn publication_line(passage: &Passage) -> Option<&str> {
     if passage.start != 0 {
+        let mut lines = passage.text.lines().map(str::trim);
+        let citation = lines.next()?;
+        let title = passage.title.split(" | ").next()?.trim();
+        let words = |c: char| !c.is_alphanumeric();
+        let title_words = title.split(words).filter(|w| !w.is_empty());
+        let mut cited_words = citation.split(words).filter(|w| !w.is_empty());
+        if title.is_empty()
+            || !title_words
+                .clone()
+                .all(|w| cited_words.next().is_some_and(|other| w.eq_ignore_ascii_case(other)))
+            || !citation.contains("https://doi.org/")
+            || !lines.next()?.starts_with("Editor:")
+        {
+            return None;
+        }
+        let history = lines.next()?;
+        let (received, rest) = history.split_once("; Accepted: ")?;
+        let (_, published) = rest.split_once("; Published: ")?;
+        if received.starts_with("Received: ")
+            && !published.contains(';')
+            && super::evidence::is_publication_date_line(&format!("Published: {published}"))
+            && whole_excerpt(&passage.text, history, None)
+        {
+            return Some(history);
+        }
         return None;
     }
     let mut lines = passage
@@ -228,6 +254,8 @@ enum FactKind {
     AffiliationChange,
     #[serde(skip)]
     AffiliationAddition,
+    #[serde(skip_deserializing)]
+    ReportedAffiliation,
     CorrectingActor,
 }
 
@@ -273,6 +301,12 @@ impl FactPlan {
         if addition {
             for fact in &mut plan.facts {
                 if matches!(fact.kind, FactKind::Fact | FactKind::AffiliationChange)
+                    && missing_affiliation_value(&fact.label)
+                {
+                    fact.kind = FactKind::ReportedAffiliation;
+                    continue;
+                }
+                if matches!(fact.kind, FactKind::Fact | FactKind::AffiliationChange)
                     && mentions_affiliation(&fact.label)
                     && fact
                         .label
@@ -285,10 +319,12 @@ impl FactPlan {
             }
         }
         if mentions_affiliation(question) {
-            let mut has_affiliation = plan
-                .facts
-                .iter()
-                .any(|f| matches!(f.kind, FactKind::AffiliationChange | FactKind::AffiliationAddition));
+            let mut has_affiliation = plan.facts.iter().any(|f| {
+                matches!(
+                    f.kind,
+                    FactKind::AffiliationChange | FactKind::AffiliationAddition | FactKind::ReportedAffiliation
+                )
+            });
             plan.facts.retain_mut(|fact| {
                 if fact.kind == FactKind::Fact && affiliation_value_label(&fact.label) {
                     if has_affiliation {
@@ -470,12 +506,35 @@ impl FactPlan {
                 continue;
             }
             let label = fact.label.to_ascii_lowercase();
-            if let Some(notice) = journal_notice::url_record(&label).filter(|_| fact.kind == FactKind::Fact) {
-                if let Some((id, url)) = evidence
-                    .as_ref()
-                    .and_then(|_| journal_notice::edition_url(notice, &self.question, shown))
+            let title_record = journal_notice::edition_label(&label, &["title"]);
+            if let Some(notice) = title_record
+                .or_else(|| journal_notice::url_record(&label))
+                .filter(|_| fact.kind == FactKind::Fact)
+            {
+                let source = journal_notice::edition_source(notice, &self.question, shown);
+                if let Some((id, source)) =
+                    source.filter(|(_, p)| answer.is_some() && (title_record.is_none() || !p.title.trim().is_empty()))
                 {
-                    writeln!(reply, "Source [S{id}] {url}\n").expect("writing into a String");
+                    if title_record.is_some() {
+                        if let Some(FactEvidence::Cited {
+                            excerpt,
+                            attribution: None,
+                        }) = &evidence
+                        {
+                            if let Some(cited) = verify(excerpt, shown) {
+                                let selected = &shown[cited.first];
+                                if selected.url == source.url
+                                    && selected.content_hash == source.content_hash
+                                    && excerpt.quote.trim_start_matches('#').trim() == source.title.trim()
+                                {
+                                    cited.write(&mut reply, excerpt);
+                                    continue;
+                                }
+                            }
+                        }
+                        writeln!(reply, "{}\n", source.title.trim()).expect("writing into a String");
+                    }
+                    writeln!(reply, "Source [S{id}] {}\n", source.url).expect("writing into a String");
                 } else {
                     reply.push_str("Unresolved in the retrieved evidence.\n\n");
                 }
@@ -577,6 +636,22 @@ impl FactPlan {
                         {
                             if let Some(verified) = verify(&excerpt, shown) {
                                 reply.push_str("Reported addition in the correction notice\n\n");
+                                verified.write(&mut reply, &excerpt);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                (FactKind::ReportedAffiliation, evidence) => {
+                    if let Some(FactEvidence::Cited {
+                        excerpt,
+                        attribution: None,
+                    }) = evidence
+                    {
+                        if let Some(verified) = verify(&excerpt, shown) {
+                            if affiliation_addition::states_missing_affiliation(&excerpt.quote)
+                                && affiliation_addition::requested_notice(&shown[verified.first], &self.question, shown)
+                            {
                                 verified.write(&mut reply, &excerpt);
                                 continue;
                             }
@@ -701,6 +776,20 @@ pub(super) fn mentions_collaboration(lowercase: &str) -> bool {
 fn mentions_affiliation(text: &str) -> bool {
     text.split(|c: char| !c.is_alphabetic())
         .any(|word| word.eq_ignore_ascii_case("affiliation") || word.eq_ignore_ascii_case("affiliations"))
+}
+
+/// An affiliation value can mention the author it belongs to without asking for their identity.
+fn missing_affiliation_value(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    let field = label.trim_end_matches(['.', '?']);
+    ["missing affiliation", "omitted affiliation"].iter().any(|prefix| {
+        field.strip_prefix(prefix).is_some_and(|rest| {
+            matches!(
+                rest,
+                "" | " for the affected author" | " of the affected author" | " for the author" | " of the author"
+            )
+        })
+    })
 }
 
 fn affiliation_value_label(label: &str) -> bool {
@@ -987,6 +1076,70 @@ mod tests {
             groups: vec![],
             score: 0.0,
         }
+    }
+
+    #[test]
+    fn a_full_plan_types_the_missing_value_in_place_and_keeps_neighboring_selections() {
+        let mut facts: Vec<_> = (1..=12)
+            .map(|i| serde_json::json!({"label":format!("Detail {i}"),"kind":"fact"}))
+            .collect();
+        facts[5]["label"] = "affected author's full name".into();
+        facts[6]["label"] = "missing affiliation for the affected author".into();
+        facts[7]["label"] = "identity of the person who first discovered the omission".into();
+        let input = serde_json::json!({"facts":facts}).to_string();
+        let plan = FactPlan::parse(&input, "What affiliation was missing?").unwrap();
+        let rows = plan.prompt();
+        assert_eq!(rows.as_array().unwrap().len(), 12);
+        assert_eq!(rows[6]["kind"], "reported_affiliation");
+        assert_eq!(rows[7]["id"], 8);
+        assert!(FactPlan::parse(
+            &input,
+            "Compare the original affiliation versus the corrected affiliation."
+        )
+        .is_none());
+        assert!(!missing_affiliation_value("who reported the missing affiliation"));
+        let mut larger: serde_json::Value = serde_json::from_str(&input).unwrap();
+        larger["facts"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"label":"Extra","kind":"fact"}));
+        assert!(FactPlan::parse(&larger.to_string(), "What affiliation was missing?").is_none());
+    }
+
+    #[test]
+    fn later_publication_history_must_follow_the_editions_own_citation() {
+        let mut p = passage("Study of migratory birds. Journal 5(2). https://doi.org/10.1234/a\nEditor: Lee\nReceived: June 1, 2014; Accepted: July 2, 2014; Published: October 28, 2014\n", 1200);
+        p.title = "Study of migratory birds | Journal".into();
+        assert!(publication_line(&p).unwrap().ends_with("Published: October 28, 2014"));
+        p.title = "A different article".into();
+        assert!(publication_line(&p).is_none());
+    }
+
+    #[test]
+    fn an_operator_topic_must_identify_one_record_for_a_missing_affiliation() {
+        let mut original = passage("Original", 0);
+        original.title =
+            "Long distance movement and navigation in spring migration of the common garden warbler in Europe".into();
+        original.url = "https://example.org/original".into();
+        let mut notice = passage(
+            "One affiliation was omitted. Ada Lee is also affiliated with: Example Institute.",
+            0,
+        );
+        notice.title = format!("Correction: {}", original.title);
+        let q = "What was the missing affiliation in the paper on spring migration garden warbler?";
+        let rows = r#"{"facts":[{"label":"missing affiliation for the affected author","kind":"fact"}]}"#;
+        let response = r#"{"facts":[{"id":1,"result":"cited","excerpt":{"id":"S2","quote":"One affiliation was omitted. Ada Lee is also affiliated with: Example Institute."}}]}"#;
+        let plan = FactPlan::parse(rows, q).unwrap();
+        let shown = [original.clone(), notice.clone()];
+        assert!(plan.render(response, &shown).contains("Source [S2]"));
+        original.url = "https://example.org/other".into();
+        original.title = "Monitoring spring migration of the garden warbler in America".into();
+        assert!(plan
+            .render(response, &[shown[0].clone(), notice, original])
+            .contains("Unresolved"));
+        assert!(!affiliation_addition::states_missing_affiliation(
+            "The authors contacted the editors."
+        ));
     }
 
     #[test]

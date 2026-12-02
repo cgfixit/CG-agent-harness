@@ -139,6 +139,16 @@ pub(super) fn record_by_title<'a>(question: &str, shown: &'a [Passage], notice: 
     };
     let lower = question.to_lowercase();
     let question_terms = significant(question);
+    // A complete operator-specified topic can identify a long article title.
+    // Keep this fallback unique across different records, even if one title is longer.
+    let topic = lower
+        .split_once("paper on ")
+        .or_else(|| lower.split_once("article on "))
+        .and_then(|(_, rest)| rest.split(['.', '?', '!', ';', '\n']).next())
+        .map(significant)
+        .filter(|terms| terms.len() >= 4);
+    let mut topic_record: Option<&Passage> = None;
+    let mut ambiguous_topic = false;
     let mut candidates = Vec::new();
     for passage in shown.iter().filter(|passage| notice_role(passage) == notice) {
         if candidates.iter().any(|(_, _, prior): &(_, _, &Passage)| {
@@ -147,6 +157,12 @@ pub(super) fn record_by_title<'a>(question: &str, shown: &'a [Passage], notice: 
             continue;
         }
         let title_terms = significant(&passage.title);
+        if topic.as_ref().is_some_and(|terms| terms.is_subset(&title_terms)) {
+            if topic_record.is_some_and(|p| p.url != passage.url || p.content_hash != passage.content_hash) {
+                ambiguous_topic = true;
+            }
+            topic_record = Some(passage);
+        }
         let overlap = title_terms.intersection(&question_terms).count();
         let words: Vec<_> = passage.title.split_whitespace().collect();
         let prefix = words.len() >= 4 && lower.contains(&words[..words.len().min(5)].join(" ").to_lowercase());
@@ -156,7 +172,9 @@ pub(super) fn record_by_title<'a>(question: &str, shown: &'a [Passage], notice: 
         }
     }
     candidates.sort_by_key(|(prefix, overlap, _)| std::cmp::Reverse((*prefix, *overlap)));
-    let (prefix, score, record) = candidates.first()?;
+    let Some((prefix, score, record)) = candidates.first() else {
+        return topic_record.filter(|_| !ambiguous_topic);
+    };
     if candidates
         .get(1)
         .is_some_and(|(other_prefix, other_score, _)| other_prefix == prefix && other_score == score)
@@ -221,6 +239,25 @@ pub(super) fn planned_people_match(label: &str, people: &[&str]) -> bool {
                 .iter()
                 .any(|person| person.to_lowercase() == requested.to_lowercase())
         })
+}
+
+/// Require the notice to connect an omission with an affirmative, named affiliation.
+pub(super) fn states_missing_affiliation(quote: &str) -> bool {
+    let lower = quote.to_lowercase();
+    let Some((omission, value)) = lower.split_once(". ") else {
+        return false;
+    };
+    if !mentions_affiliation(omission)
+        || !["not indicated", "omitted", "missing"]
+            .iter()
+            .any(|word| omission.contains(word))
+    {
+        return false;
+    }
+    let Some((subject, institution)) = value.split_once(" is also affiliated with") else {
+        return false;
+    };
+    !subject.is_empty() && !institution.trim_matches([' ', ':', '.']).is_empty()
 }
 
 pub(super) fn reported_addition(
