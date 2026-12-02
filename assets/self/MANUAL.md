@@ -78,7 +78,7 @@ Audit records are redacted recursively (emails, IPs, secret shapes, startup-load
 
 ## invariant: Provider keys live in the OS credential store
 
-Managed keys (`GROK_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPAGENT_API_KEY`, `SERPAPI_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `GH_TOKEN`, `CGAGENTHARNESS_API_KEY`, and `CGAGENTHARNESS_WEBHOOK_TOKEN`) use macOS Keychain, Linux Secret Service, or Windows Credential Manager. Inherited environment values, including empty, win. Legacy home `.env` migration removes only store-verified assignments; unknown/failed lines stay. Failures warn without values and leave keys unloaded. Settings save/clear use the store and…
+Managed keys (`GROK_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPAGENT_API_KEY`, `SERPAPI_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `GH_TOKEN`, `CGAGENTHARNESS_API_KEY`, and `CGAGENTHARNESS_WEBHOOK_TOKEN`) use macOS Keychain or Linux Secret Service. Inherited environment values, including empty, win. Legacy home `.env` migration removes only store-verified assignments; unknown/failed lines stay. Failures warn without values and leave keys unloaded. Settings save/clear use the store and fail closed when unavailable.…
 
 ## invariant: A detached run cannot outlive its gates
 
@@ -90,7 +90,7 @@ The initial estimator is UTF-8 `bytes.div_ceil(4)`, not a tokenizer. Successful 
 
 ## invariant: Signals weaker than their name
 
-- `unslop.enabled` is a prose nudge, never a gate. - `agentic/context` injection findings are advisory on reads; only the model-feeding commands refuse on them (selected by CODE, not severity). - The Windows sandbox is a process-tree kill boundary, not a network namespace. - Linux `linux-netns` (only with `agentic.sandbox.allow_linux_netns_fallback: true`) is network isolation only. Treat `linux-bwrap` as the filesystem-confined backend; do not claim Seatbelt parity when the fallback is selected. - `auth.sqlite3`…
+- `unslop.enabled` is a prose nudge, never a gate. - `agentic/context` injection findings are advisory on reads; only the model-feeding commands refuse on them (selected by CODE, not severity). - Linux `linux-netns` (only with `agentic.sandbox.allow_linux_netns_fallback: true`) is network isolation only. Treat `linux-bwrap` as the filesystem-confined backend; do not claim Seatbelt parity when the fallback is selected. - `auth.sqlite3` and `memory/structured.sqlite3` get owner, owner-only mode, single-link and…
 
 ## invariant: Native Ollama pull stays on loopback and never sends num_ctx
 
@@ -114,7 +114,7 @@ Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL r
 
 ## invariant: Reload changes limits, not authority
 
-The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` holds API, web and `loop.*` limits. Startup, reload and disk-policy rechecks use the same private, UTF-8 config reader (1 MiB maximum). Unix checks the open file's owner, owner-only mode and single link; symlink files are refused. macOS also refuses extended ACL entries. Windows uses the credential reader's owner/DACL checks. Seeded and rewritten configs stay private. Every number the shipped default declares must, when present, be an…
+The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` holds API, web and `loop.*` limits. Startup, reload and disk-policy rechecks use the same private, UTF-8 config reader (1 MiB maximum). Unix checks the open file's owner, owner-only mode and single link; symlink files are refused. macOS also refuses extended ACL entries. Seeded and rewritten configs stay private. Every number the shipped default declares must, when present, be an unquoted number of its kind (finite for…
 
 ## invariant: Private MCP memory server is a separate authority boundary
 
@@ -308,10 +308,9 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 ## mcp: external client and private memory gateway
 
 Outbound `mcp.enabled` and inbound `mcp.server.enabled` are independent and ship off. `/loop` receives no MCP tools.
-Outbound client capabilities: Calls require an authenticated operator or administrator, declared namespaced tool, broker grant, CSRF and `confirm: true`. Stdio with empty write roots, denied networking and containment other than `job_object` is read-only. Other servers, including all SSE, are privileged and admin-only unless that server has `operator_allowed: true`. `/tools mcp` and…
+Outbound client capabilities: Calls require an authenticated operator or administrator, declared namespaced tool, broker grant, CSRF and `confirm: true`. Stdio with empty write roots, and denied networking is read-only. Other servers, including all SSE, are privileged and admin-only unless that server has `operator_allowed: true`. `/tools mcp` and `GET /api/mcp` inspect authority…
 Migrate a stdio declaration: Specify all capabilities in private `config.yaml` and restart. Missing or malformed declarations refuse startup.
-Lifecycle choices: Strict and Job Object limits are 8–128 processes and 64–4096 MiB. Missing protections fail closed. See lifecycle.
-Explicit Windows trusted-server exception: Use an absolute native `.exe`, `filesystem: unrestricted`, `network: unrestricted`, `containment: job_object` and explicit limits. Root lists must be empty. The Job Object owns the tree and aggregate resources. Host files and network remain accessible to this trusted server.
+Lifecycle choices: Strict limits are 8–128 processes and 64–4096 MiB. Missing protections fail closed. See lifecycle.
 
 ## mcp: external client and private memory gateway (part 2)
 

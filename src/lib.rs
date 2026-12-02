@@ -12,6 +12,11 @@
 //!
 //! `server/`, `shim/`, `llm/` and `common/` must never reference `agentic::`;
 //! `tests/invariant_guard.rs` asserts that at the source level.
+//!
+//! Supported platforms are macOS and Linux. Windows is unsupported (#1222).
+
+#[cfg(not(unix))]
+compile_error!("CGagentHarness supports macOS and Linux only; Windows is unsupported (#1222).");
 
 pub mod agentic;
 pub mod common;

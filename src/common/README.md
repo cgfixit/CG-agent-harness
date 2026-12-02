@@ -19,7 +19,6 @@ Contracts: [INVARIANTS.md](../../INVARIANTS.md); process rules:
 - [`child_env.rs`](child_env.rs): per-child-kind telemetry opt-outs (`DO_NOT_TRACK` and siblings), pinned by the otel skill.
 - [`computer.rs`](computer.rs): unwired native computer-use skeleton: kimi-cu op mapping for one granted window.
 - [`config.rs`](config.rs): private YAML loading and typed `AppConfig` views; `flag_is_true` requires literal `true`.
-- [`credential_file_writer.rs`](credential_file_writer.rs): Windows-only owner-ACL file writer, included by `credential_store.rs`.
 - [`credential_store.rs`](credential_store.rs): `CredentialStore` trait and the OS store; env wins; one-time `.env` migration.
 - [`dns.rs`](dns.rs): `lookup_bounded`, the one DNS lookup for pinned egress (web, MCP SSE, webhooks, local models), capped at `MAX_PINNED_ADDRESSES` + 1.
 - [`errors.rs`](errors.rs): `HarnessError {code, message, details}` and the constructors the console's `detail.code` relies on.
@@ -41,4 +40,3 @@ Contracts: [INVARIANTS.md](../../INVARIANTS.md); process rules:
 - [`repo_paths.rs`](repo_paths.rs): `canonical_repo_relative_path`: rejects absolute, `..`, leading `-`, `:`, trailing dot or space.
 - [`sandbox_wrap.rs`](sandbox_wrap.rs): Seatbelt profile and bubblewrap argv wrapping; refuses binding the host root.
 - [`tool_broker.rs`](tool_broker.rs): tool-name allowlist `decide`/`assert_allowed`; empty allowlist denies.
-- [`windows_job.rs`](windows_job.rs): Windows Job Object child (`#[cfg(windows)]`), no breakaway; containment, not isolation.

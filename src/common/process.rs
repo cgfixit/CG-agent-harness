@@ -4,16 +4,11 @@
 //! Unix capture uses nonblocking pipes under one deadline and a fixed byte ceiling.
 //! The shim shares that runner with cooperative cancellation. macOS additionally
 //! stops observed descendants across process groups; ancestry cleanup is best-effort.
-//! Other platforms retain their existing runner and do not inherit these guarantees.
 
 use std::collections::BTreeMap;
-#[cfg(not(unix))]
-use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-#[cfg(not(unix))]
-use std::time::Instant;
 
 #[cfg(unix)]
 mod unix;
@@ -141,69 +136,6 @@ pub fn run_streaming(
     unix::run(spec, cancelled, Some(stream))
 }
 
-#[cfg(not(unix))]
-pub fn run(spec: RunSpec<'_>) -> Result<Output, ProcessError> {
-    assert!(!spec.argv.is_empty(), "argv must not be empty");
-    let mut cmd = build_command(&spec);
-    let mut child = cmd.spawn().map_err(ProcessError::Spawn)?;
-    // The clock starts at spawn and the readers start before stdin is fed: a
-    // child that never reads stdin, or fills stdout first, must still time out
-    // instead of blocking this thread in `write_all`.
-    let started = Instant::now();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_thread = std::thread::spawn(move || read_all(stdout));
-    let err_thread = std::thread::spawn(move || read_all(stderr));
-    if let (Some(data), Some(mut stdin)) = (spec.stdin, child.stdin.take()) {
-        let data = data.to_vec();
-        // Detached: the write ends when the child reads, exits or is killed.
-        std::thread::spawn(move || {
-            use std::io::Write;
-            let _ = stdin.write_all(&data);
-        });
-    }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if started.elapsed() >= spec.timeout {
-                    kill_tree(&mut child);
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
-            Err(_) => {
-                kill_tree(&mut child);
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
-    match status {
-        Some(s) => Ok(Output {
-            status: s.code(),
-            signal: None,
-            stdout,
-            stderr,
-        }),
-        None => Err(ProcessError::Timeout {
-            timeout_sec: spec.timeout.as_secs_f64(),
-        }),
-    }
-}
-
-#[cfg(not(unix))]
-fn read_all<R: Read>(reader: Option<R>) -> String {
-    let mut buf = Vec::new();
-    if let Some(mut r) = reader {
-        let _ = r.read_to_end(&mut buf);
-    }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
 /// SIGKILL a process group by leader pid (unix). No-op elsewhere.
 pub fn kill_pid_group(pid: u32) {
     #[cfg(unix)]
@@ -236,25 +168,6 @@ pub fn pid_alive(pid: u32) -> bool {
         }
         let err = std::io::Error::last_os_error();
         err.raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-        // SAFETY: querying a handle we immediately close.
-        unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if h.is_null() {
-                return false;
-            }
-            CloseHandle(h);
-            true
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        true
     }
 }
 
@@ -351,25 +264,10 @@ mod keep_awake_tests {
 /// Locate an executable on PATH (like `shutil.which`).
 pub fn which(name: &str) -> Option<std::path::PathBuf> {
     let path_var = std::env::var_os("PATH")?;
-    let candidates: Vec<String> = if cfg!(windows) {
-        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string());
-        let mut v = vec![name.to_string()];
-        for ext in exts.split(';') {
-            if !ext.is_empty() {
-                v.push(format!("{name}{}", ext.to_lowercase()));
-                v.push(format!("{name}{ext}"));
-            }
-        }
-        v
-    } else {
-        vec![name.to_string()]
-    };
     for dir in std::env::split_paths(&path_var) {
-        for cand in &candidates {
-            let p = dir.join(cand);
-            if p.is_file() {
-                return Some(p);
-            }
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
         }
     }
     None
@@ -494,34 +392,6 @@ mod tests {
         // SAFETY: getsid(0) only queries the calling process.
         let ours = unsafe { libc::getsid(0) } as i64;
         assert_ne!(session, ours, "child must not share the harness session");
-    }
-}
-
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::{run, ProcessError, RunSpec};
-    use std::time::{Duration, Instant};
-
-    /// Twin of `tests/process_lifecycle.rs::stdin_backpressure_is_inside_the_deadline`
-    /// (Unix-only). A single process that never reads stdin: piping more than the
-    /// pipe buffer must not block the caller past the deadline.
-    #[test]
-    fn stdin_backpressure_is_inside_the_deadline() {
-        let python = std::env::var("CGAH_WINDOWS_PYTHON").unwrap_or_else(|_| "python".into());
-        let argv = vec![python, "-c".into(), "import time; time.sleep(120)".into()];
-        let bytes = vec![b'x'; 2 * 1024 * 1024];
-        let start = Instant::now();
-        let result = run(RunSpec {
-            argv: &argv,
-            cwd: None,
-            env: None,
-            timeout: Duration::from_millis(500),
-            stdin: Some(&bytes),
-        });
-        assert!(matches!(result, Err(ProcessError::Timeout { .. })), "{result:?}");
-        // Causal, not tight: before the fix this returned only when the child
-        // exited on its own (120 s), so any return well short of that is the deadline.
-        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
     }
 }
 

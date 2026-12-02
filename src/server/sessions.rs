@@ -745,8 +745,6 @@ impl OwnedSessionStore<'_> {
                         .open(&self.dir)?,
                 )
             };
-            #[cfg(not(unix))]
-            let dir = cap_std::fs::Dir::open_ambient_dir(&self.dir, cap_std::ambient_authority())?;
             let mut count = 0;
             for entry in dir.entries()? {
                 let name = entry?.file_name();

@@ -624,7 +624,7 @@ pub fn git(args: &[&str], cwd: &Path) -> String {
         .args(args)
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git on PATH");
@@ -718,21 +718,6 @@ exit 1
         let path = bin.join("gh");
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    #[cfg(windows)]
-    {
-        let script = format!(
-            "@echo off\r\necho %* >> \"{log}\"\r\nif \"%1\"==\"--version\" (echo gh version 2.60.0 & exit /b 0)\r\n\
-             if \"%1\"==\"repo\" if \"%2\"==\"clone\" (git clone -q --depth 1 \"{bare}\" %4 & exit /b %errorlevel%)\r\n\
-             if \"%1\"==\"repo\" if \"%2\"==\"view\" (echo {{\"name\":\"repo\",\"description\":\"fake\",\"defaultBranchRef\":{{\"name\":\"main\"}},\"url\":\"https://example.invalid/r\"}} & exit /b 0)\r\n\
-             if \"%1\"==\"pr\" if \"%2\"==\"list\" (echo [] & exit /b 0)\r\n\
-             if \"%1\"==\"pr\" if \"%2\"==\"create\" (echo https://example.invalid/pull/42 & exit /b 0)\r\n\
-             if \"%1\"==\"issue\" if \"%2\"==\"list\" (echo [] & exit /b 0)\r\n\
-             echo fake gh: unsupported %* 1>&2\r\nexit /b 1\r\n",
-            bare = bare.display(),
-            log = dir.join("gh.log").display(),
-        );
-        std::fs::write(bin.join("gh.cmd"), script).unwrap();
     }
     bin
 }

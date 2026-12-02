@@ -14,8 +14,8 @@ the server or the shim.
 
 - Locked by: `tests/invariant_guard.rs` (source checks in both directions).
   Console-side process creation is restricted to `shim/mod.rs`, `common/process.rs`,
-  `common/browser_host.rs`, `common/mcp.rs`, `common/mcp_worker.rs` and
-  `common/windows_job.rs`; shared runners preserve I6. The browser host is a
+  `common/browser_host.rs`, `common/mcp.rs` and `common/mcp_worker.rs`;
+  shared runners preserve I6. The browser host is a
   session process, not an MCP call and not a coding-sandbox check. `/api/browser/run`
   is admin-only behind literal `browser.enabled` and refused unless `auth.enabled` is
   literal `true` (`BROWSER_AUTH_REQUIRED`); origins come only from the request
@@ -91,7 +91,7 @@ versioned capabilities select explicit read/write roots, network denial or an
 unrestricted grant, and strict containment or a process-group exception. Missing
 or invalid capability declarations fail closed; authority changes require restart.
 Filesystem confinement is the default. Linux probe failures never silently remove
-network/filesystem protection; Windows confined stdio is refused. The confined default
+network/filesystem protection. The confined default
 is `linux-bwrap`; `linux-bwrap-fs` exists only after an explicit unrestricted network
 grant. macOS uses `darwin-seatbelt`.
 
@@ -104,15 +104,6 @@ the cgroup, including detached descendants. Strict mode on other hosts refuses.
 An explicit `process_group` exception keeps filesystem/network confinement but
 only kills the owned Unix group/direct child; runner death or detached children
 can escape cleanup.
-
-Windows supports a separate, explicit trusted-server exception: `job_object`
-requires `filesystem: unrestricted`, `network: unrestricted`, no root grants and
-process/memory limits. The unnamed non-inheritable Job Object is assigned at
-CreateProcess (JOB_LIST) before child code runs; kill-on-close covers detached
-descendants, no breakaway flag is set, and only the three pipe handles are
-inherited. This exception provides no
-filesystem/home secrecy or network isolation and cannot confine work delegated
-to an outside OS service. It is never an automatic fallback.
 
 The harness home and its `.env`
 are unreachable from confined MCP stdio children: command paths, cwd, and read/write
@@ -467,7 +458,7 @@ whole-file replacement. Exact
 edits require a fresh full-file hash and unique original text in the displayed
 excerpt. Every attempt takes new snapshots; earlier writes grant no exemption.
 Verification runs only inside a
-hard sandbox (Seatbelt / bubblewrap or `unshare --net` / Job Object); no backend
+hard sandbox (Seatbelt / bubblewrap or `unshare --net`); no backend
 means exit 3.
 
 - Locked by: `tests/real_repo_loop.rs`, `tests/exact_edits.rs`, workspace transaction tests,
@@ -558,7 +549,7 @@ tail only; the tool broker logs an argv digest, never argv; validation errors
 substitute `(unexpected field)` for a caller-supplied key. A `query` field is
 stored as a SHA-256 hash or, with `logging.audit_fields.include_query_hash:
 false`, omitted; never raw. `logging.audit_file` stays home-relative: absolute,
-`..` and Windows-prefixed paths fall back to `logs/audit.jsonl`.
+`..` and root- or prefix-component paths fall back to `logs/audit.jsonl`.
 
 Server audit lines go through one ordered writer thread behind a bounded queue
 (`logging.audit_queue_lines`, default 4096; 0 appends inline). A full queue
@@ -591,22 +582,16 @@ zizmor-linted; Rust pins: 1.89 backend, 1.90 desktop.
 
 Managed keys (`GROK_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPAGENT_API_KEY`,
 `SERPAPI_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `GH_TOKEN`, `CGAGENTHARNESS_API_KEY`, and
-`CGAGENTHARNESS_WEBHOOK_TOKEN`) use macOS Keychain, Linux Secret Service, or
-Windows Credential Manager. Inherited environment values, including empty, win.
+`CGAGENTHARNESS_WEBHOOK_TOKEN`) use macOS Keychain or Linux Secret Service.
+Inherited environment values, including empty, win.
 Legacy home `.env` migration removes only store-verified assignments;
 unknown/failed lines stay. Failures warn without values and leave keys unloaded.
 Settings save/clear use the store and fail closed when unavailable.
 `security.allow_plaintext_key_file` ships false; only literal boolean `true`
 permits managed keys in `.env`; quoted `"true"` is off. Unix requires owner uid, 0600
-access and one link. Windows requires a regular non-reparse file owned by the
-effective user with a verifiable DACL containing only ordinary allow
-ACEs for that user. Windows writes create an explicit owner and
-protected DACL matching these checks, verify empty stages, sync and replace
-through the held handle. Failures preserve destinations. Services
-include canonical home; targets select a macOS domain or Windows
-credential name, not a namespace. `..` path components are refused before open;
-undecodable entries fail; Windows attempts distinguishable UTF-16LE rewrites, preserving
-ambiguous UTF-8. Values never enter argv, logs or diagnostics; `/api` shows presence
+access and one link. Failures preserve destinations. Services
+include canonical home; targets select a macOS domain, not a namespace. `..`
+path components are refused before open; undecodable entries fail. Values never enter argv, logs or diagnostics; `/api` shows presence
 and masked tails only.
 Account passwords stay scrypt-hashed in `auth.sqlite3`. Startup loads keys into
 the harness environment. Git/`gh` children receive an allowlist without provider
@@ -623,7 +608,7 @@ and rejects references to reserved source names, including in SSE URLs.
 
 - Locked by: `common::credential_store::tests`, `server::env_keys::tests`,
   `server::slash::tests::api_set_never_echoes_the_credential`,
-  `tests/windows_private_credentials.rs`, `tests/panels.rs`, `tests/child_env.rs`,
+  `tests/panels.rs`, `tests/child_env.rs`,
   `tests/invariant_guard.rs::shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed`.
 
 ## A detached run cannot outlive its gates
@@ -813,14 +798,11 @@ them in the system prompt. The audits `chat_session_compacted`, `chat_compaction
 - `unslop.enabled` is a prose nudge, never a gate.
 - `agentic/context` injection findings are advisory on reads; only the
   model-feeding commands refuse on them (selected by CODE, not severity).
-- The Windows sandbox is a process-tree kill boundary, not a network namespace.
 - Linux `linux-netns` (only with `agentic.sandbox.allow_linux_netns_fallback: true`) is network isolation only. Treat `linux-bwrap` as the
   filesystem-confined backend; do not claim Seatbelt parity when the fallback
   is selected.
 - `auth.sqlite3` and `memory/structured.sqlite3` get owner, owner-only mode,
-  single-link and directory checks on Unix only (`common::private_sqlite`).
-  Windows checks only for a bounded regular file and relies on profile ACLs:
-  an accepted best-effort residual (#782), not the credential reader's DACL contract.
+  single-link and directory checks (`common::private_sqlite`).
 - The macOS app is ad-hoc signed and not notarized, and the installer's
   checksum comes from the same release page: integrity, not publisher
   identity. Accepted for single-operator use (#782); revisit before others install it.
@@ -971,7 +953,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE`
 holds API, web and `loop.*` limits. Startup, reload and disk-policy rechecks use the same
 private, UTF-8 config reader (1 MiB maximum). Unix checks the open file's owner,
 owner-only mode and single link; symlink files are refused. macOS also refuses
-extended ACL entries. Windows uses the credential reader's owner/DACL checks.
+extended ACL entries.
 Seeded and rewritten configs stay private. Every number the shipped default
 declares must, when present, be an unquoted number of its kind (finite for
 `common::config::FLOAT_KEYS`, else a non-negative integer): a quoted, empty,
@@ -1057,8 +1039,8 @@ success. A request names a `logs_allowed_files` entry
 byte for byte (bare names, distinct after case folding, checked at boot); the
 server joins that entry to `<home>/logs/`. Reads refuse linked or non-private
 leaves, stay within `logs_max_bytes` of the tail, drop partial lines, count
-malformed ones, redact, then refuse the whole result on a scanner hit. Windows
-refuses. `/diag inject` stages the last read in memory for that session's next
+malformed ones, redact, then refuse the whole result on a scanner hit.
+`/diag inject` stages the last read in memory for that session's next
 local chat turn, fenced as untrusted; cloud chat and `/agent` refuse while
 staged (`DIAG_SURFACE_FORBIDDEN`), `/loop` never receives it, and clear, logout,
 account changes or a turn lacking log reads drop it. Audits hold names,

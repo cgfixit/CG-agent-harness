@@ -18,8 +18,6 @@ fn private_home(home: &Home) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&home.root, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    #[cfg(not(unix))]
-    let _ = home;
 }
 async fn fixture(tools: &str, extra: &[(&str, &str)]) -> (TestServer, mcp_server::Listener, KeyStore, String, String) {
     fixture_from(tools, extra, None).await

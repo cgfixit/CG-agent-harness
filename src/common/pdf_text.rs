@@ -210,8 +210,6 @@ fn unanswered_worker_code(signal: Option<i32>, stderr: &str) -> &'static str {
         Some(libc::SIGXCPU) => return "PDF_TIMEOUT",
         _ => {}
     }
-    #[cfg(not(unix))]
-    let _ = (signal, stderr);
     "PDF_WORKER_FAILED"
 }
 
@@ -287,11 +285,6 @@ fn limit_self() -> std::io::Result<()> {
     set(libc::RLIMIT_CORE as _, 0)?;
     #[cfg(target_os = "linux")]
     set(libc::RLIMIT_AS as _, WORKER_ADDRESS_SPACE_BYTES)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn limit_self() -> std::io::Result<()> {
     Ok(())
 }
 

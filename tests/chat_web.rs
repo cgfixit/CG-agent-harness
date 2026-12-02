@@ -3036,7 +3036,7 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
         "unchanged evidence needs no new digest inference"
     );
     let capture = s.home.join("data/web-capture/capture.jsonl");
-    if cfg!(unix) {
+    {
         let contents = std::fs::read_to_string(capture).unwrap();
         let rows: Vec<Value> = contents
             .lines()
@@ -3050,8 +3050,6 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
             assert_eq!(row["text_sha256"], cgagentharness::common::sha256_hex(text));
             assert_eq!(row["original_sha256"], original_sha256);
         }
-    } else {
-        assert!(!capture.exists());
     }
     fixture.abort();
 }

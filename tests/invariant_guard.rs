@@ -125,7 +125,6 @@ fn assert_file_does_not_cross(path: &str, text: &str, forbidden: &[&str]) {
             matches!(
                 (relative.as_str(), target.as_str()),
                 ("common/auth_store.rs", "auth_sqlite.rs")
-                    | ("common/credential_store.rs", "credential_file_writer.rs")
             ),
             "{path}: unregistered module path {target:?} bypasses the source boundary scan"
         );
@@ -795,7 +794,6 @@ fn only_registered_process_owners_construct_commands() {
         "common/browser_host.rs",
         "common/mcp.rs",
         "common/mcp_worker.rs",
-        "common/windows_job.rs",
     ];
     for sub in SERVER_SIDE {
         for (path, text) in read_tree_raw(&root().join(sub)) {
@@ -821,7 +819,10 @@ fn only_registered_process_owners_construct_commands() {
         shim.contains("\"agentic\""),
         "the shim must invoke the hidden agentic subcommand"
     );
-    assert!(shim.contains("kill_on_drop(true)"));
+    assert!(
+        shim.contains("struct CancelOnDrop") && shim.contains("run_cancellable"),
+        "a dropped shim future must cancel its child"
+    );
 }
 
 #[test]
@@ -3828,8 +3829,7 @@ fn docs_budget_rejects_unlisted_oversized_and_misplaced_files() {
 
 /// No test server reaches the operator's real OS credential store unless the
 /// test opts in and cleans up. `AppOptions::new` leaves the store unset, and
-/// an unset store is the OS store (macOS Keychain, Windows Credential
-/// Manager, Linux Secret Service), so every `/api/keys` save once left an
+/// an unset store is the OS store (macOS Keychain or Linux Secret Service), so every `/api/keys` save once left an
 /// entry named after a deleted temp home.
 #[test]
 fn test_servers_use_the_os_credential_store_only_when_they_opt_in() {

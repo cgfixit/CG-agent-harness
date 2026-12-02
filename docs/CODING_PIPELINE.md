@@ -138,8 +138,7 @@ Cargo uses owned scratch, isolated HOME/CARGO_HOME, pinned compiler inputs,
 bubblewrap enforce the configured filesystem and network boundary.
 Candidate, Git metadata and vendors are read-only. Tests write to scratch.
 A Linux network-namespace fallback requires explicit opt-in and cannot
-confine the filesystem. Windows Job Objects own lifetime, with no
-filesystem confinement. See [process limits](PROCESS_LIFECYCLE.md).
+confine the filesystem. See [process limits](PROCESS_LIFECYCLE.md).
 
 ### Required native gate
 

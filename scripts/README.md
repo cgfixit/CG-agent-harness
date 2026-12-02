@@ -69,7 +69,6 @@ New Mac: run `init.sh` ([one command](../docs/INSTALL.md#one-command-initsh)) or
 - [`install-githooks.sh`](install-githooks.sh): older once-per-clone installer; nothing automated runs it.
 - [`browser-fixture.py`](browser-fixture.py): serves a disposable arithmetic repo fixture; no real GitHub writes.
 - [`mcp-fixture.py`](mcp-fixture.py): disposable stdio and SSE MCP server for the MCP and process-lifecycle tests.
-- [`mcp-windows-fixture.py`](mcp-windows-fixture.py): Windows Job Object fixture for `tests/mcp_windows.rs`.
 - [`grok-acp-probe.py`](grok-acp-probe.py): credential-free probe of a fake Grok ACP launch contract; Grok ACP is not shipped.
 - [`probe-tool-repeat.py`](probe-tool-repeat.py): loopback relay replaying a tool-offering chat turn with and without tools; prints finish reasons and counts, never text.
 - [`netconnect-syscall-proof.sh`](netconnect-syscall-proof.sh): strace under `unshare -rn` proving `status` and `devices` send no packets.

@@ -42,15 +42,11 @@ including unterminated lines. `mcp.timeout_sec` bounds the call.
   unmetered. Unrestricted network requires a separate grant.
 - **macOS.** Explicit `process_group` exception permits Seatbelt confinement
   with best-effort cleanup. Strict mode refuses.
-- **Windows.** Explicit `job_object` trusted-server exception assigns the
-  child at creation. Kill-on-close and process/memory limits cover members
-  without breakaway. The runtime owns wall time. See
-  [MCP platform requirements](MCP.md#explicit-windows-trusted-server-exception).
 
 ## Desktop ownership and recovery
 
 The desktop's inherited control pipe requests backend shutdown on EOF.
-Unix `flock` and Windows `LockFileEx` serialize home ownership. Coding
+Unix `flock` serializes home ownership. Coding
 operations reload under the per-run lease. Reconciliation marks an
 interrupted worker only when its lease is demonstrably released. Legacy
 running state stays unknown. Lease release establishes worker termination.

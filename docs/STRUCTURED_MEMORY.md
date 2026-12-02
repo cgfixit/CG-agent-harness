@@ -131,8 +131,7 @@ retry, except eligible owner-retired work when the account returns.
 
 ## Threat model (at rest)
 
-Unix storage uses private file permissions and no-follow checks. Windows
-has [platform limits](../INVARIANTS.md#signals-weaker-than-their-name).
+Unix storage uses private file permissions and no-follow checks.
 Filesystem permissions protect the plaintext database. Owner-scoped export
 is escaped, bounded HTML. Audit excludes content and reasons.
 

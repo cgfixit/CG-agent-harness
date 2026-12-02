@@ -51,8 +51,6 @@ pub fn read_material(path: &Path, private: bool) -> Result<Vec<u8>> {
             ));
         }
     }
-    #[cfg(not(unix))]
-    let _ = private;
     let mut bytes = Vec::new();
     file.take(65_537).read_to_end(&mut bytes)?;
     if bytes.len() > 65_536 {

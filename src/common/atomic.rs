@@ -27,8 +27,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> 
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(m));
     }
-    #[cfg(not(unix))]
-    let _ = mode;
     let mut staged = builder.tempfile_in(parent).map_err(|e| {
         HarnessError::new("IO_ERROR", format!("cannot stage file: {e}")).detail("path", path.display().to_string())
     })?;
@@ -51,8 +49,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> 
         .as_file()
         .sync_all()
         .map_err(|e| HarnessError::new("IO_ERROR", format!("cannot sync staged file: {e}")))?;
-    // Close the handle before the rename: Windows refuses to rename a file with
-    // an open handle, and persist() on a NamedTempFile keeps it open.
+    // Close the handle before the rename; persist() on a NamedTempFile keeps
+    // it open.
     let temp_path = staged.into_temp_path();
     temp_path.persist(path).map_err(|e| {
         HarnessError::new("IO_ERROR", format!("cannot replace file: {}", e.error))

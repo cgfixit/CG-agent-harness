@@ -22,14 +22,14 @@ target. For a full audit, blank provider keys and run
 | Pinned web transport and bundled trust roots | `src/server/web_search.rs`, Linux `pinned_tls` probe |
 | Bounded PDF worker and same-URL Firecrawl fallback | `src/common/pdf_text.rs`, `src/server/web_firecrawl.rs`, attachment/notes/web callers |
 | /browse grants, one-shot body binding, policy/expiry recheck and job recovery | `auth_guards`, `secure_portal`, `browser takeover` fixture, `cgagentharness-verify` |
-| Outbound MCP broker confirmation, containment and loop exclusion | `mcp_client`, `mcp_lifecycle`, `mcp_windows`, `loop_runner` |
+| Outbound MCP broker confirmation, containment and loop exclusion | `mcp_client`, `mcp_lifecycle`, `loop_runner` |
 | Inbound MCP machine key, owner-only reads and revocation | `mcp_server`, `src/server/mcp_keys.rs` |
 | Atomic reload, preserved authority and rate history | `secure_portal`, `src/server/config_reload.rs::RELOADABLE`, `cgagentharness-config-guard` |
 | Compaction, goal evidence, loop ownership and reservation | `chat_and_sessions`, `chat_web`, `loop_runner` |
 | Usage versus prediction and private notification retries | `spend_ledger`, `notifications` |
 | Ollama locality, cloud tags and aliases, no `num_ctx` | `cloud_model_selection`, `ollama_manage`, `src/llm/ollama.rs` |
 | Cloud chat reauthorization before count and generation | `src/llm/cloud_chat.rs`, `secure_portal` |
-| Provider-key storage and child scrubbing | `src/common/credential_store.rs`, `src/server/env_keys.rs`, `windows_private_credentials`, `child_env` |
+| Provider-key storage and child scrubbing | `src/common/credential_store.rs`, `src/server/env_keys.rs`, `child_env` |
 | LAN scope, bounded dialing and passive status | `netconnect_flags`, `netconnect_scope`, `netconnect_cli`, `netconnect_syscall` |
 | Release feature isolation | `invariant_guard::release_builds_leave_out_test_support` |
 | Markdown limits | `invariant_guard::markdown_stays_on_the_docs_budget` |

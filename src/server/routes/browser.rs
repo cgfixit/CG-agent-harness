@@ -476,13 +476,6 @@ pub async fn job_start(
     user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     ValidJson(req): ValidJson<BrowserRunRequest>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    if cfg!(not(unix)) {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "BROWSER_JOBS_UNSUPPORTED",
-            "Browser jobs run on macOS and Linux only; /browse without a job still works.",
-        ));
-    }
     let Prepared {
         session,
         grants,

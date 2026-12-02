@@ -125,7 +125,7 @@ If this is a relatively large, complex, or core-path change, kick off the discus
 **Examples of what good "Further comments" look like for core changes:**
 - "No change to the I6 boundary. The server still does not reference `crate::agentic`; the only edge remains `src/shim` spawning a child."
 - "Write gates still ship closed. `confirm` is not defaulted; `reason` remains required. Clone jail tests still refuse escapes."
-- "Docs-only: no code, no config, no CI Windows parking. Invariants untouched."
+- "Docs-only: no code, no config, no CI change. Invariants untouched."
 
 Paste the head SHA and each command with its exit code. List skipped checks and why. Restate invariants touched, residual risk, and rollback. A docs-only diff names the guarantee it leaves untouched.
 

@@ -19,10 +19,6 @@ pub const PLAINTEXT_KEY_FILE: &str = "security.allow_plaintext_key_file";
 pub const PLAINTEXT_STARTUP_WARNING: &str = "security.allow_plaintext_key_file is true, so managed keys are read from and saved to the private home .env file instead of the OS credential store. To move them into the store, unlock it, set the option to false and restart.";
 pub const OS_STORE_LABEL: &str = "os-credential-store";
 
-// A legacy read may rewrite its entry; serialize it with saves/clears across store instances.
-#[cfg(windows)]
-static OS_STORE_MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     Unavailable,
@@ -100,14 +96,14 @@ pub fn migration_warning(name: &str, error: StoreError) -> String {
         StoreError::ReadFailed => "the OS credential store could not be read",
     };
     format!(
-        "{name} remains in the private .env file because {why}. It was not loaded. Unlock the OS credential store (macOS Keychain, Linux Secret Service, or Windows Credential Manager), or set {PLAINTEXT_KEY_FILE}: true and restart."
+        "{name} remains in the private .env file because {why}. It was not loaded. Unlock the OS credential store (macOS Keychain or Linux Secret Service), or set {PLAINTEXT_KEY_FILE}: true and restart."
     )
 }
 
 pub fn save_refusal(error: StoreError) -> &'static str {
     match error {
         StoreError::Unavailable => {
-            "OS credential store is unavailable, so the key was not saved. On Linux, start a Secret Service provider in a session that sets DBUS_SESSION_BUS_ADDRESS. On macOS, unlock Keychain. On Windows, use Credential Manager. To keep the legacy 0600 .env file, set security.allow_plaintext_key_file: true and restart."
+            "OS credential store is unavailable, so the key was not saved. On Linux, start a Secret Service provider in a session that sets DBUS_SESSION_BUS_ADDRESS. On macOS, unlock Keychain. To keep the legacy 0600 .env file, set security.allow_plaintext_key_file: true and restart."
         }
         StoreError::VerifyMismatch => {
             "OS credential store read-back did not match, so the key was not saved."
@@ -118,7 +114,7 @@ pub fn save_refusal(error: StoreError) -> &'static str {
     }
 }
 
-/// macOS Keychain, Windows Credential Manager, or Linux Secret Service.
+/// macOS Keychain or Linux Secret Service.
 /// Entries are scoped by the canonical home path so two homes do not share keys.
 pub struct OsCredentialStore {
     home: String,
@@ -128,8 +124,8 @@ pub struct OsCredentialStore {
 /// Service string that isolates one harness home.
 ///
 /// `Entry::new` uses each platform's default store, and the canonical home
-/// lives in the service string. Backslashes become slashes so a Windows path
-/// is a legal Credential Manager target name.
+/// lives in the service string. Backslashes become slashes: entries stored by
+/// earlier builds carry that form, so changing it would orphan them.
 pub(crate) fn service_name(home: &str) -> String {
     format!("{SERVICE} ({})", home.replace('\\', "/"))
 }
@@ -167,8 +163,6 @@ impl OsCredentialStore {
 
 impl CredentialStore for OsCredentialStore {
     fn get(&self, name: &str) -> Result<Option<String>, StoreError> {
-        #[cfg(windows)]
-        let _guard = OS_STORE_MUTATION.lock().map_err(|_| StoreError::Unavailable)?;
         let entry = self.entry(name)?;
         // Provider tokens are UTF-8 strings. Read the secret bytes instead of
         // `get_password`, and drop an undecodable blob without formatting it.
@@ -177,26 +171,16 @@ impl CredentialStore for OsCredentialStore {
             Err(keyring_core::Error::NoEntry) => return Ok(None),
             Err(error) => return Err(self.classify(error)),
         };
-        let (value, legacy) = decode_stored_secret(bytes, cfg!(windows))?;
-        if legacy {
-            // Best effort: a failed rewrite leaves the legacy entry, which still decodes.
-            let _ = entry.set_secret(value.as_bytes()).map_err(|error| self.classify(error));
-        }
-        Ok(Some(value))
+        decode_stored_secret(bytes).map(Some)
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), StoreError> {
-        #[cfg(windows)]
-        let _guard = OS_STORE_MUTATION.lock().map_err(|_| StoreError::Unavailable)?;
         let entry = self.entry(name)?;
-        // Store UTF-8 bytes on every platform. `set_password` is the same call on
-        // macOS and Linux but UTF-16LE on Windows, which `get` would misread.
+        // Store UTF-8 bytes, the format `get` reads back.
         entry.set_secret(value.as_bytes()).map_err(|error| self.classify(error))
     }
 
     fn delete(&self, name: &str) -> Result<(), StoreError> {
-        #[cfg(windows)]
-        let _guard = OS_STORE_MUTATION.lock().map_err(|_| StoreError::Unavailable)?;
         let entry = self.entry(name)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
@@ -205,32 +189,14 @@ impl CredentialStore for OsCredentialStore {
     }
 }
 
-/// Decode a stored secret. UTF-8 without NUL is the current format. With
-/// `allow_utf16`, an even-length blob that decodes as UTF-16LE without NUL is a
-/// Windows entry written by an earlier build's `set_password`; the flag reports
-/// it so the caller can rewrite it as UTF-8. ASCII stored as UTF-16LE always
-/// shows NUL bytes in its UTF-8 view, so an ASCII token is never misread.
-/// shortcut: ambiguous legacy bytes stay UTF-8; full recovery needs format
-/// provenance, since `中` as UTF-16LE and `-N` as UTF-8 are both `2D 4E`.
-fn decode_stored_secret(bytes: Vec<u8>, allow_utf16: bool) -> Result<(String, bool), StoreError> {
-    let current = !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok();
-    if allow_utf16 && !current && !bytes.is_empty() && bytes.len() % 2 == 0 {
-        let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        if let Some(text) = String::from_utf16(&units).ok().filter(|text| !text.contains('\0')) {
-            return Ok((text, true));
-        }
-    }
-    // A UTF-8 value holding NUL is returned as stored, as earlier builds did.
-    String::from_utf8(bytes)
-        .map(|text| (text, false))
-        .map_err(|_| StoreError::ReadFailed)
+/// Decode a stored secret: UTF-8. A UTF-8 value holding NUL is returned as
+/// stored, as earlier builds did; undecodable bytes are refused unformatted.
+fn decode_stored_secret(bytes: Vec<u8>) -> Result<String, StoreError> {
+    String::from_utf8(bytes).map_err(|_| StoreError::ReadFailed)
 }
 
 /// Headless Linux without a session bus cannot reach Secret Service. Fail closed
-/// before the client blocks. macOS and Windows always attempt the native store.
+/// before the client blocks. macOS always attempts the native store.
 fn platform_store_missing() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -251,8 +217,6 @@ fn platform_store_ready() -> bool {
     }
     #[cfg(target_os = "macos")]
     let store = apple_native_keyring_store::keychain::Store::new();
-    #[cfg(target_os = "windows")]
-    let store = windows_native_keyring_store::Store::new();
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
     let store = dbus_secret_service_keyring_store::Store::new();
     match store {
@@ -324,10 +288,6 @@ pub(crate) fn strip_assignments(text: &str, remove: &BTreeSet<String>) -> String
     out
 }
 
-#[cfg(windows)]
-#[path = "credential_file_writer.rs"]
-mod windows_private_writer;
-
 /// Replace a bounded credential file without exposing staged secret bytes.
 pub(crate) fn write_private_text_atomic(path: &Path, bytes: &[u8]) -> super::errors::Result<()> {
     write_private_file_atomic(path, bytes, 65_536)
@@ -343,14 +303,7 @@ pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8], limit: usize)
     {
         return Err(refusal());
     }
-    #[cfg(not(windows))]
-    {
-        super::atomic::write_atomic(path, bytes, Some(0o600)).map_err(|_| refusal())
-    }
-    #[cfg(windows)]
-    {
-        windows_private_writer::write(path, bytes).map_err(|_| refusal())
-    }
+    super::atomic::write_atomic(path, bytes, Some(0o600)).map_err(|_| refusal())
 }
 
 /// Private credential file: regular, owner-only, not a symlink, at most 64 KiB.
@@ -394,14 +347,6 @@ pub(crate) fn read_private_config(path: &Path, limit: u64) -> anyhow::Result<Opt
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
-        options
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .share_mode(FILE_SHARE_READ);
-    }
     let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -426,8 +371,6 @@ pub(crate) fn read_private_config(path: &Path, limit: u64) -> anyhow::Result<Opt
             anyhow::bail!("private file ACL refused");
         }
     }
-    #[cfg(windows)]
-    windows_private::validate_file(&file)?;
     let mut text = String::new();
     file.take(limit + 1)
         .read_to_string(&mut text)
@@ -436,508 +379,6 @@ pub(crate) fn read_private_config(path: &Path, limit: u64) -> anyhow::Result<Opt
         anyhow::bail!("credential file exceeds its size limit");
     }
     Ok(Some(text))
-}
-
-#[cfg(windows)]
-mod windows_private {
-    use std::ffi::c_void;
-    use std::fs::File;
-    use std::mem::{offset_of, size_of, size_of_val};
-    use std::os::windows::fs::MetadataExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::ptr::{null_mut, read_unaligned};
-    use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_NO_TOKEN};
-    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::{
-        EqualSid, GetAce, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, IsValidAcl,
-        IsValidSecurityDescriptor, IsValidSid, TokenUser, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_ATTRIBUTE_REPARSE_POINT, FILE_TYPE_DISK};
-    use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
-    };
-
-    const REFUSED: &str = "credential file privacy could not be verified for this Windows user";
-    const TOKEN_WORDS: usize = (size_of::<TOKEN_USER>() + SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>());
-
-    struct LocalAllocation(*mut c_void);
-
-    impl Drop for LocalAllocation {
-        fn drop(&mut self) {
-            // SAFETY: allocations held here come from Win32 APIs documented to use LocalFree.
-            unsafe { LocalFree(self.0) };
-        }
-    }
-
-    struct CurrentUser {
-        storage: [usize; TOKEN_WORDS],
-        sid_offset: usize,
-    }
-
-    impl CurrentUser {
-        fn query() -> anyhow::Result<Self> {
-            let mut token = null_mut();
-            // SAFETY: pseudo-handles need no close; token is a valid output slot.
-            unsafe {
-                if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) == 0
-                    && (GetLastError() != ERROR_NO_TOKEN
-                        || OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0)
-                {
-                    anyhow::bail!(REFUSED);
-                }
-            }
-            // SAFETY: the successful token open transferred one owned handle.
-            let token = unsafe { OwnedHandle::from_raw_handle(token) };
-            let mut user = Self {
-                storage: [0; TOKEN_WORDS],
-                sid_offset: 0,
-            };
-            let mut length = 0;
-            // SAFETY: the aligned buffer has room for TOKEN_USER and the maximum Windows SID.
-            if unsafe {
-                GetTokenInformation(
-                    token.as_raw_handle(),
-                    TokenUser,
-                    user.storage.as_mut_ptr().cast(),
-                    size_of_val(&user.storage) as u32,
-                    &mut length,
-                )
-            } == 0
-                || (length as usize) < size_of::<TOKEN_USER>()
-                || (length as usize) > size_of_val(&user.storage)
-            {
-                anyhow::bail!(REFUSED);
-            }
-            // TOKEN_USER contains a pointer into this buffer. Moving the buffer invalidates it,
-            // so retain the SID offset instead and reconstruct the pointer when needed.
-            let sid = unsafe { (*(user.storage.as_ptr().cast::<TOKEN_USER>())).User.Sid };
-            let offset = (sid as usize)
-                .checked_sub(user.storage.as_ptr() as usize)
-                .ok_or_else(|| anyhow::anyhow!(REFUSED))?;
-            if offset < size_of::<TOKEN_USER>() || offset > length as usize {
-                anyhow::bail!(REFUSED);
-            }
-            // SAFETY: the SID pointer is inside the initialized output buffer; bounds are checked below.
-            if !unsafe { valid_sid_in(sid, length as usize - offset) } {
-                anyhow::bail!(REFUSED);
-            }
-            user.sid_offset = offset;
-            Ok(user)
-        }
-
-        fn sid(&self) -> PSID {
-            // SAFETY: query verified this offset and SID within the owned buffer.
-            unsafe {
-                self.storage
-                    .as_ptr()
-                    .cast::<u8>()
-                    .add(self.sid_offset)
-                    .cast_mut()
-                    .cast()
-            }
-        }
-    }
-
-    unsafe fn valid_sid_in(sid: PSID, available: usize) -> bool {
-        if sid.is_null() || available < 8 {
-            return false;
-        }
-        // SAFETY: the caller provides available bytes, including the 8-byte SID header.
-        let count = unsafe { *sid.cast::<u8>().add(1) } as usize;
-        available >= 8 + count * size_of::<u32>() && unsafe { IsValidSid(sid) } != 0
-    }
-
-    pub(super) fn validate_file(file: &File) -> anyhow::Result<()> {
-        let metadata = file.metadata().map_err(|_| anyhow::anyhow!(REFUSED))?;
-        // SAFETY: File owns a live handle for the full validation and subsequent read.
-        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK
-            || !metadata.is_file()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        {
-            anyhow::bail!(REFUSED);
-        }
-        let user = CurrentUser::query()?;
-        let mut descriptor = null_mut();
-        // SAFETY: the handle is live; only the owned descriptor output is requested.
-        let result = unsafe {
-            GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                &mut descriptor,
-            )
-        };
-        let descriptor = LocalAllocation(descriptor);
-        if result != 0 {
-            anyhow::bail!(REFUSED);
-        }
-        // SAFETY: GetSecurityInfo returned an allocated descriptor kept alive by the guard.
-        unsafe { validate_descriptor(descriptor.0, user.sid()) }
-    }
-
-    unsafe fn validate_descriptor(descriptor: *mut c_void, current_user: PSID) -> anyhow::Result<()> {
-        // SAFETY: callers supply OS-allocated descriptors and a validated live current-user SID.
-        unsafe {
-            if descriptor.is_null() || IsValidSecurityDescriptor(descriptor) == 0 {
-                anyhow::bail!(REFUSED);
-            }
-            let mut owner = null_mut();
-            let mut defaulted = 0;
-            if GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) == 0
-                || owner.is_null()
-                || IsValidSid(owner) == 0
-                || EqualSid(owner, current_user) == 0
-            {
-                anyhow::bail!(REFUSED);
-            }
-            let mut present = 0;
-            let mut acl = null_mut();
-            if GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) == 0
-                || present == 0
-                || acl.is_null()
-                || IsValidAcl(acl) == 0
-            {
-                anyhow::bail!(REFUSED);
-            }
-            let acl_header = read_unaligned(acl);
-            for index in 0..u32::from(acl_header.AceCount) {
-                let mut ace = null_mut();
-                if GetAce(acl, index, &mut ace) == 0 || ace.is_null() {
-                    anyhow::bail!(REFUSED);
-                }
-                let offset = (ace as usize)
-                    .checked_sub(acl as usize)
-                    .ok_or_else(|| anyhow::anyhow!(REFUSED))?;
-                if offset < size_of::<ACL>()
-                    || offset > usize::from(acl_header.AclSize)
-                    || size_of::<ACE_HEADER>() > usize::from(acl_header.AclSize) - offset
-                {
-                    anyhow::bail!(REFUSED);
-                }
-                let header = read_unaligned(ace.cast::<ACE_HEADER>());
-                let sid_offset = offset_of!(ACCESS_ALLOWED_ACE, SidStart);
-                let ace_size = usize::from(header.AceSize);
-                // Unknown, conditional and object ACEs cannot establish the owner-only contract.
-                if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE
-                    || ace_size < sid_offset
-                    || ace_size > usize::from(acl_header.AclSize) - offset
-                {
-                    anyhow::bail!(REFUSED);
-                }
-                let sid = ace.cast::<u8>().add(sid_offset).cast();
-                if !valid_sid_in(sid, ace_size - sid_offset) || EqualSid(sid, current_user) == 0 {
-                    anyhow::bail!(REFUSED);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::common::credential_store::{read_private_text, tests::MockStore};
-        use crate::server::env_keys;
-        use std::collections::BTreeMap;
-        use std::io::Read;
-        use std::os::windows::ffi::OsStrExt;
-        use std::os::windows::fs::{symlink_file, OpenOptionsExt};
-        use std::path::{Path, PathBuf};
-        use windows_sys::Win32::Security::Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
-            SDDL_REVISION_1,
-        };
-        use windows_sys::Win32::Security::{
-            ImpersonateSelf, RevertToSelf, SecurityImpersonation, SetFileSecurityW, SetTokenInformation, TokenOwner,
-            PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_ADJUST_DEFAULT, TOKEN_OWNER,
-        };
-        use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, FILE_READ_DATA};
-
-        fn user_sid() -> String {
-            let user = CurrentUser::query().unwrap();
-            let mut text = null_mut();
-            // SAFETY: the SID is valid and text receives a LocalFree allocation.
-            assert_ne!(unsafe { ConvertSidToStringSidW(user.sid(), &mut text) }, 0);
-            let allocation = LocalAllocation(text.cast());
-            let mut length = 0;
-            // SAFETY: successful conversion returns a NUL-terminated UTF-16 string.
-            unsafe {
-                while *text.add(length) != 0 {
-                    length += 1;
-                }
-                let sid = String::from_utf16(std::slice::from_raw_parts(text, length)).unwrap();
-                drop(allocation);
-                sid
-            }
-        }
-
-        fn descriptor(sddl: &str) -> LocalAllocation {
-            let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
-            let mut descriptor = null_mut();
-            // SAFETY: wide is NUL-terminated and the output is owned by LocalAllocation.
-            assert_ne!(
-                unsafe {
-                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                        wide.as_ptr(),
-                        SDDL_REVISION_1,
-                        &mut descriptor,
-                        null_mut(),
-                    )
-                },
-                0,
-                "SDDL fixture conversion failed"
-            );
-            LocalAllocation(descriptor)
-        }
-
-        fn set_dacl(path: &Path, sddl: &str) {
-            let descriptor = descriptor(&format!("O:{}{sddl}", user_sid()));
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // SAFETY: path and descriptor remain live for the synchronous API call.
-            assert_ne!(
-                unsafe {
-                    SetFileSecurityW(
-                        wide.as_ptr(),
-                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                        descriptor.0,
-                    )
-                },
-                0,
-                "DACL fixture application failed"
-            );
-        }
-
-        fn private_file(contents: &[u8]) -> (tempfile::TempDir, PathBuf, String) {
-            let dir = tempfile::tempdir().unwrap();
-            let sid = user_sid();
-            set_dacl(dir.path(), &format!("D:P(A;OICI;FA;;;{sid})"));
-            let path = dir.path().join("private.env");
-            std::fs::write(&path, contents).unwrap();
-            set_dacl(&path, &format!("D:P(A;;FA;;;{sid})"));
-            (dir, path, sid)
-        }
-
-        struct UserOwnedCreation;
-
-        impl UserOwnedCreation {
-            fn enter() -> Self {
-                // SAFETY: impersonation is confined to this test thread and undone by Drop.
-                assert_ne!(unsafe { ImpersonateSelf(SecurityImpersonation) }, 0);
-                let guard = Self;
-                let mut token = null_mut();
-                // SAFETY: this thread now owns an impersonation token; the output slot is valid.
-                assert_ne!(
-                    unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_ADJUST_DEFAULT, 1, &mut token) },
-                    0
-                );
-                // SAFETY: OpenThreadToken transferred an owned token handle.
-                let token = unsafe { OwnedHandle::from_raw_handle(token) };
-                let user = CurrentUser::query().unwrap();
-                let owner = TOKEN_OWNER { Owner: user.sid() };
-                // Elevated CI can default new objects to Administrators. Model an ordinary user
-                // without changing the process token or bypassing the production ownership check.
-                assert_ne!(
-                    unsafe {
-                        SetTokenInformation(
-                            token.as_raw_handle(),
-                            TokenOwner,
-                            (&owner as *const TOKEN_OWNER).cast(),
-                            size_of::<TOKEN_OWNER>() as u32,
-                        )
-                    },
-                    0
-                );
-                guard
-            }
-        }
-
-        impl Drop for UserOwnedCreation {
-            fn drop(&mut self) {
-                // SAFETY: only this test thread's impersonation state is reset.
-                assert_ne!(unsafe { RevertToSelf() }, 0);
-            }
-        }
-
-        #[test]
-        fn private_regular_file_and_missing_file_are_accepted() {
-            let (dir, path, _) = private_file(b"private-value");
-            assert_eq!(read_private_text(&path).unwrap(), "private-value");
-            assert_eq!(read_private_text(&dir.path().join("missing.env")).unwrap(), "");
-        }
-
-        #[test]
-        fn grants_to_other_principals_are_refused() {
-            for principal in ["WD", "BU", "BA", "SY"] {
-                let (_dir, path, sid) = private_file(b"must-not-load");
-                set_dacl(&path, &format!("D:P(A;;FA;;;{sid})(A;;GR;;;{principal})"));
-                assert!(read_private_text(&path).is_err(), "accepted grant to {principal}");
-            }
-        }
-
-        #[test]
-        fn null_dacl_file_is_refused() {
-            let (_dir, path, _) = private_file(b"must-not-load");
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // SAFETY: a null DACL intentionally makes this temporary fixture unrestricted.
-            assert_eq!(
-                unsafe {
-                    SetNamedSecurityInfoW(
-                        wide.as_ptr(),
-                        SE_FILE_OBJECT,
-                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                        null_mut(),
-                        null_mut(),
-                        null_mut(),
-                        null_mut(),
-                    )
-                },
-                0
-            );
-            assert!(read_private_text(&path).is_err());
-        }
-
-        #[test]
-        fn empty_dacl_grants_nobody_access_and_cannot_be_read() {
-            let user = CurrentUser::query().unwrap();
-            let (dir, path, sid) = private_file(b"must-not-load");
-            let empty = descriptor(&format!("O:{sid}D:P"));
-            // SAFETY: this OS-allocated descriptor and the current-user SID remain live.
-            assert!(unsafe { validate_descriptor(empty.0, user.sid()) }.is_ok());
-            set_dacl(&path, "D:P");
-            assert!(read_private_text(&path).is_err());
-            // The owner can restore the DACL so the temporary fixture can be removed.
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            let descriptor = descriptor(&format!("D:P(A;;FA;;;{sid})"));
-            // SAFETY: restore only the DACL; an empty DACL does not grant WRITE_OWNER.
-            assert_ne!(
-                unsafe { SetFileSecurityW(wide.as_ptr(), DACL_SECURITY_INFORMATION, descriptor.0) },
-                0
-            );
-            drop(dir);
-        }
-
-        #[test]
-        fn foreign_owner_missing_dacl_and_unsupported_ace_are_refused() {
-            let user = CurrentUser::query().unwrap();
-            let sid = user_sid();
-            for sddl in [
-                format!("O:WDD:P(A;;FA;;;{sid})"),
-                format!("O:{sid}"),
-                format!("O:{sid}D:P(D;;GW;;;WD)(A;;FA;;;{sid})"),
-            ] {
-                let descriptor = descriptor(&sddl);
-                // SAFETY: the fixture is OS-allocated and both SIDs remain live.
-                assert!(unsafe { validate_descriptor(descriptor.0, user.sid()) }.is_err());
-            }
-            // SAFETY: null is an explicitly rejected input and is never dereferenced.
-            assert!(unsafe { validate_descriptor(null_mut(), user.sid()) }.is_err());
-        }
-
-        #[test]
-        fn invalid_sid_acl_and_unknown_ace_are_refused() {
-            let user = CurrentUser::query().unwrap();
-            let sid = user_sid();
-            for defect in ["owner SID", "ACL", "ACE type"] {
-                let descriptor = descriptor(&format!("O:{sid}D:P(A;;FA;;;{sid})"));
-                // SAFETY: each mutation stays inside its fresh OS-allocated descriptor.
-                unsafe {
-                    let mut defaulted = 0;
-                    if defect == "owner SID" {
-                        let mut owner = null_mut();
-                        assert_ne!(GetSecurityDescriptorOwner(descriptor.0, &mut owner, &mut defaulted), 0);
-                        *owner.cast::<u8>() = 0;
-                    } else {
-                        let mut acl = null_mut();
-                        let mut present = 0;
-                        assert_ne!(
-                            GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted),
-                            0
-                        );
-                        if defect == "ACL" {
-                            (*acl).AclRevision = 0;
-                        } else {
-                            let mut ace = null_mut();
-                            assert_ne!(GetAce(acl, 0, &mut ace), 0);
-                            (*ace.cast::<ACE_HEADER>()).AceType = u8::MAX;
-                        }
-                    }
-                    assert!(
-                        validate_descriptor(descriptor.0, user.sid()).is_err(),
-                        "accepted invalid {defect}"
-                    );
-                }
-            }
-        }
-
-        #[test]
-        fn directory_symlink_and_dangling_symlink_are_refused() {
-            let (dir, path, _) = private_file(b"must-not-follow");
-            assert!(read_private_text(dir.path()).is_err());
-            let link = dir.path().join("link.env");
-            symlink_file(&path, &link).expect("Windows test runner must support file symlinks");
-            assert!(read_private_text(&link).is_err());
-            std::fs::remove_file(&path).unwrap();
-            assert!(
-                read_private_text(&link).is_err(),
-                "dangling reparse point was treated as missing"
-            );
-        }
-
-        #[test]
-        fn readable_handle_without_security_query_access_is_refused() {
-            let (_dir, path, _) = private_file(b"readable-but-unverified");
-            let mut file = std::fs::OpenOptions::new()
-                .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES)
-                .open(path)
-                .unwrap();
-            let mut text = String::new();
-            file.read_to_string(&mut text).unwrap();
-            assert_eq!(text, "readable-but-unverified");
-            assert!(validate_file(&file).is_err());
-        }
-
-        #[test]
-        fn private_file_preserves_utf8_and_size_limits() {
-            let (_dir, path, _) = private_file(&[0xff]);
-            assert!(read_private_text(&path).is_err());
-            std::fs::write(&path, vec![b'x'; 65536]).unwrap();
-            assert_eq!(read_private_text(&path).unwrap().len(), 65536);
-            std::fs::write(&path, vec![b'x'; 65537]).unwrap();
-            assert!(read_private_text(&path).is_err());
-        }
-
-        #[test]
-        fn private_legacy_write_opt_in_and_migration_round_trip() {
-            let _identity = UserOwnedCreation::enter();
-            let (_dir, path, _) = private_file(b"# retain\n");
-            let values = BTreeMap::from([("GROK_API_KEY".to_owned(), "fixture-private-provider-key".to_owned())]);
-            env_keys::update_keys(&path, &values, &[]).unwrap();
-            let original = read_private_text(&path).unwrap();
-            let store = MockStore::new();
-            let plaintext = env_keys::load_startup(&path, true, &store).unwrap();
-            assert_eq!(plaintext.values, values);
-            assert_eq!(
-                plaintext.warnings,
-                [crate::common::credential_store::PLAINTEXT_STARTUP_WARNING]
-            );
-            assert!(store.values.lock().unwrap().is_empty());
-            assert_eq!(read_private_text(&path).unwrap(), original);
-            let migrated = env_keys::load_startup(&path, false, &store).unwrap();
-            assert_eq!(migrated.values, values);
-            assert!(migrated.warnings.is_empty());
-            assert_eq!(read_private_text(&path).unwrap(), "# retain\n");
-            assert_eq!(*store.values.lock().unwrap(), values);
-            let reloaded = env_keys::load_startup(&path, false, &store).unwrap();
-            assert_eq!(reloaded.values, values);
-            assert!(reloaded.warnings.is_empty());
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1143,193 +584,19 @@ export ANTHROPIC_API_KEY='anthropic-secret-value-2222'\n";
         assert_ne!(name, service_name("/tmp/other-home"));
     }
 
-    fn utf16le(text: &str) -> Vec<u8> {
-        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
-    }
-
     #[test]
-    fn current_utf8_secrets_decode_unchanged_on_every_platform() {
+    fn stored_secrets_decode_as_utf8() {
         for value in ["xai-0123456789abcdef", "pässwörd-é", ""] {
-            for allow_utf16 in [false, true] {
-                let (text, legacy) = decode_stored_secret(value.as_bytes().to_vec(), allow_utf16).unwrap();
-                assert_eq!(text, value);
-                assert!(!legacy);
-            }
+            assert_eq!(decode_stored_secret(value.as_bytes().to_vec()).unwrap(), value);
         }
-    }
-
-    #[test]
-    fn legacy_windows_utf16_secrets_decode_only_where_allowed() {
-        for value in ["xai-0123456789abcdef", "pässwörd-é"] {
-            let (text, legacy) = decode_stored_secret(utf16le(value), true).unwrap();
-            assert_eq!(text, value);
-            assert!(legacy);
-        }
-        // These bytes have no format marker. Prefer current UTF-8 so an old
-        // value cannot cause a valid current secret to be silently rewritten.
-        assert_eq!(utf16le("中"), b"-N");
-        assert_eq!(decode_stored_secret(utf16le("中"), true).unwrap(), ("-N".into(), false));
-        // macOS and Linux keep the earlier behavior: ASCII UTF-16LE is valid
-        // UTF-8 with NULs and is returned as stored, never reinterpreted.
-        let (text, legacy) = decode_stored_secret(utf16le("abc"), false).unwrap();
-        assert_eq!(text, "a\0b\0c\0");
-        assert!(!legacy);
+        // A UTF-8 value holding NUL is returned as stored, never reinterpreted.
+        assert_eq!(decode_stored_secret(b"a\0b\0c\0".to_vec()).unwrap(), "a\0b\0c\0");
     }
 
     #[test]
     fn undecodable_secrets_are_refused_without_their_bytes() {
-        // Odd length, invalid UTF-8.
-        assert_eq!(
-            decode_stored_secret(vec![0xff, 0xfe, 0xfd], true),
-            Err(StoreError::ReadFailed)
-        );
-        // Even length, invalid UTF-8 and an unpaired UTF-16 surrogate.
-        assert_eq!(
-            decode_stored_secret(vec![0x00, 0xd8, 0xff, 0xff], true),
-            Err(StoreError::ReadFailed)
-        );
-        assert_eq!(
-            decode_stored_secret(vec![0x00, 0xd8, 0xff, 0xff], false),
-            Err(StoreError::ReadFailed)
-        );
-    }
-
-    #[test]
-    #[cfg_attr(not(windows), ignore = "Windows legacy rewrite serialization")]
-    fn legacy_rewrite_does_not_overwrite_concurrent_save_or_clear() {
-        use keyring_core::api::{CredentialApi, CredentialStoreApi};
-        use std::sync::{mpsc, Arc};
-        use std::time::{Duration, Instant};
-
-        const CHILD: &str = "CGAGENTHARNESS_CREDENTIAL_RACE_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            // The mock default store belongs only to this exact test's child process.
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "common::credential_store::tests::legacy_rewrite_does_not_overwrite_concurrent_save_or_clear",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .spawn()
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                if let Some(status) = child.try_wait().unwrap() {
-                    assert!(status.success(), "isolated credential race check failed");
-                    return;
-                }
-                if Instant::now() >= deadline {
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                    panic!("isolated credential race check timed out");
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-
-        struct PausedRead {
-            secret: Mutex<Option<Vec<u8>>>,
-            started: mpsc::Sender<()>,
-            resume: Mutex<mpsc::Receiver<()>>,
-        }
-        impl CredentialApi for PausedRead {
-            fn get_secret(&self) -> keyring_core::Result<Vec<u8>> {
-                let bytes = self
-                    .secret
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .ok_or(keyring_core::Error::NoEntry)?;
-                self.started.send(()).unwrap();
-                self.resume
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap();
-                Ok(bytes)
-            }
-            fn set_secret(&self, bytes: &[u8]) -> keyring_core::Result<()> {
-                *self.secret.lock().unwrap() = Some(bytes.to_vec());
-                Ok(())
-            }
-            fn delete_credential(&self) -> keyring_core::Result<()> {
-                *self.secret.lock().unwrap() = None;
-                Ok(())
-            }
-            fn get_credential(&self) -> keyring_core::Result<Option<Arc<keyring_core::Credential>>> {
-                Ok(None)
-            }
-            fn get_specifiers(&self) -> Option<(String, String)> {
-                None
-            }
-            fn as_any(&self) -> &dyn std::any::Any {
-                self
-            }
-        }
-        struct IsolatedStore(Arc<PausedRead>);
-        impl CredentialStoreApi for IsolatedStore {
-            fn vendor(&self) -> String {
-                "credential-race-fixture".into()
-            }
-            fn id(&self) -> String {
-                "isolated-child".into()
-            }
-            fn build(
-                &self,
-                _: &str,
-                _: &str,
-                _: Option<&std::collections::HashMap<&str, &str>>,
-            ) -> keyring_core::Result<keyring_core::Entry> {
-                Ok(keyring_core::Entry::new_with_credential(self.0.clone()))
-            }
-            fn as_any(&self) -> &dyn std::any::Any {
-                self
-            }
-        }
-
-        for clear in [false, true] {
-            let (read_started, saw_read) = mpsc::channel();
-            let (resume, paused) = mpsc::channel();
-            let entry = Arc::new(PausedRead {
-                secret: Mutex::new(Some(utf16le("old-fixture-key"))),
-                started: read_started,
-                resume: Mutex::new(paused),
-            });
-            keyring_core::set_default_store(Arc::new(IsolatedStore(entry.clone())));
-            let store = || OsCredentialStore {
-                home: "credential-race-fixture".into(),
-                unavailable: AtomicBool::new(false),
-            };
-            let reader = store();
-            let reader = std::thread::spawn(move || reader.get("SERPAPI_API_KEY"));
-            saw_read.recv_timeout(Duration::from_secs(5)).unwrap();
-            #[cfg(windows)]
-            assert!(matches!(
-                OS_STORE_MUTATION.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            ));
-            let writer = store();
-            let (started, saw_writer) = mpsc::channel();
-            let (done, completed) = mpsc::channel();
-            let writer = std::thread::spawn(move || {
-                started.send(()).unwrap();
-                let result = if clear {
-                    writer.delete("SERPAPI_API_KEY")
-                } else {
-                    writer.set("SERPAPI_API_KEY", "new-fixture-key")
-                };
-                done.send(result).unwrap();
-            });
-            saw_writer.recv_timeout(Duration::from_secs(5)).unwrap();
-            let while_reading = completed.recv_timeout(Duration::from_millis(200));
-            resume.send(()).unwrap();
-            assert_eq!(reader.join().unwrap(), Ok(Some("old-fixture-key".into())));
-            writer.join().unwrap();
-            assert_eq!(while_reading, Err(mpsc::RecvTimeoutError::Timeout));
-            assert_eq!(completed.recv_timeout(Duration::from_secs(5)).unwrap(), Ok(()));
-            let expected = (!clear).then(|| b"new-fixture-key".to_vec());
-            assert_eq!(*entry.secret.lock().unwrap(), expected);
+        for bytes in [vec![0xff, 0xfe, 0xfd], vec![0x00, 0xd8, 0xff, 0xff]] {
+            assert_eq!(decode_stored_secret(bytes), Err(StoreError::ReadFailed));
         }
     }
 
@@ -1354,13 +621,6 @@ export ANTHROPIC_API_KEY='anthropic-secret-value-2222'\n";
             store.set(name, value).unwrap();
             let got = store.get(name).unwrap().unwrap();
             assert!(secret_eq(&got, value));
-            assert_eq!(store.entry(name).unwrap().get_secret().unwrap(), value.as_bytes());
-        }
-        // An entry an earlier build wrote with `set_password` (UTF-16LE on
-        // Windows) reads back intact and is rewritten as UTF-8.
-        for value in ["legacy-set-password-value", "pässwörd-é"] {
-            store.entry(name).unwrap().set_password(value).unwrap();
-            assert!(secret_eq(&store.get(name).unwrap().unwrap(), value));
             assert_eq!(store.entry(name).unwrap().get_secret().unwrap(), value.as_bytes());
         }
         store.delete(name).unwrap();

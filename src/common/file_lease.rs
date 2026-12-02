@@ -30,43 +30,11 @@ impl FileLease {
                 return Err(std::io::Error::last_os_error());
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
-            use windows_sys::Win32::Storage::FileSystem::{
-                LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
-            };
-            use windows_sys::Win32::System::IO::OVERLAPPED;
-            // SAFETY: zero initializes the byte-zero offset and unused event handle.
-            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-            // SAFETY: file is live, and this synchronous call borrows valid OVERLAPPED storage.
-            if unsafe {
-                LockFileEx(
-                    file.as_raw_handle(),
-                    LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                    0,
-                    1,
-                    0,
-                    &mut overlapped,
-                )
-            } == 0
-            {
-                let error = std::io::Error::last_os_error();
-                return Err(if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
-                    std::io::Error::new(std::io::ErrorKind::WouldBlock, error)
-                } else {
-                    error
-                });
-            }
-        }
         Ok(Self(file))
     }
 }
 impl Drop for FileLease {
     fn drop(&mut self) {
-        #[cfg(not(any(unix, windows)))]
-        let _ = &self.0;
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
@@ -75,22 +43,10 @@ impl Drop for FileLease {
                 libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
             }
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
-            use windows_sys::Win32::System::IO::OVERLAPPED;
-            // SAFETY: zero initializes the byte-zero offset and unused event handle.
-            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
-            // SAFETY: our handle remains live until Drop returns; release the acquired range.
-            unsafe {
-                UnlockFileEx(self.0.as_raw_handle(), 0, 1, 0, &mut overlapped);
-            }
-        }
     }
 }
 
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

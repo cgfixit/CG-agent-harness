@@ -124,7 +124,6 @@ async fn a_closed_gate_and_wrong_roles_refuse_with_codes() {
     }
 }
 
-// Windows builds refuse every read (`DIAG_UNSUPPORTED`); see the windows test below.
 #[cfg(unix)]
 #[tokio::test]
 async fn reads_name_an_allowlist_entry_and_audit_no_content() {
@@ -202,20 +201,6 @@ async fn reads_name_an_allowlist_entry_and_audit_no_content() {
     assert_eq!((status, code(&body).as_str()), (404, "DIAG_NOT_FOUND"), "{body}");
 }
 
-#[cfg(windows)]
-#[tokio::test]
-async fn windows_refuses_reads_but_still_validates_the_file_name() {
-    let model = start_mock_model().await;
-    let s = server(&model, true).await;
-    let admin = account(&s, "ops-admin", "admin").await;
-    let (status, body) = json_call(&s, &admin, Method::GET, "/api/diag/read?file=audit.jsonl", None).await;
-    assert_eq!((status, code(&body).as_str()), (409, "DIAG_UNSUPPORTED"), "{body}");
-    let (status, body) = json_call(&s, &admin, Method::GET, "/api/diag/read?file=..%2Fconfig.yaml", None).await;
-    assert_eq!((status, code(&body).as_str()), (400, "DIAG_BAD_FILE"), "{body}");
-    let (status, body) = json_call(&s, &admin, Method::GET, "/api/diag", None).await;
-    assert_eq!(status, 200, "{body}");
-}
-
 #[tokio::test]
 async fn inject_and_forget_need_csrf() {
     let model = start_mock_model().await;
@@ -248,7 +233,6 @@ fn system_prompt(request: &Value) -> String {
     request["messages"].to_string()
 }
 
-// Windows builds refuse every read (`DIAG_UNSUPPORTED`); see the windows test below.
 #[cfg(unix)]
 /// A refused account change changes nothing: the last enabled administrator's
 /// staged excerpt survives its own refused disable and role change.
@@ -302,7 +286,7 @@ async fn a_refused_account_change_keeps_the_staged_excerpt() {
     );
 }
 
-// Staging requires a successful log read. Windows covers its refusal above.
+// Staging requires a successful log read.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_staged_excerpt_reaches_one_local_turn_and_is_refused_elsewhere() {
@@ -487,7 +471,6 @@ async fn a_staged_excerpt_reaches_one_local_turn_and_is_refused_elsewhere() {
 /// reaches the account's next turn under a role without log reads: delivery
 /// rereads the caller's live grant. Bypassing the route's `forget_owner` with a
 /// direct store change models exactly that interleaving.
-// Windows builds refuse every read (`DIAG_UNSUPPORTED`); see the windows test above.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_excerpt_staged_across_a_demotion_never_reaches_the_new_role() {
@@ -566,7 +549,6 @@ async fn an_excerpt_staged_across_a_demotion_never_reaches_the_new_role() {
 /// A password reset or change revokes the account's sign-ins, so the /diag
 /// read and excerpt one of them left go too, as on logout, disable, a role
 /// change or deletion (INVARIANTS.md: account changes drop it).
-// Windows builds refuse every read (`DIAG_UNSUPPORTED`); see the windows test above.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_password_reset_or_change_drops_staged_diag_state() {
@@ -647,7 +629,6 @@ async fn a_password_reset_or_change_drops_staged_diag_state() {
 /// The blocking task commits a password reset or change even when the client
 /// hangs up and the handler is dropped, so the /diag state and the audit line
 /// go with that commit, not with the handler.
-// Windows builds refuse every read (`DIAG_UNSUPPORTED`); see the windows test above.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_password_reset_or_change_whose_client_hangs_up_still_drops_staged_diag_state() {
@@ -922,7 +903,6 @@ async fn auditor_chats_locally_without_memory_or_other_surfaces() {
     );
 }
 
-// Windows builds refuse every read (`DIAG_UNSUPPORTED`); see the windows test above.
 #[cfg(unix)]
 #[tokio::test]
 async fn auditor_turn_reads_logs_through_bounded_tools() {

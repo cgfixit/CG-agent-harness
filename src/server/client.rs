@@ -334,8 +334,6 @@ fn secret(input: &mut impl BufRead, label: &str) -> anyhow::Result<String> {
     } else {
         Echo(None)
     };
-    #[cfg(not(unix))]
-    anyhow::ensure!(!terminal, "pipe password lines through stdin on this platform");
     if terminal {
         eprint!("{label}: ");
         std::io::stderr().flush()?;

@@ -822,8 +822,8 @@ impl Audit {
         let path = PathBuf::from(&configured);
         let path = if configured.is_empty()
             || path.is_absolute()
-            // Windows `\x` and `C:x` are not absolute, yet `join` lets their
-            // root or prefix replace the home; only plain names may remain.
+            // `join` lets a root or prefix component replace the home; only
+            // plain names may remain.
             || path
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
@@ -1362,13 +1362,6 @@ mod tests {
         assert_eq!(written(&home.join("logs/audit.jsonl")).len(), 2);
         assert!(!outside.exists());
 
-        #[cfg(windows)]
-        for configured in [r"C:outside.jsonl", r"\outside.jsonl"] {
-            let yaml = format!("logging:\n  audit_file: {configured:?}\n");
-            let cfg = AppConfig::from_str(&yaml, &home.join("config.yaml")).unwrap();
-            assert_eq!(Audit::from_home(&home, &cfg).path(), home.join("logs/audit.jsonl"));
-        }
-
         let cfg = AppConfig::from_str(
             "logging:\n  audit_file: logs/audit..old.jsonl\n",
             &home.join("config.yaml"),
@@ -1417,7 +1410,6 @@ mod tests {
         assert_eq!(written(&path).last().unwrap()["event"], "last");
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn a_busy_lease_never_blocks_log_and_a_full_queue_drops_new_lines() {
         let dir = tempfile::tempdir().unwrap();
@@ -1503,7 +1495,6 @@ mod tests {
         assert_eq!(written(&path).len(), 2);
     }
 
-    #[cfg(any(unix, windows))]
     #[tokio::test]
     async fn flush_async_returns_once_every_earlier_line_is_written() {
         let dir = tempfile::tempdir().unwrap();
@@ -1560,7 +1551,6 @@ mod tests {
         assert!(!queued.log_confirmed(json!("not an object")));
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn a_full_queue_refuses_a_required_record_and_counts_the_drop() {
         let dir = tempfile::tempdir().unwrap();
@@ -1624,7 +1614,6 @@ mod tests {
         assert_eq!(audit.dropped(), 0);
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn a_drop_count_survives_restart_and_stays_in_the_operator_report() {
         let dir = tempfile::tempdir().unwrap();
@@ -1662,7 +1651,6 @@ mod tests {
     /// An inline audit (no writer thread, as the agentic child runs) saves a
     /// drop's count when it counts it: a process killed before its `Drop`
     /// runs still leaves the hole for the next process to load.
-    #[cfg(any(unix, windows))]
     #[test]
     fn an_inline_drop_survives_a_killed_process() {
         let dir = tempfile::tempdir().unwrap();
@@ -1684,7 +1672,6 @@ mod tests {
         );
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn a_gap_file_that_cannot_be_replaced_stays_in_the_report() {
         let dir = tempfile::tempdir().unwrap();

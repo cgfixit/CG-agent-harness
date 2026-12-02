@@ -53,8 +53,6 @@ Docs-only classification can skip compile jobs. CI expectations: [docs/INSTALL.m
 - [`mcp_client.rs`](mcp_client.rs): outbound client: `mcp.enabled` off, broker confirm, stdio and SSE fixtures, SSRF (`CGAH_REQUIRE_LINUX_MCP`).
 - [`mcp_server.rs`](mcp_server.rs): inbound memory server: Streamable HTTP, key namespace, key store, transport refusals.
 - [`mcp_lifecycle.rs`](mcp_lifecycle.rs): Linux systemd and cgroup containment (`CGAH_REQUIRE_LINUX_LIFECYCLE`).
-- [`mcp_windows.rs`](mcp_windows.rs): Windows Job Object containment (`CGAH_REQUIRE_WINDOWS_MCP`).
-- [`windows_private_credentials.rs`](windows_private_credentials.rs): Windows credential file ACLs (`CGAH_REQUIRE_WINDOWS_CREDENTIALS`).
 
 ## Coding pipeline and processes
 

@@ -102,6 +102,5 @@ scope. Results are `open`, `closed`, `timeout`, `unreachable` or
 A run stops at the smaller of the per-run dial cap and configured rate
 allowance. The rate bucket is shared across server requests.
 Partial results use `ok: false`, `NETCONNECT_BUDGET` and
-`truncated_reason` in HTTP 200. With a short connect deadline, Windows
-can report a closed port as a timeout while the stack retries.
+`truncated_reason` in HTTP 200.
 The probe runs in the server and stops on request drop or deadline.

@@ -15,7 +15,7 @@ use crate::common::authz::McpAuthority;
 use crate::common::config::AppConfig;
 use crate::common::errors::{HarnessError, Result};
 use crate::common::mcp::{call_stdio, mcp_err, namespaced, validate_server_name, validate_tool_name};
-use crate::common::mcp_policy::{Containment, NetworkPolicy, StdioCapabilities};
+use crate::common::mcp_policy::{NetworkPolicy, StdioCapabilities};
 use crate::common::tool_broker::assert_allowed;
 use crate::llm::backend::LOOPBACK_HOSTS;
 
@@ -39,8 +39,7 @@ pub struct DeclaredServer {
     pub env: BTreeMap<String, String>,
     pub capabilities: Option<StdioCapabilities>,
     /// Derived once at load from the declaration (#965): read-only means no
-    /// write roots, `network: deny` and non-`job_object` containment on a
-    /// stdio server; every SSE server is privileged (it cannot be confined
+    /// write roots and `network: deny` on a stdio server; every SSE server is privileged (it cannot be confined
     /// locally). Anything unparseable already failed closed at load.
     pub authority: McpAuthority,
     /// Literal `operator_allowed: true` widens a privileged server to
@@ -331,16 +330,11 @@ fn parse_servers(cfg: &AppConfig) -> Result<Vec<DeclaredServer>> {
 }
 
 /// The authority a declaration carries (#965): read-only only when a stdio
-/// server declares no write roots, `network: deny` and non-`job_object`
-/// containment. SSE servers cannot be confined locally and are privileged, as
+/// server declares no write roots and `network: deny`. SSE servers cannot be confined locally and are privileged, as
 /// is any stdio server with broader grants.
 fn declared_authority(transport: Transport, capabilities: Option<&StdioCapabilities>) -> McpAuthority {
     match (transport, capabilities) {
-        (Transport::Stdio, Some(caps))
-            if caps.write_roots.is_empty()
-                && caps.network == NetworkPolicy::Deny
-                && caps.containment != Containment::JobObject =>
-        {
+        (Transport::Stdio, Some(caps)) if caps.write_roots.is_empty() && caps.network == NetworkPolicy::Deny => {
             McpAuthority::ReadOnly
         }
         _ => McpAuthority::Privileged,
@@ -1103,9 +1097,9 @@ mod config_tests {
         use crate::common::authz::McpAuthority;
         let command = serde_json::to_string(&std::env::current_exe().unwrap()).unwrap();
         let base = format!("name: fixture\ntransport: stdio\ncommand: [{command}]\ntools: [echo]\n");
-        // An absolute root on this platform: `/tmp` has no drive on Windows.
+        // An absolute root on this platform.
         let root = serde_json::to_string(&std::env::temp_dir()).unwrap();
-        // Read-only: no write roots, network deny, non-job_object containment.
+        // Read-only: no write roots, network deny.
         let read_only = serde_yaml_ng::from_str(&format!(
             "{base}capabilities: {{version: 1, network: deny, containment: process_group, read_roots: [{root}]}}\n"
         ))
@@ -1113,14 +1107,17 @@ mod config_tests {
         let server = parse_server(&read_only).unwrap();
         assert_eq!(server.authority, McpAuthority::ReadOnly);
         assert!(!server.operator_allowed);
-        // Write roots, unrestricted network or job_object containment are privileged.
+        // Write roots or unrestricted network are privileged.
         for caps in [
             format!("capabilities: {{version: 1, network: deny, containment: process_group, write_roots: [{root}]}}"),
             "capabilities: {version: 1, network: unrestricted, containment: process_group}".into(),
-            "capabilities: {version: 1, network: unrestricted, containment: job_object, filesystem: unrestricted, limits: {processes: 8, memory_mb: 256}}".into(),
         ] {
             let input = serde_yaml_ng::from_str(&format!("{base}{caps}\n")).unwrap();
-            assert_eq!(parse_server(&input).unwrap().authority, McpAuthority::Privileged, "{caps}");
+            assert_eq!(
+                parse_server(&input).unwrap().authority,
+                McpAuthority::Privileged,
+                "{caps}"
+            );
         }
         // SSE cannot be confined locally: privileged.
         let sse = serde_yaml_ng::from_str("name: fixture\ntransport: sse\nurl: http://127.0.0.1:9/m\n").unwrap(); // DevSkim: ignore DS137138 because this parse fixture never dials.

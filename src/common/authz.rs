@@ -284,8 +284,7 @@ pub fn grants(role: Role, capability: Capability) -> bool {
 }
 
 /// MCP server authority derived once from the declaration: a stdio server is
-/// read-only when it declares no write roots, `network: deny` and
-/// non-`job_object` containment; anything else — and every SSE server, which
+/// read-only when it declares no write roots and `network: deny`; anything else — and every SSE server, which
 /// cannot be confined locally — is privileged (#965).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpAuthority {

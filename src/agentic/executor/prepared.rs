@@ -169,11 +169,7 @@ impl CargoInputs {
             );
         }
         let mut paths = vec![self.toolchain.join("bin")];
-        if cfg!(windows) {
-            paths.extend(std::env::split_paths(env.get("PATH").map(String::as_str).unwrap_or("")));
-        } else {
-            paths.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-        }
+        paths.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
         env.insert(
             "PATH".into(),
             std::env::join_paths(paths)

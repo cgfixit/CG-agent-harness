@@ -320,174 +320,10 @@ fn prefer_linux_sandbox_from(
     }
 }
 
-/// Windows Job Object with KILL_ON_JOB_CLOSE: a process-tree kill boundary.
-pub struct WindowsJobObjectSandbox;
-
-/// `JobChild` requires an absolute native executable. A bare name resolves
-/// through the check's own `PATH` (else the process `PATH`), as `Command` did.
-#[cfg(windows)]
-fn resolve_windows_exe(program: &str, env: &BTreeMap<String, String>) -> Option<std::path::PathBuf> {
-    let path = Path::new(program);
-    if path.is_absolute() {
-        return Some(path.to_path_buf());
-    }
-    if path.components().count() != 1 {
-        return None;
-    }
-    let name = if path.extension().is_some() {
-        program.to_string()
-    } else {
-        format!("{program}.exe")
-    };
-    let search = env
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
-        .map(|(_, value)| value.clone())
-        .or_else(|| std::env::var("PATH").ok())?;
-    std::env::split_paths(&search)
-        .map(|dir| dir.join(&name))
-        .find(|candidate| candidate.is_file())
-}
-
-#[cfg(windows)]
-impl HardSandbox for WindowsJobObjectSandbox {
-    fn run(&self, argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout_sec: u64) -> SandboxOutcome {
-        use std::io::Read;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        use crate::common::process::MAX_CAPTURE_BYTES;
-        use crate::common::windows_job::JobChild;
-
-        let refused = |stderr: String| SandboxOutcome {
-            exit_code: -2,
-            stdout: String::new(),
-            stderr,
-            timed_out: false,
-        };
-        let Some(program) = resolve_windows_exe(&argv[0], env) else {
-            return refused(format!("could not execute '{}': no native .exe found", argv[0]));
-        };
-        let mut cmd = std::process::Command::new(&program);
-        cmd.args(&argv[1..]).current_dir(cwd).env_clear().envs(env.iter());
-        // The kernel places the child in the kill-on-close job during
-        // CreateProcess (JOB_LIST), before any of its code runs. Assigning after
-        // spawn left a window in which its descendants escaped the job.
-        let mut child = match JobChild::spawn(&cmd, 32, None) {
-            Ok(child) => child,
-            Err(e) => {
-                return refused(format!(
-                    "could not execute '{}' inside a Job Object; refusing unconstrained run: {e}",
-                    argv[0]
-                ))
-            }
-        };
-        drop(child.stdin.take());
-        // One combined capture bound, as on unix: overflow is refused, not truncated.
-        let total = Arc::new(AtomicUsize::new(0));
-        let overflow = Arc::new(AtomicBool::new(false));
-        let reader = |pipe: Option<std::fs::File>| {
-            let (total, overflow) = (total.clone(), overflow.clone());
-            std::thread::spawn(move || {
-                let mut kept = Vec::new();
-                let Some(mut pipe) = pipe else { return kept };
-                let mut buffer = [0u8; 8192];
-                loop {
-                    let n = match pipe.read(&mut buffer) {
-                        Ok(0) => break,
-                        Ok(n) => n,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    };
-                    if total.fetch_add(n, Ordering::SeqCst) + n > MAX_CAPTURE_BYTES {
-                        overflow.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                    kept.extend_from_slice(&buffer[..n]);
-                }
-                kept
-            })
-        };
-        let out_t = reader(child.stdout.take());
-        let err_t = reader(child.stderr.take());
-        let started = std::time::Instant::now();
-        let mut timed_out = false;
-        let status = loop {
-            if overflow.load(Ordering::SeqCst) {
-                let _ = child.start_kill();
-                break None;
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if started.elapsed() >= Duration::from_secs(timeout_sec) => {
-                    let _ = child.start_kill();
-                    timed_out = true;
-                    break None;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(15)),
-                Err(_) => {
-                    let _ = child.start_kill();
-                    break None;
-                }
-            }
-        };
-        // Dropping the child terminates and closes the job: any descendant still
-        // running is killed, which also closes the pipes the readers wait on.
-        drop(child);
-        let so = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-        let se = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
-        if overflow.load(Ordering::SeqCst) {
-            return SandboxOutcome {
-                exit_code: -3,
-                stdout: String::new(),
-                stderr: format!("output exceeded {MAX_CAPTURE_BYTES} bytes; incomplete output refused"),
-                timed_out: false,
-            };
-        }
-        if timed_out {
-            return SandboxOutcome {
-                exit_code: -1,
-                stdout: truncate_output(&so),
-                stderr: format!("timed out after {timeout_sec}s"),
-                timed_out: true,
-            };
-        }
-        SandboxOutcome {
-            exit_code: status.and_then(|s| s.code()).unwrap_or(-1),
-            stdout: truncate_output(&so),
-            stderr: truncate_output(&se),
-            timed_out: false,
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        "windows-job-object"
-    }
-}
-
-#[cfg(not(windows))]
-impl HardSandbox for WindowsJobObjectSandbox {
-    fn run(&self, _argv: &[String], _cwd: &Path, _env: &BTreeMap<String, String>, _timeout_sec: u64) -> SandboxOutcome {
-        SandboxOutcome {
-            exit_code: -2,
-            stdout: String::new(),
-            stderr: "job objects are Windows-only".into(),
-            timed_out: false,
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        "windows-job-object"
-    }
-}
-
 /// The host backend, or `HARD_SANDBOX_UNAVAILABLE`. Never `ArgvListSandbox`.
 /// Linux without bubblewrap refuses unless `allow_linux_netns_fallback`
 /// (`agentic.sandbox.allow_linux_netns_fallback`, ships false) opts into `linux-netns`.
 pub fn production_sandbox(allow_linux_netns_fallback: bool) -> Result<Box<dyn HardSandbox>> {
-    if cfg!(windows) {
-        return Ok(Box::new(WindowsJobObjectSandbox));
-    }
     if cfg!(target_os = "macos") {
         return Ok(Box::new(DarwinSeatbeltSandbox::new()?));
     }
@@ -625,7 +461,7 @@ mod tests {
         assert_eq!(crate::agentic::cli::exit_code_for(&both), crate::agentic::cli::EXIT_ENV);
     }
 
-    // Bubblewrap's host root is the Unix `/`; Windows uses the Job Object backend.
+    // Bubblewrap's host root is the Unix `/`.
     #[cfg(unix)]
     #[test]
     fn bwrap_argv_refuses_host_root_read_root() {
