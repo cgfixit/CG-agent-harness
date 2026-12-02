@@ -53,6 +53,38 @@ pub(super) fn addition_notice_matches(original: &Passage, notice: &Passage, show
     if identifies_pair(original, notice, shown) {
         return true;
     }
+    // A descriptive erratum title can quote the original verbatim. Require the same DOI
+    // in its explicit correction statement and the original's own header.
+    let article_title = original.title.split('|').next().unwrap_or_default().trim();
+    if notice_role(notice) && !article_title.is_empty() && notice.title.contains(&format!("\"{article_title}\"")) {
+        let target = format!("This corrects the article “{article_title}”");
+        if shown
+            .iter()
+            .filter(|p| p.url == original.url && p.content_hash == original.content_hash && p.start == 0)
+            .flat_map(|p| p.text.lines())
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("DOI:")?
+                    .trim()
+                    .strip_prefix("https://doi.org/")
+            })
+            .filter(|doi| doi.starts_with("10.") && doi.contains('/') && !doi.contains(char::is_whitespace))
+            .any(|doi| {
+                shown
+                    .iter()
+                    .filter(|p| p.url == notice.url && p.content_hash == notice.content_hash)
+                    .flat_map(|p| p.text.lines())
+                    .any(|line| {
+                        line.trim().starts_with(&target)
+                            && line
+                                .split_whitespace()
+                                .any(|word| word.strip_prefix("https://doi.org/") == Some(doi))
+                    })
+            })
+        {
+            return true;
+        }
+    }
     if !notice
         .title
         .trim()

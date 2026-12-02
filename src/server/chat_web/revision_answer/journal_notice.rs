@@ -108,9 +108,85 @@ pub(super) fn public_reporter_label(label: &str) -> bool {
     )
 }
 
-pub(super) fn public_reporter(selection: &Citation, question: &str, shown: &[Passage]) -> Option<Citation> {
+// The publisher's own citation and the article-header byline must agree within one snapshot.
+fn notice_byline(notice: &Passage, shown: &[Passage]) -> Option<Citation> {
+    let mut headers = shown
+        .iter()
+        .filter(|p| same_record(p, notice) && p.start == 0)
+        .filter_map(|p| {
+            p.text
+                .split_once("# Main Article Content")?
+                .1
+                .lines()
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+        });
+    let byline = headers.next()?;
+    if headers.next().is_some() {
+        return None;
+    }
+    let title = notice.title.split('|').next()?.trim().replace('"', "'");
+    let mut found = None;
+    for (index, p) in shown.iter().enumerate().filter(|(_, p)| same_record(p, notice)) {
+        let mut lines = p.text.lines().map(str::trim).filter(|s| !s.is_empty());
+        for line in lines.by_ref() {
+            if line == "How to Cite" {
+                break;
+            }
+        }
+        let Some(reference) = lines.find(|s| *s != "[1]") else {
+            continue;
+        };
+        let Some((issuer, rest)) = reference.split_once(", “") else {
+            continue;
+        };
+        let Some((subject, _)) = rest.split_once("”, ") else {
+            continue;
+        };
+        let subject = subject.replace(['‘', '’'], "'");
+        let title = title.replace('’', "'");
+        if issuer != byline || (subject != title && subject.strip_suffix(": Erratum") != Some(&title)) {
+            continue;
+        }
+        let citation = Citation {
+            id: format!("S{}", index + 1),
+            quote: reference.into(),
+        };
+        if verify(&citation, shown).is_some() {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(citation);
+        }
+    }
+    found
+}
+
+pub(super) fn public_reporter(
+    selection: &Citation,
+    unstated: bool,
+    question: &str,
+    shown: &[Passage],
+) -> Option<Citation> {
     let selected = &shown[verify(selection, shown)?.first];
     let (_, notice) = edition_source(true, question, shown)?;
+    if shown
+        .iter()
+        .any(|p| same_record(p, notice) && p.start == 0 && p.text.lines().any(|l| l.trim() == "# Main Article Content"))
+    {
+        if !same_record(selected, notice) {
+            return None;
+        }
+        let citation = notice_byline(notice, shown)?;
+        let issuer = citation.quote.split_once(", “")?.0;
+        return (selection.quote == citation.quote
+            || selection.quote == issuer
+            || (unstated && selection.quote.starts_with("This corrects the article ")))
+        .then_some(citation);
+    }
+    if unstated {
+        return None;
+    }
     if same_record(selected, notice) && !selection.quote.contains(") ") {
         // Preserve direct statements on the notice. Bibliographic selections must match its own citation.
         return Some(selection.clone());
@@ -162,6 +238,75 @@ pub(super) fn public_reporter(selection: &Citation, question: &str, shown: &[Pas
     result
 }
 
+/// An explicit old and corrected list on one notice can identify one newly added institution.
+fn listed_addition(
+    selection: &Citation,
+    source: &Passage,
+    plan: &super::FactPlan,
+    answer: &super::FactAnswer,
+    shown: &[Passage],
+) -> Option<Citation> {
+    let inventory = plan.prompt();
+    let mut authors = inventory.as_array()?.iter().filter(|row| {
+        row["label"]
+            .as_str()
+            .is_some_and(|label| label.eq_ignore_ascii_case("affected author's full name"))
+    });
+    let id = authors.next()?["id"].as_u64()? as usize;
+    if authors.next().is_some() {
+        return None;
+    }
+    let super::FactEvidence::Cited {
+        excerpt,
+        attribution: None,
+    } = super::parse_evidence(answer.unique_row(id)?)?
+    else {
+        return None;
+    };
+    let person = excerpt
+        .quote
+        .strip_prefix("For author ")?
+        .strip_suffix(", additional affiliation is added.")?;
+    if person.trim().is_empty()
+        || !same_record(&shown[verify(&excerpt, shown)?.first], source)
+        || !super::affiliation_addition::affiliation_subject_matches(&plan.question, person)
+    {
+        return None;
+    }
+    let heading = format!("Corrected affiliation for {person}:");
+    let mut result = None;
+    for (offset, _) in source.text.match_indices(&excerpt.quote) {
+        let tail = &source.text[offset..];
+        let mut block = tail.lines().map(str::trim).filter(|s| !s.is_empty());
+        if block.next() != Some(excerpt.quote.as_str()) {
+            continue;
+        }
+        if block.next() != Some("Previous affiliation was:") {
+            continue;
+        }
+        let previous = block.next()?;
+        if block.next() != Some(heading.as_str()) {
+            continue;
+        }
+        let corrected = block.next()?;
+        let added = corrected.strip_prefix(previous)?.strip_prefix(", ")?;
+        let (number, institution) = added.split_once(' ')?;
+        let (old_number, _) = previous.split_once(' ')?;
+        if number.parse::<u32>().ok()? == old_number.parse::<u32>().ok()?
+            || institution.is_empty()
+            || ![corrected, added, institution].contains(&selection.quote.as_str())
+            || result.is_some()
+        {
+            return None;
+        }
+        result = Some(Citation {
+            id: selection.id.clone(),
+            quote: tail[..tail.find(corrected)? + corrected.len()].into(),
+        });
+    }
+    result.filter(|c| verify(c, shown).is_some())
+}
+
 /// A short selection can inherit only its own immediately preceding omission statement.
 /// The affected-author row must independently select that same person on the requested notice.
 pub(super) fn missing_affiliation(
@@ -175,7 +320,9 @@ pub(super) fn missing_affiliation(
     if !same_record(source, notice) {
         return None;
     }
-    let (before, institution) = selection.quote.split_once(" is also affiliated with")?;
+    let Some((before, institution)) = selection.quote.split_once(" is also affiliated with") else {
+        return listed_addition(selection, source, plan, answer?, shown);
+    };
     let person = before.rsplit_once(". ").map_or(before, |(_, subject)| subject);
     if person.is_empty()
         || institution.trim_matches([' ', ':', '.']).is_empty()

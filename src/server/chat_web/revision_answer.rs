@@ -62,6 +62,7 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "These report an addition, not the original affiliation. For an affected author, copy the whole byline ",
     "with affiliation numbers, or a whole sentence naming the affected author. ",
     "For reported_affiliation, copy the correction notice sentence naming the affected person and missing institution. ",
+    "For public_reporter, cite the issuing notice’s byline or its own bibliographic citation. ",
     "For correcting_actor, use result actor_unstated with excerpt if the wording is passive ",
     "and does not name who made the correction. Do not infer an actor from the byline. ",
     "Before marking an entry as a gap, check all shown passages and adjacent continuations for its ",
@@ -426,6 +427,29 @@ impl FactPlan {
                 });
             }
         }
+        if revision && question.to_ascii_lowercase().contains("title and url of each record") {
+            let mut missing = Vec::new();
+            for (field, edition, label) in [
+                ("title", false, "Title of the original article record"),
+                ("url", false, "URL of the original article record"),
+                ("title", true, "Title of the correction record"),
+                ("url", true, "URL of the correction record"),
+            ] {
+                if !plan
+                    .facts
+                    .iter()
+                    .any(|f| journal_notice::edition_label(&f.label.to_ascii_lowercase(), &[field]) == Some(edition))
+                {
+                    missing.push(RequestedFact {
+                        kind: FactKind::Fact,
+                        label: label.into(),
+                    });
+                }
+            }
+            if plan.prompt().as_array()?.len() + missing.len() <= MAX_FACTS {
+                plan.facts.extend(missing);
+            }
+        }
         Some(plan)
     }
 
@@ -459,6 +483,10 @@ impl FactPlan {
                 rows.push(serde_json::json!({"id": id + 1, "fact": index + 1, "label": fact.label, "kind": "affiliation_addition_value"}));
             } else if fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS) {
                 rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "original_declarants"}));
+            } else if journal_notice::public_reporter_label(&fact.label.to_ascii_lowercase()) {
+                rows.push(
+                    serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "public_reporter"}),
+                );
             } else if publication_date_fact(fact) {
                 rows.push(
                     serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "publication_date"}),
@@ -507,12 +535,16 @@ impl FactPlan {
             }
             let label = fact.label.to_ascii_lowercase();
             if journal_notice::public_reporter_label(&label) {
-                if let Some(FactEvidence::Cited {
-                    excerpt,
-                    attribution: None,
-                }) = evidence
-                {
-                    if let Some(citation) = journal_notice::public_reporter(&excerpt, &self.question, shown) {
+                let selection = match evidence {
+                    Some(FactEvidence::Cited {
+                        excerpt,
+                        attribution: None,
+                    }) => Some((excerpt, false)),
+                    Some(FactEvidence::ActorUnstated { excerpt }) => Some((excerpt, true)),
+                    _ => None,
+                };
+                if let Some((excerpt, unstated)) = selection {
+                    if let Some(citation) = journal_notice::public_reporter(&excerpt, unstated, &self.question, shown) {
                         verify(&citation, shown)
                             .expect("verified notice citation")
                             .write(&mut reply, &citation);
@@ -796,12 +828,20 @@ fn mentions_affiliation(text: &str) -> bool {
 /// An affiliation value can mention the author it belongs to without asking for their identity.
 fn missing_affiliation_value(label: &str) -> bool {
     let label = label.to_ascii_lowercase();
-    let field = label.trim_end_matches(['.', '?']);
+    let field = label
+        .strip_prefix("complete ")
+        .unwrap_or(&label)
+        .trim_end_matches(['.', '?']);
     ["missing affiliation", "omitted affiliation"].iter().any(|prefix| {
         field.strip_prefix(prefix).is_some_and(|rest| {
             matches!(
                 rest,
-                "" | " for the affected author" | " of the affected author" | " for the author" | " of the author"
+                "" | " for affected author"
+                    | " of affected author"
+                    | " for the affected author"
+                    | " of the affected author"
+                    | " for the author"
+                    | " of the author"
             )
         })
     })
@@ -1091,6 +1131,22 @@ mod tests {
             groups: vec![],
             score: 0.0,
         }
+    }
+
+    #[test]
+    fn complete_missing_affiliation_and_both_editions_fit_the_final_inventory() {
+        let input = serde_json::json!({"facts":[
+            {"label":"who publicly reported the correction","kind":"correcting_actor"},
+            {"label":"complete missing affiliation for affected author","kind":"affiliation_change"},
+            {"label":"Original article URL","kind":"fact"}
+        ]});
+        let goal = "What affiliation was missing in the correction? Give the title and URL of each record.";
+        let plan = FactPlan::parse(&input.to_string(), goal).unwrap();
+        let rows = plan.prompt();
+        assert_eq!(rows[0]["kind"], "public_reporter");
+        assert_eq!(rows[1]["kind"], "reported_affiliation");
+        assert_eq!(rows.as_array().unwrap().len(), 6);
+        assert_eq!(rows[2]["label"], "Original article URL");
     }
 
     #[test]
