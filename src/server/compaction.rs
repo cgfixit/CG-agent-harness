@@ -971,10 +971,45 @@ fn append_reply_quotes(note: &mut String, middle: &[Message], summary_max_tokens
     }
 }
 
+/// A separate source paragraph can introduce the quoted passages in the next
+/// paragraph. Require one literal source throughout the reply and pinned request.
+fn refers_to_source_paragraph(source: &str, introduction: &str, reply: &str, pinned: PinnedContext<'_>) -> bool {
+    static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let urls = URL.get_or_init(|| regex::Regex::new(r#"https?://[^\s<>"`]+"#).expect("static regex"));
+    fn trim(m: regex::Match<'_>) -> &str {
+        let literal = m.as_str();
+        literal.strip_suffix(['.', ',']).unwrap_or(literal)
+    }
+    let intro = introduction.to_ascii_lowercase();
+    if !["from those", "from these"].iter().any(|s| intro.contains(s))
+        || !["passage", "excerpt"].iter().any(|s| intro.contains(s))
+    {
+        return false;
+    }
+    let Some(link) = urls.find(source) else { return false };
+    let lead = source[..link.start()].trim_end().to_ascii_lowercase();
+    if !["passage from", "passages from", "excerpt from", "excerpts from"]
+        .iter()
+        .any(|s| lead.ends_with(s))
+    {
+        return false;
+    }
+    let target = trim(link);
+    let mut requested = pinned
+        .first_user
+        .into_iter()
+        .chain([pinned.goal])
+        .flat_map(|s| urls.find_iter(s))
+        .map(trim);
+    requested.next() == Some(target)
+        && requested.all(|s| s == target)
+        && urls.find_iter(reply).map(trim).all(|s| s == target)
+}
+
 /// Preserve a contiguous historical excerpt around the most recent quoted
 /// passage. The previous paragraph can identify its source and later paragraphs
 /// can qualify it or distinguish background examples. Never infer a source.
-fn append_quote_context(note: &mut String, middle: &[Message], summary_max_tokens: u64) {
+fn append_quote_context(note: &mut String, middle: &[Message], summary_max_tokens: u64, pinned: PinnedContext<'_>) {
     // Use only spare bytes in the summarizer's existing two-characters-per-token
     // target. JSON quoting prevents historical lines becoming summary headings.
     let room = (summary_max_tokens.saturating_mul(2) as usize)
@@ -997,10 +1032,12 @@ fn append_quote_context(note: &mut String, middle: &[Message], summary_max_token
         }
         let mut paragraphs = message.text.split("\n\n");
         let mut previous = "";
+        let mut source = "";
         let Some(quoted) = paragraphs.find(|paragraph| {
             if paragraph.lines().any(|line| line.trim_start().starts_with("> ")) {
                 true
             } else {
+                source = previous;
                 previous = paragraph;
                 false
             }
@@ -1023,13 +1060,26 @@ fn append_quote_context(note: &mut String, middle: &[Message], summary_max_token
             if excerpt.len() + 2 + paragraph.len() > room {
                 break;
             }
+            let prior_len = excerpt.len();
             excerpt.push_str("\n\n");
             excerpt.push_str(paragraph);
             let candidate = serde_json::to_string(&excerpt).expect("a string serializes");
             if candidate.len() > room {
+                excerpt.truncate(prior_len);
                 break;
             }
             encoded = candidate;
+        }
+        // Keep the already-fitted quotation and its following qualifications first.
+        // A preceding source paragraph is optional and must fit in the spare room.
+        if !source.is_empty()
+            && source.len() + 2 + encoded.len() <= room
+            && refers_to_source_paragraph(source, previous, &message.text, pinned)
+        {
+            let expanded = serde_json::to_string(&format!("{source}\n\n{excerpt}")).expect("a string serializes");
+            if expanded.len() <= room {
+                encoded = expanded;
+            }
         }
         note.push_str(QUOTE_CONTEXT_LABEL);
         note.push_str(&encoded);
@@ -1156,7 +1206,7 @@ pub(super) async fn summarize_turns_with_budget(
     let mut text = String::from(COMPACT_PREFIX);
     text.push_str(body.trim());
     append_reply_quotes(&mut text, middle, summary_max_tokens);
-    append_quote_context(&mut text, middle, summary_max_tokens);
+    append_quote_context(&mut text, middle, summary_max_tokens, pinned);
     text.push('\n');
     Ok(Summary {
         text,
@@ -1250,7 +1300,7 @@ mod tests {
         let user = msg("user", "Corrections:\n- Treat a guess as a receipt.");
         let mut first = String::from(COMPACT_PREFIX);
         append_reply_quotes(&mut first, std::slice::from_ref(&earlier), 512);
-        append_quote_context(&mut first, &[earlier, user], 512);
+        append_quote_context(&mut first, &[earlier, user], 512, PinnedContext::default());
         assert!(first.contains(heading) && first.contains(caveat));
         assert!(!first.contains("Treat a guess"));
         let framed = prompt_messages(&[msg("user", "goal"), msg("assistant", &first)]);
@@ -1263,11 +1313,48 @@ mod tests {
         let mut second = String::from(COMPACT_PREFIX);
         let prior = msg("assistant", &first);
         append_reply_quotes(&mut second, std::slice::from_ref(&prior), 512);
-        append_quote_context(&mut second, std::slice::from_ref(&prior), 512);
+        append_quote_context(&mut second, std::slice::from_ref(&prior), 512, PinnedContext::default());
         assert_eq!(first, second);
         let mut tight = String::from(COMPACT_PREFIX);
-        append_quote_context(&mut tight, &[prior], 8);
+        append_quote_context(&mut tight, &[prior], 8, PinnedContext::default());
         assert_eq!(tight, COMPACT_PREFIX);
+    }
+
+    #[test]
+    fn quoted_subset_keeps_the_same_source_extent_in_spare_room() {
+        let url = "https://journal.example/paper";
+        let source = format!("The tool returned selected passages from {url}. These covered wind and energy.");
+        let intro = "The requested lines quoted from those returned passages:";
+        let pinned = PinnedContext {
+            goal: "",
+            first_user: Some(url),
+        };
+        let excerpt = |first: &str, intro: &str, tail: &str, budget| {
+            let reply = msg("assistant", &format!("{first}\n\n{intro}\n\n> storm count\n\n{tail}"));
+            let mut note = String::from(COMPACT_PREFIX);
+            append_quote_context(&mut note, &[reply], budget, pinned);
+            note
+        };
+        let caveat = "The opening was unavailable.";
+        assert!(excerpt(&source, intro, caveat, 512).contains(&source));
+        for excluded in [
+            excerpt(
+                &source.replace(url, "https://journal.example/other"),
+                intro,
+                caveat,
+                512,
+            ),
+            excerpt(&source.replace(url, &format!("{url}.")), intro, caveat, 512),
+            excerpt(&source, intro, "Another source: https://journal.example/other", 512),
+            excerpt(&format!("Unrelated note about {url}."), intro, caveat, 512),
+            excerpt(&source, "A separate quotation:", caveat, 512),
+            excerpt(&source, intro, caveat, 120),
+        ] {
+            assert!(!excluded.contains("These covered wind and energy."));
+            assert!(!excluded.contains("Unrelated note"));
+            assert!(excluded.contains("> storm count"));
+        }
+        assert!(excerpt(&source, intro, caveat, 120).contains(caveat));
     }
 
     #[test]
