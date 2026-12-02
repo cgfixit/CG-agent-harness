@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -32,7 +33,8 @@ class DocsImpact(unittest.TestCase):
         self.git("config", "user.email", "fixture@example.com")
         for file in (COMPUTER, WEB):
             self.write(file, "const ENABLED: bool = false;\n")
-        for file in (BROWSER_GUIDE, WEB_GUIDE, "docs/MEMORY_GUIDE.md", "docs/STRUCTURED_MEMORY.md"):
+        for file in (BROWSER_GUIDE, WEB_GUIDE, "docs/SECURE_RESEARCH.md", "docs/MEMORY_GUIDE.md",
+                     "docs/STRUCTURED_MEMORY.md"):
             self.write(file, "# Fixture\n\nThe feature is disabled.\n")
         self.write("tests/invariant_guard.rs", """const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     ("docs/Browser-Use.md", Guide, 100),
@@ -57,6 +59,67 @@ class DocsImpact(unittest.TestCase):
 
     def plan(self, head="HEAD"):
         return IMPACT["review_plan"](self.base, head)
+
+    def check(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPTS / "docs-impact.py"), "--base", self.base, *args],
+                              text=True, capture_output=True)
+
+    def test_staged_source_needs_guide_and_unstaged_guide_cannot_satisfy_it(self):
+        self.assertEqual(self.check().returncode, 0)
+        self.assertEqual(self.check().stderr, "")
+        self.write(WEB, "const ENABLED: bool = true;\n")
+        self.git("add", WEB)
+        self.write(WEB_GUIDE, "# Fixture\n\nThe feature is enabled.\n")
+        clean_head = self.check()
+        self.assertEqual(clean_head.returncode, 0)
+        self.assertIn("uncommitted", clean_head.stderr)
+        self.assertIn(WEB, clean_head.stderr)
+        staged = self.check("--staged")
+        self.assertEqual(staged.returncode, 1)
+        self.assertIn(f"{WEB_GUIDE} needs review", staged.stdout)
+
+        self.git("commit", "-qm", "Unreviewed source change")
+        committed = self.check()
+        self.assertEqual(committed.returncode, 1)
+        self.assertIn(f"{WEB_GUIDE} needs review", committed.stdout)
+        self.git("add", WEB_GUIDE)
+        self.assertEqual(self.check("--staged").returncode, 0)
+        self.git("commit", "-qm", "Update owning guide")
+        reviewed = self.check()
+        self.assertEqual(reviewed.returncode, 0)
+        self.assertEqual(reviewed.stderr, "")
+
+    def test_warning_includes_owned_unstaged_and_untracked_paths(self):
+        misc = "scratch.txt"
+        untracked = "src/server/web_extra.rs"
+        self.write(misc, "unrelated\n")
+        self.assertEqual(self.check().stderr, "")
+        self.write(WEB, "const ENABLED: bool = true;\n")
+        self.write(untracked, "const OTHER: bool = false;\n")
+        warning = self.check()
+        self.assertEqual(warning.returncode, 0)
+        self.assertIn(WEB, warning.stderr)
+        self.assertIn(untracked, warning.stderr)
+        self.assertNotIn(misc, warning.stderr)
+        self.assertEqual(self.check("--staged").returncode, 0)
+
+    def test_staged_config_reads_index_and_receipt_binds_the_prospective_diff(self):
+        self.write(IMPACT["CONFIG"], "web:\n  enabled: true\nstructured_memory:\n  enabled: false\n")
+        self.git("add", IMPACT["CONFIG"])
+        self.write(IMPACT["CONFIG"], "web:\n  enabled: false\nstructured_memory:\n  enabled: true\n")
+        staged = self.check("--staged")
+        self.assertEqual(staged.returncode, 1)
+        self.assertIn(f"{WEB_GUIDE} needs review", staged.stdout)
+        self.assertNotIn("docs/MEMORY_GUIDE.md", staged.stdout)
+        receipts = [
+            line.replace("<specific reason the guide remains accurate>", "The guide already records both settings.")
+            for line in staged.stdout.splitlines() if line.startswith("Docs-Impact: ")
+        ]
+        self.assertEqual(len(receipts), 2)
+        self.git("commit", "-qm", "Change web\n\n" + "\n".join(receipts))
+        self.assertEqual(self.check().returncode, 0)
+        self.git("add", IMPACT["CONFIG"])
+        self.assertEqual(self.check("--staged").returncode, 1)
 
     def test_author_update_and_diff_bound_explanation(self):
         self.write(COMPUTER, "const ENABLED: bool = true;\n")
