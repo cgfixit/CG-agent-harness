@@ -177,7 +177,10 @@ pub(super) fn missing_affiliation(
     }
     let (before, institution) = selection.quote.split_once(" is also affiliated with")?;
     let person = before.rsplit_once(". ").map_or(before, |(_, subject)| subject);
-    if person.is_empty() || institution.trim_matches([' ', ':', '.']).is_empty() {
+    if person.is_empty()
+        || institution.trim_matches([' ', ':', '.']).is_empty()
+        || !super::affiliation_addition::affiliation_subject_matches(&plan.question, person)
+    {
         return None;
     }
     let value = &selection.quote[before.len() - person.len()..];

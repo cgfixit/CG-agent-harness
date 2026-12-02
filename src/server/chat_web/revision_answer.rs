@@ -1182,6 +1182,18 @@ mod tests {
         let good = render(&notice, &full);
         assert!(good.contains(&format!("> Citation: {citation}\n\nSource [S2]")));
         assert_eq!(good.matches(&format!("> {full}\n\nSource [S2]")).count(), 2);
+        assert!(affiliation_addition::affiliation_subject_matches(
+            "Which missing affiliation for Ada Lee?",
+            "Ada Lee"
+        ));
+        assert!(!affiliation_addition::affiliation_subject_matches(
+            "Give Nora Fox’s missing affiliation.",
+            "Ada Lee"
+        ));
+        assert!(affiliation_addition::affiliation_subject_matches(
+            "Give Ada Lee’s missing affiliation.",
+            "Ada Lee"
+        ));
         let wrong = full.replace("for Ada Lee", "for Nora Fox");
         let mut conflicting = notice.clone();
         conflicting.text = notice.text.replace(&full, &wrong);

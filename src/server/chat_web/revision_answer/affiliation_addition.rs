@@ -231,6 +231,32 @@ fn named_people(text: &str) -> Vec<&str> {
     PERSON.find_iter(text).map(|name| name.as_str()).collect()
 }
 
+/// Bind explicit affiliation subjects without treating a paper's title or publisher as a person's name.
+pub(super) fn affiliation_subject_matches(question: &str, person: &str) -> bool {
+    static SUBJECT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let name = r"\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){1,4}";
+        regex::Regex::new(&format!(
+            r"(?i:affiliations?(?: (?:was|is) (?:missing|omitted))? (?:for|of) )(?P<after>{name})|(?P<before>{name})['’]s (?i:(?:(?:missing|omitted|additional) )?affiliation)"
+        )).expect("named affiliation subject")
+    });
+    SUBJECT.captures_iter(question).all(|c| {
+        if let Some(after) = c.name("after") {
+            return after.as_str() == person;
+        }
+        let Some(before) = c.name("before") else {
+            return false;
+        };
+        let named = before.as_str();
+        named == person
+            || named.split_once(' ').is_some_and(|(verb, rest)| {
+                matches!(
+                    verb,
+                    "Give" | "Name" | "Identify" | "Describe" | "Was" | "Is" | "Did" | "Report"
+                ) && rest == person
+            })
+    })
+}
+
 pub(super) fn planned_people_match(label: &str, people: &[&str]) -> bool {
     let requested = named_people(label);
     requested.is_empty()
