@@ -61,6 +61,6 @@ key and per-account confirmation each server run. It sends only the new
 message, resets to local at restart and is unavailable in `/loop`. Optional
 cloud profiles (restart settings) tighten shared limits. A truncated response fails without
 saving the turn. `/model status` reports provider and key presence.
-The model service performs inference under the exact resolved tag.
+Typed correction loops share [run-wide completion credits](WEB_DECISION_ROUTER.md) with automatic compaction.
 See [config](../assets/config.default.yaml) and
 [spend](SPEND_AND_NOTIFICATIONS.md).
