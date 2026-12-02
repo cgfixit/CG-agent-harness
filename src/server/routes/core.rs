@@ -1750,7 +1750,16 @@ pub(crate) async fn chat_inner(
                     goal: &session.goal,
                     first_user: session.messages.iter().find(|m| m.role == "user").map(|m| m.text.as_str()),
                 };
-                match crate::server::compaction::summarize_turns(
+                let budget = if web_turn && req.loop_turn && web.limits.typed_selection {
+                    account_live().map_err(|_| account_changed(false))?;
+                    let run = state.loops.active_for_session(&owner, &session.session_id);
+                    if loop_turn.is_some() && run.is_none() { return Err(cancelled()); }
+                    crate::server::chat_web::revision_credits(
+                        &state, &owner, run.as_ref().map(|r| r.run_id.as_str()), &session.goal,
+                        web.limits.typed_selection, max_tokens,
+                    ).map_err(|e| ApiError::from_err(llm_status(&e), &e))?
+                } else { None };
+                match crate::server::compaction::summarize_turns_with_budget(
                     &state.chat,
                     &model,
                     pinned,
@@ -1759,6 +1768,7 @@ pub(crate) async fn chat_inner(
                     summary_send,
                     ratio,
                     state.prompt_cap(&model),
+                    budget.as_deref(),
                 )
                 .await
                 {
@@ -1771,6 +1781,10 @@ pub(crate) async fn chat_inner(
                     // A summary the model could not produce usably leaves the
                     // session unrewritten; the turn goes uncompacted if it fits.
                     // The attempt was still a model call, so the tally counts it.
+                    Err(e) if e.code == "WEB_REVISION_RESERVE" && fits_uncompacted => {
+                        compaction_skipped = Some("revision_reserve");
+                        None
+                    }
                     Err(e) if e.code == crate::server::compaction::SUMMARY_UNUSABLE && fits_uncompacted => {
                         summary_prompt_tokens = e.details["prompt_tokens"].as_u64().unwrap_or(0);
                         summary_completion_tokens = e.details["completion_tokens"].as_u64().unwrap_or(0);
@@ -1909,6 +1923,7 @@ pub(crate) async fn chat_inner(
         (reply, Vec::new())
     } else if web_turn {
         let active_loop = if req.loop_turn { state.loops.active_for_session(&owner, &session.session_id) } else { None };
+        if loop_turn.is_some() && active_loop.is_none() { return Err(cancelled()); }
         crate::server::chat_web::run_stream(
             &state,
             &web,

@@ -1070,6 +1070,32 @@ pub async fn summarize_turns(
     ratio: f64,
     prompt_cap: u64,
 ) -> Result<Summary> {
+    summarize_turns_with_budget(
+        chat,
+        model,
+        pinned,
+        middle,
+        summary_max_tokens,
+        reservation,
+        ratio,
+        prompt_cap,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn summarize_turns_with_budget(
+    chat: &ChatClient,
+    model: &str,
+    pinned: PinnedContext<'_>,
+    middle: &[Message],
+    summary_max_tokens: u64,
+    reservation: u64,
+    ratio: f64,
+    prompt_cap: u64,
+    budget: Option<&super::chat_web::revision_budget::Budget>,
+) -> Result<Summary> {
     let unusable = |why: &str| HarnessError::new(SUMMARY_UNUSABLE, format!("compaction summary unusable: {why}"));
     let system = summary_system(summary_max_tokens);
     let input = summary_input(
@@ -1078,25 +1104,44 @@ pub async fn summarize_turns(
         summary_input_bytes(prompt_cap, reservation, ratio, &system),
     )
     .map_err(|e| unusable(&e.message))?;
-    let reply = chat
-        .chat(
-            &system,
-            &[ChatMessage {
-                role: "user".into(),
-                content: input.text,
-            }],
-            Some(model),
-            reservation,
-            0.0,
-        )
-        .await
-        .map_err(|e| {
-            if cut_off(&e) {
-                unusable(&e.message).with_details(e.details)
-            } else {
-                e
-            }
-        })?;
+    let reply = match budget {
+        Some(b) => b
+            .send(
+                chat,
+                &system,
+                &[serde_json::json!({"role":"user","content":input.text})],
+                model,
+                crate::llm::openai_chat::TurnSampling {
+                    max_tokens: reservation,
+                    temperature: 0.0,
+                },
+                &[],
+                true,
+                false,
+            )
+            .await
+            .and_then(|v| crate::llm::openai_chat::parse_chat_response(&v, model)),
+        None => {
+            chat.chat(
+                &system,
+                &[ChatMessage {
+                    role: "user".into(),
+                    content: input.text,
+                }],
+                Some(model),
+                reservation,
+                0.0,
+            )
+            .await
+        }
+    }
+    .map_err(|e| {
+        if cut_off(&e) {
+            unusable(&e.message).with_details(e.details)
+        } else {
+            e
+        }
+    })?;
     let mut sources: Vec<&str> = middle.iter().map(|m| m.text.as_str()).collect();
     sources.extend(pinned.first_user);
     sources.push(pinned.goal);
@@ -1133,6 +1178,45 @@ mod tests {
             text: text.into(),
             ts: 1.0,
         }
+    }
+
+    #[tokio::test]
+    async fn correction_compaction_charges_the_same_credits_and_preserves_the_final() {
+        use axum::{routing::post, Json, Router};
+        use serde_json::{json, Value};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route("/local/v1/chat/completions", post(|Json(body): Json<Value>| async move {
+            assert_eq!(body["max_tokens"], 32);
+            Json(json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Retained earlier source."}}], "usage":{"prompt_tokens":20,"completion_tokens":32}}))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let chat = ChatClient::new(&format!("http://{address}/local/v1"), "local", 3.0, "", None).unwrap(); // DevSkim: ignore DS137138 because the synthetic server is loopback only.
+        let credits = super::super::chat_web::revision_budget::Budget::new(64, 64);
+        let turns = [msg("user", "Retain the earlier source.")];
+        let summarize = || {
+            summarize_turns_with_budget(
+                &chat,
+                "local",
+                PinnedContext {
+                    goal: "Compare the sources",
+                    first_user: None,
+                },
+                &turns,
+                128,
+                128,
+                4.0,
+                32768,
+                Some(&credits),
+            )
+        };
+        let summary = summarize().await.unwrap();
+        assert!(summary.text.contains("earlier source"));
+        assert_eq!(summary.completion_tokens, 32);
+        assert_eq!(credits.remaining(), 32);
+        assert_eq!(summarize().await.unwrap_err().code, "WEB_REVISION_RESERVE");
+        assert_eq!(credits.remaining(), 32);
+        server.abort();
     }
 
     #[test]

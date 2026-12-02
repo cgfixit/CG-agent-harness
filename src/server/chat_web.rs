@@ -767,6 +767,25 @@ fn charge_attempt(
     charged
 }
 
+pub(super) fn revision_credits(
+    state: &AppState,
+    owner: &str,
+    run_id: Option<&str>,
+    goal: &str,
+    typed_selection: bool,
+    cap: u64,
+) -> Result<Option<std::sync::Arc<revision_budget::Budget>>> {
+    match run_id {
+        Some(id)
+            if typed_selection
+                && evidence::Comparison::for_goal(goal).is_some_and(evidence::Comparison::uses_verbatim_answer) =>
+        {
+            state.loops.revision_budget(owner, id, goal, cap)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Cancellation covers model calls AND reads. The caller owns the generation gate.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_stream(
@@ -801,13 +820,23 @@ pub async fn run_stream(
         result = tokio::time::timeout(Duration::from_secs_f64(state.web_turn_deadline_sec(model, &web.limits).max(1.0)), run_inner(state, web, owner, sign_in, system, history, model, cap, temperature, token_ratio, web_mode, result_reads, sized_tuned, loop_turn, goal, user_message, run_id, output, &mut usage, &mut known_completion_tokens, usage_snapshot)) =>
             result.unwrap_or_else(|_| Err(error("WEB_TIMEOUT", "chat web turn deadline exceeded"))),
     };
-    result.map_err(|failure| match usage {
-        Some(tokens) => failure
-            .detail("prompt_tokens", json!(tokens.input_tokens))
-            .detail("completion_tokens", json!(tokens.output_tokens))
-            .detail("known_completion_tokens", known_completion_tokens)
-            .detail("usage_reported", tokens.usage_reported()),
-        None => failure,
+    result.map_err(|failure| {
+        if failure.code == "WEB_REVISION_USAGE" {
+            let overrun = failure.details["completion_tokens"].as_u64().unwrap_or(0);
+            known_completion_tokens = known_completion_tokens.saturating_add(overrun);
+            if let Some(tokens) = &mut usage {
+                tokens.input_tokens = None;
+                tokens.output_tokens = tokens.output_tokens.map(|sum| sum.saturating_add(overrun));
+            }
+        }
+        match usage {
+            Some(tokens) => failure
+                .detail("prompt_tokens", json!(tokens.input_tokens))
+                .detail("completion_tokens", json!(tokens.output_tokens))
+                .detail("known_completion_tokens", known_completion_tokens)
+                .detail("usage_reported", tokens.usage_reported()),
+            None => failure,
+        }
     })
 }
 
@@ -866,12 +895,7 @@ async fn run_inner(
     let comparison = (run_id.is_some() && web.limits.typed_selection)
         .then(|| evidence::Comparison::for_goal(question))
         .flatten();
-    let budget = match run_id {
-        Some(id) if comparison.is_some_and(evidence::Comparison::uses_verbatim_answer) => {
-            state.loops.revision_budget(owner, id, goal, cap)?
-        }
-        _ => None,
-    };
+    let budget = revision_credits(state, owner, run_id, goal, web.limits.typed_selection, cap)?;
     let cap = if !web_mode.enabled() {
         budget.as_ref().map_or(cap, |b| cap.min(b.remaining()))
     } else {
@@ -1015,6 +1039,11 @@ async fn run_inner(
                             .await
                     }
                 };
+                if let Err(failure) = &result {
+                    if failure.code == "WEB_REVISION_USAGE" {
+                        return Err(failure.clone());
+                    }
+                }
                 plan_reservation = plan_cap;
                 let (input, output) = match &result {
                     Ok(reply) => (

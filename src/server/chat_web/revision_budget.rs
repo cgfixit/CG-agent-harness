@@ -53,7 +53,7 @@ impl Budget {
     /// Each admitted request is sent exactly once. A hidden client retry could
     /// spend the same grant twice, including after cancellation or a lost reply.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn send(
+    pub(in crate::server) async fn send(
         &self,
         client: &crate::llm::openai_chat::ChatClient,
         system: &str,
@@ -78,10 +78,11 @@ impl Budget {
             Err(e) => e.details["completion_tokens"].as_u64(),
         };
         if !self.settle(grant, used) {
-            return Err(super::error(
-                "WEB_REVISION_USAGE",
-                "provider exceeded the revision completion grant",
-            ));
+            // The reported overrun is real spend even though this response cannot be used.
+            return Err(
+                super::error("WEB_REVISION_USAGE", "provider exceeded the revision completion grant")
+                    .detail("completion_tokens", serde_json::json!(used)),
+            );
         }
         result
     }

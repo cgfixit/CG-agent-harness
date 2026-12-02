@@ -1002,7 +1002,9 @@ async fn run_turns(
                     .saturating_add(known_completion(&error));
                 run.stats.consecutive_failures += 1;
                 run.reason = format!("turn {turn} failed: {} ({})", error.code, error.message);
-                if let Some(limit) = synthesis {
+                if error.code == "WEB_REVISION_USAGE" {
+                    terminal = Some((LoopRunState::Failed, run.reason.clone()));
+                } else if let Some(limit) = synthesis {
                     terminal = Some((
                         LoopRunState::Failed,
                         format!("{limit}; final synthesis failed ({})", error.code),
