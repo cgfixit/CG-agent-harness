@@ -344,12 +344,10 @@ STALE_AFTER_DAYS = 120
 # any other file is an unclassified launcher (WARN; FAIL under --strict).
 # `src/server` must stay at zero: INVARIANTS.md states it contains none.
 KNOWN_SPAWN_FILES: frozenset[str] = frozenset({
-    "src/agentic/executor/sandbox.rs",
     "src/common/browser_host.rs",
     "src/common/mcp.rs",
     "src/common/mcp_worker.rs",
     "src/common/process.rs",
-    "src/shim/mod.rs",
     "desktop/src/backend.rs",
     "desktop/src/main.rs",
     "desktop/src/web_launcher.rs",
