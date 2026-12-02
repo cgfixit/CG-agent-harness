@@ -28,6 +28,8 @@ pub(super) const THIN_EXTRACT_CHARS: usize = 200;
 /// Pages Firecrawl may parse from one PDF. It bills a PDF one credit per page,
 /// so every read pins this cap; a longer document is read from its first pages.
 pub(super) const PDF_MAX_PAGES: u64 = 10;
+/// Base scrape credit and maximum PDF parsing credits for standard markdown scrapes.
+pub(super) const STANDARD_SCRAPE_RESERVATION: u64 = 1 + PDF_MAX_PAGES;
 /// Local PDF refusals about the document itself, which a remote reader may
 /// handle (operator decision O3, #772). Local capacity and infrastructure
 /// failures (`PDF_BUSY`, `PDF_TIMEOUT`, `PDF_WORKER_FAILED`), an encrypted
@@ -263,15 +265,9 @@ impl WebTool {
                 "web.run_bytes cannot cover a fallback read",
             ))
         } else {
-            // Firecrawl bills a scraped page one credit and a parsed PDF one per
-            // page (up to PDF_MAX_PAGES), and it fetches the URL itself. What the
-            // pinned fetch saw (a script shell, or a Content-Type that was not a
-            // PDF) does not bind what Firecrawl fetches and bills: it detects
-            // documents by extension, and an origin can answer it differently.
-            // Every read reserves the PDF worst case (#772 D10: the defensible
-            // upper bound), so no origin can spend past units_per_day.
-            self.firecrawl_read(raw, group, audit, &fallback_charge, PDF_MAX_PAGES)
-                .await
+            // Firecrawl refetches the URL and may receive a PDF even when the pinned
+            // fetch saw HTML. Reserve the base scrape plus all ten parsed pages.
+            self.firecrawl_read(raw, group, audit, &fallback_charge).await
         };
         let fallback_charge = fallback_charge.load(Ordering::SeqCst);
         self.check_enabled()?;
@@ -310,7 +306,6 @@ impl WebTool {
         group: Option<&str>,
         audit: &Audit,
         charged: &AtomicUsize,
-        units: u64,
     ) -> Result<Page> {
         if self.search_cooldown.holding(PROVIDER, Instant::now()).is_some() {
             return Err(error(
@@ -340,7 +335,7 @@ impl WebTool {
         // this future being dropped while it waits, gives the slot back through
         // its guard, since nothing was sent.
         let reserved = self
-            .reserve_units(super::web_units::Paid::Firecrawl, units, audit)
+            .reserve_units(super::web_units::Paid::Firecrawl, STANDARD_SCRAPE_RESERVATION, audit)
             .await?;
         let endpoint = self.firecrawl_endpoint();
         // A rendered or parsed read takes longer than a direct fetch: the fallback
@@ -1331,12 +1326,27 @@ mod tests {
                 .units
                 .used(super::super::web_units::Paid::Firecrawl, unix_now())
                 .unwrap(),
-            PDF_MAX_PAGES,
+            STANDARD_SCRAPE_RESERVATION,
             "the sent read keeps its daily units"
         );
         let refused = rig.fetch("wall").await.unwrap_err();
         assert_eq!(refused.details["fallback"], "WEB_FALLBACK_CAP", "{refused:?}");
         assert_eq!(rig.hits(), 1, "the hour's only slot stayed spent");
+    }
+
+    #[tokio::test]
+    async fn three_maximum_pdf_reservations_exceed_a_thirty_credit_day() {
+        let rig = fixture::rig(
+            "web: {firecrawl: {enabled: true, max_per_hour: 100, units_per_day: 30}}",
+            "good",
+        )
+        .await;
+        rig.fetch("wall").await.unwrap();
+        rig.fetch("wall").await.unwrap();
+        let refused = rig.fetch("wall").await.unwrap_err();
+        assert_eq!(refused.code, "WEB_FETCH_FAILED");
+        assert_eq!(refused.details["fallback"], "WEB_FALLBACK_CAP");
+        assert_eq!(rig.hits(), 2, "the third read cannot cover all eleven credits");
     }
 
     /// #772 D10: Firecrawl reads reserve durable daily units before anything is
@@ -1347,7 +1357,7 @@ mod tests {
     #[tokio::test]
     async fn the_daily_unit_ceiling_refuses_a_fallback_before_it_is_sent() {
         let rig = fixture::rig(
-            "web: {firecrawl: {enabled: true, max_per_hour: 100, units_per_day: 21}}",
+            "web: {firecrawl: {enabled: true, max_per_hour: 100, units_per_day: 23}}",
             "good",
         )
         .await;
@@ -1360,7 +1370,7 @@ mod tests {
                 .used(super::super::web_units::Paid::Firecrawl, unix_now())
                 .unwrap()
         };
-        assert_eq!(used(&rig), 20, "each 403 fallback reserved the PDF worst case");
+        assert_eq!(used(&rig), 22, "each 403 fallback reserved the PDF worst case");
         let refused = rig.fetch("wall").await.unwrap_err();
         assert_eq!(refused.code, "WEB_FETCH_FAILED", "the original outcome is kept");
         assert_eq!(refused.details["fallback"], "WEB_FALLBACK_CAP");
@@ -1368,7 +1378,7 @@ mod tests {
         // One unit is left, and a script shell also reserves the worst case.
         let shell = rig.fetch("shell").await.unwrap();
         assert_ne!(shell["via"], "firecrawl", "the shell was not sent to Firecrawl");
-        assert_eq!(used(&rig), 20);
+        assert_eq!(used(&rig), 22);
         assert_eq!(rig.hits(), 2);
         let audit = rig.audit_text();
         assert!(

@@ -1,4 +1,5 @@
 mod affiliation_addition;
+mod disclosure;
 mod journal_notice;
 
 use affiliation_addition::{affiliation_comparison, reported_addition};
@@ -46,6 +47,8 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "and declaration from the source. Without a marker use an exact declaration plus separate ",
     "attribution identifying its makers, or gap. For the original statement ",
     "itself cite the authors' declaration. ",
+    "For personal compensation reported in the notice, select the complete sentence naming the recipient and payer. ",
+    "For institutional funding, select the sentence naming its actual sources. Keep explicit exclusions separate. ",
     "For a capacity or role, include the preceding sentence naming the person if the qualifier ",
     "uses a pronoun or refers to this work. A cited row may include \"attribution\":{\"id\":\"S2\",",
     "\"quote\":\"Exact source sentence naming the subject.\"} alongside excerpt. ",
@@ -453,11 +456,26 @@ impl FactPlan {
         Some(plan)
     }
 
+    pub(super) fn complete_disclosure_inventory(&mut self, question: &str, shown: &[Passage]) {
+        self.include_disclosed_collaboration(question, shown);
+        if self.facts.iter().any(|f| f.label == ORIGINAL_DECLARANTS)
+            && self.facts.iter().any(|f| f.kind == FactKind::AuthorAction)
+            && !self.facts.iter().any(|f| disclosure::compensation_topic(&f.label))
+            && self.prompt().as_array().is_some_and(|rows| rows.len() < MAX_FACTS)
+            && disclosure::notice_pay(shown, question).is_some()
+        {
+            self.facts.push(RequestedFact {
+                kind: FactKind::Fact,
+                label: disclosure::NOTICE_PAY.into(),
+            });
+        }
+    }
+
     pub(super) fn include_disclosed_collaboration(&mut self, question: &str, shown: &[Passage]) {
         if !requests_disclosure(question)
             || self.facts.iter().any(|fact| {
                 let label = fact.label.to_ascii_lowercase();
-                mentions_collaboration(&label) || label.contains("partnership") || label.contains("worked with")
+                mentions_relationship(&label)
             })
             || !shown
                 .iter()
@@ -554,6 +572,12 @@ impl FactPlan {
                 reply.push_str("Unresolved in the retrieved evidence.\n\n");
                 continue;
             }
+            if fact.label == disclosure::NOTICE_PAY {
+                if !disclosure::write_pay(&mut reply, evidence, self, answer.as_ref(), shown) {
+                    reply.push_str("Unresolved in the retrieved evidence.\n\n");
+                }
+                continue;
+            }
             let title_record = journal_notice::edition_label(&label, &["title"]);
             if let Some(notice) = title_record
                 .or_else(|| journal_notice::url_record(&label))
@@ -586,6 +610,24 @@ impl FactPlan {
                 } else {
                     reply.push_str("Unresolved in the retrieved evidence.\n\n");
                 }
+                continue;
+            }
+            if let Some(notice) = journal_notice::volume_issue_record(&label).filter(|_| fact.kind == FactKind::Fact) {
+                if let Some(FactEvidence::Cited {
+                    excerpt,
+                    attribution: None,
+                }) = evidence
+                {
+                    if let Some(citation) =
+                        journal_notice::volume_issue_citation(notice, &excerpt, &self.question, shown)
+                    {
+                        if let Some(source) = verify(&citation, shown) {
+                            source.write(&mut reply, &citation);
+                            continue;
+                        }
+                    }
+                }
+                reply.push_str("Unresolved in the retrieved evidence.\n\n");
                 continue;
             }
             if let Some(notice) =
@@ -781,6 +823,14 @@ impl FactPlan {
                         verified.write(&mut reply, &excerpt);
                         continue;
                     }
+                    if fact.kind == FactKind::Fact && requests_disclosure(&label) && label.contains("corrected") {
+                        if let Some(quoted) = disclosure::corrected_quote(&excerpt, &self.question, shown) {
+                            verify(&quoted, shown)
+                                .expect("complete publisher citation")
+                                .write(&mut reply, &quoted);
+                            continue;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -812,6 +862,10 @@ pub(super) fn requests_disclosure(question: &str) -> bool {
     ]
     .iter()
     .any(|signal| question.contains(signal))
+}
+
+pub(super) fn mentions_relationship(lowercase: &str) -> bool {
+    mentions_collaboration(lowercase) || lowercase.contains("partnership") || lowercase.contains("worked with")
 }
 
 pub(super) fn mentions_collaboration(lowercase: &str) -> bool {

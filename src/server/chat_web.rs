@@ -1081,7 +1081,7 @@ async fn run_inner(
                 state.audit.log(json!({"event":"web_revision_fact_plan","accepted":revision_plan.is_some(),"completion_tokens":output}));
                 if let Some(plan) = &mut revision_plan {
                     let shown = context["passages"].as_array().unwrap().len();
-                    plan.include_disclosed_collaboration(question, &passages[..shown]);
+                    plan.complete_disclosure_inventory(question, &passages[..shown]);
                     context["requested_facts"] = plan.prompt();
                     loop {
                         plan.mark_visible_declarants(context["passages"].as_array_mut().unwrap(), &passages);
@@ -1955,9 +1955,8 @@ async fn run_inner(
                             }
                         }
                         run_evidence.remember(&delivered, comparison);
-                        if let Some(id) = run_id.filter(|_| bounded_revision) {
-                            // A later inference failure can retry this turn. Its allowance
-                            // and its restorable passages survive together.
+                        if let Some(id) = run_id {
+                            // A failed inference can retry the turn after its read allowance was spent.
                             state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
                         }
                         for passage in delivered {
