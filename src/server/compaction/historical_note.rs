@@ -31,6 +31,26 @@ fn matches_source(text: &str, target: &str, required: bool) -> bool {
     seen || !required
 }
 
+// Server-run loops persist their short label. Browser-driven loops persist the full prompt.
+fn is_loop_continuation(question: &str, goal: &str) -> bool {
+    let Some((index, framed)) = question.strip_prefix("Loop turn ").and_then(|s| s.split_once(" of ")) else {
+        return false;
+    };
+    let Some((limit, _)) = framed.split_once('.') else {
+        return false;
+    };
+    let Ok(turn) = index.parse::<u64>() else { return false };
+    let total = match limit {
+        "unlimited" => None,
+        n => match n.parse::<u64>() {
+            Ok(n) => Some(n),
+            Err(_) => return false,
+        },
+    };
+    question == crate::server::loop_runner::loop_turn_stored(turn, total)
+        || question == crate::server::loop_runner::loop_turn_prompt(turn, total, goal)
+}
+
 impl<'a> HistoricalNote<'a> {
     /// Called on the blocking pool. Consult the current block list only after a
     /// source-specific saved excerpt is found. A historical read grants no new access.
@@ -63,9 +83,7 @@ impl<'a> HistoricalNote<'a> {
     }
 
     pub(in crate::server) fn for_reply(&self, question: &str, answer: &str, goal: &str) -> Option<&str> {
-        let continued = question.starts_with("Loop turn ")
-            && matches_source(goal, self.source, true)
-            && question.contains(&format!("Session goal: {goal}"));
+        let continued = matches_source(goal, self.source, true) && is_loop_continuation(question, goal);
         // Generated loop framing restricts the turn count. The operator's stored
         // goal, rather than that framing, owns any requested answer format.
         let q = if continued { goal } else { question }.to_ascii_lowercase();
@@ -134,11 +152,12 @@ mod tests {
         let goal = format!("Review wind from {source}.");
         assert!(note
             .for_reply(
-                &format!("Loop turn 1 of 1. Session goal: {goal}\nComplete only this turn."),
+                &crate::server::loop_runner::loop_turn_prompt(1, Some(1), &goal),
                 &answer,
                 &goal
             )
             .is_some());
+        assert!(note.for_reply("Loop turn 1 of 1.", &answer, &goal).is_some());
         for excluded in [
             "Repeat only the earlier quoted source passage.",
             "Return the earlier quoted source as JSON.",
