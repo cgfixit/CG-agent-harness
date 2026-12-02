@@ -39,7 +39,8 @@ the tab, persist run state under `loops/` and recheck the owner per turn.
 Reattach through `/api/loop/status` and `/api/loop/events/{run_id}`.
 Loops wait out a bounded rate-limit delay; a server run's failed turn
 retries after a doubling pause.
-Attachment and manual loops are browser-driven. Server loops wait up to
+Attachment and manual loops run in the browser. Each turn has its own `web.run_limits` counters.
+Server loops wait up to
 two hours for a busy model. Ordinary chat refuses busy immediately.
 Restart does not resume loops. To code from a goal use
 [goal staging](CODING_PIPELINE.md#94-stage-a-session-goal-as-a-coding-task).
