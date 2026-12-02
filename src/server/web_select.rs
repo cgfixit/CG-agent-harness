@@ -51,6 +51,8 @@ pub fn could_use_web(message: &str) -> bool {
 
 pub(super) const REVIEW_LISTING: &str = "Use web_select with decision read and a candidate id when its title and snippet match a primary source the question needs. Read that source before repeating the search. If the listing is ambiguous or lacks the source, make one focused search for the missing detail. If further search cannot help, select insufficient_signal. A listing alone does not support a factual answer.";
 
+pub(super) const SEARCHES_SPENT: &str = "No search attempts remain. If a read is available, use web_select to read a matching delivered candidate. You can skip a candidate or choose insufficient_signal if none can help. A listing alone does not support a factual answer.";
+
 /// The `web_select` tool offered beside a listing when typed selection is on.
 pub fn select_tool() -> Value {
     json!({"type":"function","function":{"name":"web_select","description":"Choose a candidate id from a delivered web_search listing or this active run's listed_candidates. Read a matching primary source before another search. Only choose read when the title and snippet identify a source relevant to a requested fact. If they are ambiguous, refine the search for a missing detail. decision read reads that one candidate's page; skip records that a candidate is not worth reading; insufficient_signal means no listed candidate can answer, which ends web use this turn: then answer with what you have and say what is missing. Plain chat ids expire after the turn. Loop ids expire with their run.","parameters":{"type":"object","properties":{"decision":{"type":"string","enum":["read","skip","insufficient_signal"]},"candidate":{"type":"string","maxLength":16}},"required":["decision"],"additionalProperties":false}}})

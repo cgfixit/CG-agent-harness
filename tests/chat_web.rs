@@ -4569,6 +4569,73 @@ async fn typed_selection_can_refine_after_reviewing_an_ambiguous_listing() {
     task.abort();
 }
 
+#[tokio::test]
+async fn the_last_typed_listing_keeps_its_candidates_and_a_fourth_search_is_refused() {
+    check_last_typed_listing(false).await;
+}
+
+#[tokio::test]
+async fn the_last_typed_listing_still_permits_a_read_of_a_delivered_candidate() {
+    check_last_typed_listing(true).await;
+}
+
+async fn check_last_typed_listing(read: bool) {
+    let (address, reads, task) = listing_fixture().await;
+    let model = common::start_mock_model().await;
+    let options = legacy_options()
+        .with("web.typed_selection", "true")
+        .with("web.run_limits.searches", "3")
+        .with("web.run_limits.reads", "3")
+        .with("web.chat_tool_calls", "6");
+    let s = listing_spawn(&model, address, options).await;
+    let rule = "http://google.fixture/*"; // DevSkim: ignore DS137138 because this fixture resolves only to loopback.
+    assert_eq!(s.post_json("/api/web/allow", json!({"url":rule})).await.0, 200);
+    let next_action = if read {
+        tool_call_reply("web_select", r#"{"decision":"read","candidate":"c3"}"#, "read")
+    } else {
+        tool_call_reply("web_search", r#"{"query":"fourth listing"}"#, "fourth")
+    };
+    model.set_reply(json!([
+        tool_call_reply("web_search", r#"{"query":"first listing"}"#, "first"),
+        tool_call_reply("web_search", r#"{"query":"second listing"}"#, "second"),
+        tool_call_reply("web_search", r#"{"query":"third listing"}"#, "third"),
+        next_action,
+        common::ok_reply("Finished.", 20, 6),
+    ]));
+    let (status, reply) = s
+        .post_json("/api/chat", json!({"message":"Search for the relevant record."}))
+        .await;
+    assert_eq!(status, 200);
+    let tools = reply["web_tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    for (index, tool) in tools.iter().take(3).enumerate() {
+        assert_eq!(tool["ok"], true);
+        let next = tool["result"]["next_step"].as_str().unwrap();
+        assert_eq!(next.contains("make one focused search"), index < 2);
+        assert_eq!(next.contains("No search attempts remain"), index == 2);
+        assert!(next.contains("insufficient_signal"));
+        assert!(tool["result"]["results"][0]["candidate"].is_string());
+    }
+    let model_requests = model.requests.lock().unwrap();
+    let last_listing = &model_requests[3];
+    assert_web_inventory_matches_request(last_listing);
+    let functions = last_listing["tools"].as_array().unwrap();
+    for name in ["web_search", "web_select"] {
+        assert!(functions.iter().any(|tool| tool["function"]["name"] == name));
+    }
+    if read {
+        assert_eq!(tools[2]["result"]["results"][0]["candidate"], "c3");
+        assert_eq!(tools[3]["tool"], "web_fetch");
+        assert_eq!(tools[3]["ok"], true);
+        assert_eq!(tools[3]["target"], tools[2]["result"]["results"][0]["url"]);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    } else {
+        assert_eq!(tools[3]["code"], "WEB_RUN_BUDGET");
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+    }
+    task.abort();
+}
+
 /// #1231 decision 1: a `web_select` that has the tool's shape but words its
 /// decision wrongly (a read naming no candidate) fails alone, and its valid
 /// sibling still reads. One whose arguments are not the tool's shape refuses

@@ -49,11 +49,10 @@ AI overviews, knowledge graphs and Tavily answers are excluded. Recognized
 a listing refuses it. Search sends only query and count, Firecrawl only a
 qualifying URL; neither receives the conversation.
 Opt-in typed selection (`web.typed_selection`) defers sibling searches after
-a delivered listing with candidate IDs; deferred calls consume tool slots, and
-search budget stays for a later round to refine an ambiguous listing. Active
-loops keep up to `result_reads.max_urls` recent candidate IDs (naming
-delivered URLs) across turns; plain chat IDs expire with the turn. Each read
-still checks current authority.
+delivering candidate IDs. Deferred calls consume tool slots; remaining searches
+can refine ambiguous listings. Once searches run out, listings offer selection or abstention
+when reads remain. Loops keep `result_reads.max_urls` recent IDs across turns;
+chat IDs expire each turn. Reads recheck authority.
 
 ### Read authority and fallback
 
