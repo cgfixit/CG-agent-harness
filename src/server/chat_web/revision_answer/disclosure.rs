@@ -235,11 +235,22 @@ fn doi_notice_pair(notice: &Passage, question: &str, shown: &[Passage]) -> bool 
     let mut targets = shown
         .iter()
         .filter(|p| p.start == 0 && same_record(p, notice))
-        .flat_map(|p| TARGET.captures_iter(&p.text));
+        .filter_map(|p| first_metadata(&p.text))
+        .flat_map(|line| TARGET.captures_iter(line));
     let Some(target) = targets.next() else {
         return false;
     };
-    let mut ids = ARTICLE.captures_iter(&original.text);
+    let Some(header) = first_metadata(&original.text) else {
+        return false;
+    };
+    if !header.starts_with("Authors ")
+        && !header.starts_with("Authors:")
+        && !header.starts_with("DOI ")
+        && !header.starts_with("DOI:")
+    {
+        return false;
+    }
+    let mut ids = ARTICLE.captures_iter(header);
     let Some(id) = ids.next() else {
         return false;
     };
@@ -248,6 +259,16 @@ fn doi_notice_pair(notice: &Passage, question: &str, shown: &[Passage]) -> bool 
         && target[1]
             .trim_end_matches('.')
             .eq_ignore_ascii_case(id[1].trim_end_matches('.'))
+}
+
+fn first_metadata(text: &str) -> Option<&str> {
+    let mut lines = text.lines().map(str::trim).filter(|s| !s.is_empty());
+    let first = lines.next()?;
+    if first.starts_with("Title: ") || first.starts_with("# ") {
+        lines.next()
+    } else {
+        Some(first)
+    }
 }
 
 #[cfg(test)]
@@ -312,7 +333,16 @@ mod tests {
         assert_eq!(fixed.quote, "now reads: “Avery is a director of the museum.");
         assert!(corrected_quote(&quote, "Read https://elsewhere.example/other", &shown).is_none());
         let mut wrong = shown;
-        wrong[0].text = "Authors A and B. DOI 10.1234/other.".into();
+        for other in [
+            "Authors A and B. DOI 10.1234/other.",
+            "Unrelated report.\nReferences\n1. Separate work. DOI 10.1234/harbor.",
+            "Title: Unrelated report\nBibliography\nAuthors A and B. DOI 10.1234/harbor.",
+        ] {
+            wrong[0].text = other.into();
+            assert!(corrected_quote(&quote, "", &wrong).is_none());
+        }
+        wrong[0].text = "DOI 10.1234/harbor.".into();
+        wrong[1].text = format!("References\n{text}");
         assert!(corrected_quote(&quote, "", &wrong).is_none());
     }
 }
