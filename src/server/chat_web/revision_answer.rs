@@ -52,7 +52,8 @@ pub(super) const INSTRUCTIONS: &str = concat!(
     "Each excerpt must be at most 600 characters. No edits, ellipses or paraphrases. ",
     "An excerpt may continue into an adjacent passage of the same source. Prefer the ID where it starts. ",
     "Keep journal and author actions separate and select the sentence that names the actor ",
-    "and states that actor's action. ",
+    "and states that actor's action. For the first discoverer, distinguish discovering the problem ",
+    "from reporting or correcting it. If the inspected passages do not identify the discoverer, use gap. ",
     "For affiliation_original choose the affiliation line from the original article. ",
     "For affiliation_correction choose the line identifying the change from the correction notice. ",
     "Use result cited for each of those two rows. For affiliation_addition_subject and ",
@@ -468,6 +469,19 @@ impl FactPlan {
                 continue;
             }
             match (&fact.kind, evidence) {
+                (FactKind::Fact, Some(FactEvidence::Gap))
+                    if !shown.is_empty() && first_discoverer_label(&fact.label, &self.question) =>
+                {
+                    let records = shown
+                        .iter()
+                        .map(|p| &p.url)
+                        .collect::<std::collections::HashSet<_>>()
+                        .len();
+                    let noun = if records == 1 { "record" } else { "records" };
+                    writeln!(reply, "I could not identify who first discovered the problem from the passages inspected across {records} source {noun}.\n")
+                        .expect("writing into a String");
+                    continue;
+                }
                 (FactKind::AffiliationAddition, evidence) => {
                     let next = answer
                         .as_ref()
@@ -605,6 +619,14 @@ impl FactPlan {
         }
         reply.trim_end().to_owned()
     }
+}
+
+fn first_discoverer_label(label: &str, question: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    (label.starts_with("who discovered ") && question.to_ascii_lowercase().contains("first discovered"))
+        || label.contains("first discoverer")
+        || label.contains("who first discovered")
+        || label.contains("who discovered it first")
 }
 
 pub(super) fn requests_disclosure(question: &str) -> bool {
@@ -914,6 +936,28 @@ mod tests {
             groups: vec![],
             score: 0.0,
         }
+    }
+
+    #[test]
+    fn discoverer_gaps_describe_inspected_passages_and_keep_positive_evidence() {
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"label":"Who first discovered the omission","kind":"fact"}]}"#,
+            "",
+        )
+        .unwrap();
+        let gap = r#"{"facts":[{"id":1,"result":"gap"}]}"#;
+        let text = "Ava Lee first discovered the omission during review.";
+        let sources = [passage(text, 0)];
+        assert!(plan.render(gap, &sources).contains("across 1 source record."));
+        let mut other = sources[0].clone();
+        other.url = "https://example.org/original".into();
+        assert!(plan
+            .render(gap, &[sources[0].clone(), other])
+            .contains("across 2 source records."));
+        assert!(!plan.render(gap, &[]).contains("from the passages inspected"));
+        let cited = serde_json::json!({"facts":[{"id":1,"result":"cited","excerpt":{"id":"S1","quote":text}}]});
+        assert!(plan.render(&cited.to_string(), &sources).contains(text));
+        assert!(!plan.render("{}", &sources).contains("from the passages inspected"));
     }
 
     #[test]

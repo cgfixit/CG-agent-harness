@@ -4304,6 +4304,15 @@ async fn run_limits_count_failed_and_repeated_calls_before_they_run() {
 /// refused, then the loop runs one tools-off answer turn and stops.
 #[tokio::test]
 async fn a_server_loop_run_spends_its_run_limits_across_turns() {
+    search_only_loop_final(false).await;
+}
+
+#[tokio::test]
+async fn search_only_revision_reports_no_read_before_drawing_conclusions() {
+    search_only_loop_final(true).await;
+}
+
+async fn search_only_loop_final(revision: bool) {
     let (address, _reads, task) = listing_fixture().await;
     let synthesized = Arc::new(AtomicBool::new(false));
     let saw = synthesized.clone();
@@ -4328,7 +4337,11 @@ async fn a_server_loop_run_spends_its_run_limits_across_turns() {
                         common::ok_reply("Final answer from the evidence already gathered.", 10, 3)
                     } else if results.is_empty() {
                         let call = ("web_search", r#"{"query":"listed page"}"#);
-                        tool_batch(&[call, call])
+                        if revision {
+                            tool_batch(&[call])
+                        } else {
+                            tool_batch(&[call, call])
+                        }
                     } else {
                         common::ok_reply("Noted.", 10, 3)
                     })
@@ -4344,7 +4357,10 @@ async fn a_server_loop_run_spends_its_run_limits_across_turns() {
         requests: Arc::default(),
         delay_ms: Arc::default(),
     };
-    let s = listing_spawn(&model, address, legacy_options().with("web.run_limits.searches", "1")).await;
+    let options = legacy_options()
+        .with("web.run_limits.searches", "1")
+        .with("web.typed_selection", if revision { "true" } else { "false" });
+    let s = listing_spawn(&model, address, options).await;
     let search_rule = "http://google.fixture/*"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
     assert_eq!(s.post_json("/api/web/allow", json!({"url":search_rule})).await.0, 200);
     let (_, session) = s.post_json("/api/sessions", json!({"title":"loop"})).await;
@@ -4352,7 +4368,7 @@ async fn a_server_loop_run_spends_its_run_limits_across_turns() {
     let (status, goal) = s
         .post_json(
             &format!("/api/sessions/{sid}/goal"),
-            json!({"goal":"find the listed page"}),
+            json!({"goal":if revision {"Compare the original article and its correction. Who first discovered the error?"} else {"find the listed page"}}),
         )
         .await;
     assert_eq!(status, 200, "{goal}");
@@ -4377,21 +4393,33 @@ async fn a_server_loop_run_spends_its_run_limits_across_turns() {
     assert_eq!(run["reason"], "web budget spent (web.run_limits.searches)", "{run}");
     assert_eq!(run["stats"]["tool_failures"], 0, "{run}");
     assert!(synthesized.load(Ordering::SeqCst), "turn 2 received no tools");
+    if revision {
+        let (_, session) = s.get_json(&format!("/api/sessions/{sid}")).await;
+        assert_eq!(
+            session["messages"].as_array().unwrap().last().unwrap()["content"],
+            "No source passages were read for this run. I cannot verify the requested facts from the records."
+        );
+        assert!(!s.audit_log().contains("web_revision_fact_plan"));
+    }
     let audit = s.audit_log();
     let refusals: Vec<Value> = audit
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|line| line["event"] == "web_run_budget")
         .collect();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    assert_eq!(
-        (
-            &refusals[0]["kind"],
-            &refusals[0]["server_run"],
-            &refusals[0]["loop_turn"]
-        ),
-        (&json!("searches"), &json!(true), &json!(true))
-    );
+    if revision {
+        assert!(refusals.is_empty());
+    } else {
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert_eq!(
+            (
+                &refusals[0]["kind"],
+                &refusals[0]["server_run"],
+                &refusals[0]["loop_turn"]
+            ),
+            (&json!("searches"), &json!(true), &json!(true))
+        );
+    }
     assert_eq!(
         audit.matches(r#""event":"web_search_sent""#).count() + audit.matches(r#""event": "web_search_sent""#).count(),
         1,

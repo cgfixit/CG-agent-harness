@@ -1354,7 +1354,13 @@ async fn run_inner(
                 // The fitted passages are a prefix. In this tools-off turn
                 // their order cannot change, so the visible S identifiers stay bound.
                 reply.body_text = revision_plan.as_ref().map_or_else(
-                    || revision_answer::PLAN_UNAVAILABLE.into(),
+                    || {
+                        if run_evidence.receipts.is_empty() {
+                            "No source passages were read for this run. I cannot verify the requested facts from the records.".into()
+                        } else {
+                            revision_answer::PLAN_UNAVAILABLE.into()
+                        }
+                    },
                     |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
                 );
             }
