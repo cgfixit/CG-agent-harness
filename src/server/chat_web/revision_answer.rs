@@ -470,6 +470,17 @@ impl FactPlan {
                 continue;
             }
             let label = fact.label.to_ascii_lowercase();
+            if let Some(notice) = journal_notice::url_record(&label).filter(|_| fact.kind == FactKind::Fact) {
+                if let Some((id, url)) = evidence
+                    .as_ref()
+                    .and_then(|_| journal_notice::edition_url(notice, &self.question, shown))
+                {
+                    writeln!(reply, "Source [S{id}] {url}\n").expect("writing into a String");
+                } else {
+                    reply.push_str("Unresolved in the retrieved evidence.\n\n");
+                }
+                continue;
+            }
             if let Some(notice) =
                 journal_notice::issue_record(&label).filter(|_| evidence.is_some() && fact.kind == FactKind::Fact)
             {
@@ -976,6 +987,34 @@ mod tests {
             groups: vec![],
             score: 0.0,
         }
+    }
+
+    #[test]
+    fn url_fields_use_only_the_requested_editions_displayed_source_metadata() {
+        let question = "Give both URLs for the correction to The seasonal migration of garden birds.";
+        let mut original = passage("Read https://other.example/archive for a different article.", 0);
+        original.title = "The seasonal migration of garden birds".into();
+        original.url = "https://example.org/article?view=full".into();
+        let mut notice = passage("The authors corrected the affiliation.", 0);
+        notice.title = format!("Correction: {}", original.title);
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"label":"Original article’s URL","kind":"fact"},{"label":"URL of the correction","kind":"fact"}]}"#,
+            question,
+        ).unwrap();
+        let response = r#"{"facts":[{"id":1,"result":"cited","excerpt":{"id":"S1","quote":"https://other.example/archive"}},{"id":2,"result":"gap"}]}"#;
+        let both = plan.render(response, &[notice.clone(), original.clone()]);
+        assert!(both.contains(&format!("Original article’s URL**\n\nSource [S2] {}", original.url)));
+        assert!(both.contains(&format!("URL of the correction**\n\nSource [S1] {}", notice.url)));
+        assert!(!both.contains("other.example"));
+        notice.title = "Correction: An unrelated article".into();
+        assert!(plan
+            .render(response, &[original.clone(), notice])
+            .contains("URL of the correction**\n\nUnresolved"));
+        assert!(plan.render(response, &[]).matches("Unresolved").count() == 2);
+        let mut conflicting = original.clone();
+        conflicting.content_hash = "other-snapshot".into();
+        assert!(!plan.render(response, &[original, conflicting]).contains("Source ["));
+        assert!(journal_notice::url_record("url of the original article dataset").is_none());
     }
 
     #[test]

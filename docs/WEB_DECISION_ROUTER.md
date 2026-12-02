@@ -89,9 +89,8 @@ carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_
 [Evidence selection](../src/server/chat_web/evidence.rs) uses focused BM25
 queries. Reads return three passages maximum. Multi-page ranking keeps two per page.
 Receipts cover complete passages. Markdown headings end dated-revision continuations.
-For an exact quote crossing two shown adjacent passages of one source snapshot,
-the revision verifier binds both passages in document order even if the model
-named the ending passage. Revision synthesis uses only displayed passage IDs.
+Revision quotes may cross adjacent displayed passages of one snapshot in either selection order.
+Each requested edition URL comes from its identified displayed source.
 Omitted `refresh` favors fresh goal cache. Other reads refresh.
 `true` refreshes once per page per turn. `false` permits policy-checked reuse.
 [Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) distinguishes `cached-passages` tool results from `restored-passages` shown in the goal context.

@@ -20,12 +20,20 @@ fn consecutive<'a>(first: &'a Passage, shown: &'a [Passage]) -> Vec<&'a Passage>
 }
 
 pub(super) fn issue_record(label: &str) -> Option<bool> {
+    edition_label(label, &["issue", "date"])
+}
+
+pub(super) fn url_record(label: &str) -> Option<bool> {
+    edition_label(label, &["url"])
+}
+
+fn edition_label(label: &str, field: &[&str]) -> Option<bool> {
     let mut words = label.trim_end_matches(['?', '.', ':']).split_whitespace().map(|word| {
         word.strip_suffix("'s")
             .or_else(|| word.strip_suffix("’s"))
             .unwrap_or(word)
     });
-    if !words.clone().any(|w| w == "issue") || !words.clone().any(|w| w == "date") {
+    if !field.iter().all(|term| words.clone().any(|w| w == *term)) {
         return None;
     }
     let original = words.clone().any(|w| w == "original");
@@ -34,22 +42,21 @@ pub(super) fn issue_record(label: &str) -> Option<bool> {
         .any(|w| matches!(w, "notice" | "correction" | "erratum" | "addendum"));
     (original != notice
         && words.all(|w| {
-            matches!(
-                w,
-                "the"
-                    | "of"
-                    | "issue"
-                    | "date"
-                    | "original"
-                    | "article"
-                    | "paper"
-                    | "journal"
-                    | "publication"
-                    | "notice"
-                    | "correction"
-                    | "erratum"
-                    | "addendum"
-            )
+            field.contains(&w)
+                || matches!(
+                    w,
+                    "the"
+                        | "of"
+                        | "original"
+                        | "article"
+                        | "paper"
+                        | "journal"
+                        | "publication"
+                        | "notice"
+                        | "correction"
+                        | "erratum"
+                        | "addendum"
+                )
         }))
     .then_some(notice)
 }
@@ -76,6 +83,17 @@ fn requested_edition(source: &Passage, question: &str, shown: &[Passage]) -> boo
         }
     }
     urls.is_empty() && record_by_title(question, shown, notice).is_some_and(|target| same_record(target, source))
+}
+
+/// The URL is source metadata. Never copy a model-supplied link or a link inside body text.
+pub(super) fn edition_url<'a>(notice: bool, question: &str, shown: &'a [Passage]) -> Option<(usize, &'a str)> {
+    let mut candidates = shown.iter().enumerate().filter(|(_, p)| {
+        !p.content_hash.is_empty() && notice_role(p) == notice && requested_edition(p, question, shown)
+    });
+    let (index, source) = candidates.next()?;
+    candidates
+        .all(|(_, p)| same_record(source, p))
+        .then_some((index + 1, source.url.as_str()))
 }
 
 fn explicit_fields_agree(source: &Passage, field: &str, shown: &[Passage]) -> bool {
