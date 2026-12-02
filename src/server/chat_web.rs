@@ -1953,9 +1953,8 @@ async fn run_inner(
                             }
                         }
                         run_evidence.remember(&delivered, comparison);
-                        if let Some(id) = run_id.filter(|_| bounded_revision) {
-                            // A later inference failure can retry this turn. Its allowance
-                            // and its restorable passages survive together.
+                        if let Some(id) = run_id {
+                            // A failed inference can retry the turn after its read allowance was spent.
                             state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
                         }
                         for passage in delivered {
