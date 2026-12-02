@@ -231,7 +231,7 @@ as untrusted history. `compaction.summary_max_tokens` ships 2048 (768 if
 absent). Summary failures preserve history and calibration.
 Within-budget uncompacted fallback reports `compaction_skipped`.
 
-Historical source notes display saved assistant wording separately. Removing the ledger entry or blocking its URL suppresses the note. Viewing grants no read authority.
+Historical source notes display earlier assistant wording. Removing the ledger entry or blocking its URL suppresses display. Viewing grants no read authority.
 
 The hard limit reserves one reply for resolved Ollama with explicit
 `reasoning_effort: none` and two otherwise. Counting includes dynamic turn
