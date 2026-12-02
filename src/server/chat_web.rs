@@ -1825,7 +1825,12 @@ async fn run_inner(
             let result = match result {
                 Ok(mut result) => {
                     if name == "web_fetch" {
-                        let delivered = evidence::delivered(&mut result, selected);
+                        let bounded_revision = comparison.is_some_and(evidence::Comparison::uses_verbatim_answer);
+                        let delivered = if bounded_revision {
+                            run_evidence.revision_passages.deliver(&mut result, selected)
+                        } else {
+                            evidence::delivered(&mut result, selected)
+                        };
                         evidence_changed |= delivered.iter().any(|p| !passages.iter().any(|old| old.id == p.id));
                         if let (Some(url), Some(hash)) = (result["url"].as_str(), result["content_hash"].as_str()) {
                             if passages.iter().any(|old| old.url == url && old.content_hash != hash) {
@@ -1841,6 +1846,11 @@ async fn run_inner(
                             }
                         }
                         run_evidence.remember(&delivered, comparison);
+                        if let Some(id) = run_id.filter(|_| bounded_revision) {
+                            // A later inference failure can retry this turn. Its allowance
+                            // and its restorable passages survive together.
+                            state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
+                        }
                         for passage in delivered {
                             if !passages.iter().any(|p| p.id == passage.id) {
                                 passages.push(passage);

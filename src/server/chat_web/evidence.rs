@@ -1,4 +1,6 @@
 //! Active-goal references reuse the existing authorized cache, never a second corpus.
+mod revision_passages;
+use revision_passages::{set_receipts, RevisionPassages};
 use serde_json::{json, Value};
 
 use crate::common::{audit::Audit, errors::Result};
@@ -28,6 +30,7 @@ struct RetainedPassage {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RunEvidence {
     pub receipts: Vec<Receipt>,
+    pub(super) revision_passages: RevisionPassages,
     pub queries: Vec<String>,
     pub packet: Option<Value>,
     /// Exact URLs this run's search listings returned, when
@@ -559,10 +562,7 @@ pub(super) async fn read<'a>(
 pub(super) fn delivered(result: &mut Value, selected: Vec<Passage>) -> Vec<Passage> {
     let text = result["text"].as_str().unwrap_or("");
     let selected: Vec<_> = selected.into_iter().filter(|p| text.contains(&p.text)).collect();
-    result["receipts"] = json!(selected
-        .iter()
-        .map(|p| json!({"id":p.id,"start":p.start,"end":p.end}))
-        .collect::<Vec<_>>());
+    set_receipts(result, &selected);
     selected
 }
 
@@ -591,6 +591,48 @@ mod tests {
             "last_modified": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn revision_reads_charge_distinct_whole_spans_across_rereads_and_cache_versions() {
+        let page = |url: &str, marker: &str| {
+            let text: String = (0..5)
+                .map(|i| revision_chunk(&format!("Section {i} {marker}"), "\n"))
+                .collect();
+            passages(&revision_page(url, text), &crate::server::web_policy::Policy::empty())
+        };
+        let original = page("https://journal.example/article", "old");
+        let notice = page("https://journal.example/correction", "notice");
+        let mut ledger = RevisionPassages::default();
+        let mut send = |spans: &[Passage], text: String| {
+            let mut result = json!({"text":text,"notice":"untrusted selected source","receipts":[]});
+            let retained = ledger.deliver(&mut result, spans.to_vec());
+            assert_eq!(
+                result["text"],
+                retained
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            );
+            assert_eq!(result["receipts"].as_array().unwrap().len(), retained.len());
+            retained.iter().map(|p| p.id.clone()).collect::<Vec<_>>()
+        };
+        let joined = |spans: &[Passage]| spans.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        // A cut second passage must neither leak a prefix nor spend the next slot.
+        assert_eq!(
+            send(&original[..2], format!("{}\n\nSection", original[0].text)),
+            [original[0].id.clone()]
+        );
+        assert_eq!(send(&original[..3], joined(&original[..3])).len(), 3);
+        assert_eq!(send(&notice[..3], joined(&notice[..3])).len(), 3);
+        let reread = [original[0].clone(), original[3].clone(), original[4].clone()];
+        assert_eq!(send(&reread, joined(&reread)), [original[0].id.clone()]);
+        let refreshed = page(&original[0].url, "new");
+        assert!(send(&refreshed[..3], joined(&refreshed[..3])).is_empty());
+        let third = page("https://journal.example/other", "third");
+        assert!(send(&third[..3], joined(&third[..3])).is_empty());
+        assert_eq!(send(&notice[..3], joined(&notice[..3])).len(), 3);
     }
 
     #[test]
