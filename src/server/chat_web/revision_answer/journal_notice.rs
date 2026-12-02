@@ -751,6 +751,40 @@ mod tests {
     }
 
     #[test]
+    fn listed_addition_normalizes_only_blank_padding_and_renders_source_bytes() {
+        let statement = "For author Ada Lee, additional affiliation is added.";
+        let source = format!(
+            "{statement}\n\nPrevious affiliation was:\n\n1 Old lab\n\nCorrected affiliation for Ada Lee: \n\n \n1 Old lab, 2 New lab"
+        );
+        let mut notice = passage(&format!("{source}\n"), 0);
+        notice.title = "Erratum: The measurements".into();
+        let plan = super::super::FactPlan::parse(
+            r#"{"facts":[{"label":"Full name of affected author","kind":"fact"},{"label":"Missing affiliation","kind":"fact"}]}"#,
+            "What affiliation was missing? See https://example.org/notice.",
+        ).unwrap();
+        let answer = |value: &str, id: &str| {
+            serde_json::json!({"facts":[
+                {"id":1,"result":"cited","excerpt":{"id":"S1","quote":statement}},
+                {"id":2,"result":"cited","excerpt":{"id":id,"quote":value}}
+            ]})
+            .to_string()
+        };
+        let model = "Corrected affiliation for Ada Lee: \n \n \n1 Old lab, 2 New lab";
+        assert!(plan
+            .render(&answer(model, "S1"), &[notice.clone()])
+            .contains("1 Old lab, 2 New lab"));
+        for (value, id) in [
+            (model.replace("New lab", "Different lab"), "S1"),
+            (model.replace("Ada Lee", "Nora Fox"), "S1"),
+            (model.into(), "S2"),
+        ] {
+            assert!(plan
+                .render(&answer(&value, id), &[notice.clone()])
+                .ends_with("Unresolved in the retrieved evidence."));
+        }
+    }
+
+    #[test]
     fn numbered_addition_binds_every_author_to_the_added_institution_in_one_notice() {
         let question = "From https://example.org/notice give every author who gained the added affiliation.";
         let marker = "1. Affiliation #5 was added as shown below:";
