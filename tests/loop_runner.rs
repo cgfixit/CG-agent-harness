@@ -185,25 +185,33 @@ async fn late_cancellation_preserves_chat_and_loop_usage() {
 
 #[tokio::test]
 async fn dropping_chat_handler_preserves_completed_usage() {
-    let (s, checking, mock) = window_check_fixture().await;
-    let sid = session_with_goal(&s).await;
-    // HTTP/2 RST_STREAM drops a pending handler instead of calling /chat/cancel.
-    let chat = tokio::spawn(cgagentharness::server::routes::core::chat(
-        axum::extract::State(s.state.clone()),
-        axum::extract::ConnectInfo(s.addr),
-        None,
-        axum::http::HeaderMap::new(),
-        cgagentharness::server::schemas::ValidJson(
-            serde_json::from_value(json!({"message":"private request", "session_id":sid})).unwrap(),
-        ),
-    ));
-    tokio::time::timeout(std::time::Duration::from_secs(5), checking.notified())
-        .await
-        .unwrap();
-    chat.abort();
-    assert!(chat.await.expect_err("handler was dropped").is_cancelled());
-    assert_cancelled_spend(&s, &sid, "chat").await;
-    mock.abort();
+    for loop_turn in [false, true] {
+        let (s, checking, mock) = window_check_fixture().await;
+        let sid = session_with_goal(&s).await;
+        // HTTP/2 RST_STREAM drops a pending handler instead of calling /chat/cancel.
+        let chat = tokio::spawn(cgagentharness::server::routes::core::chat(
+            axum::extract::State(s.state.clone()),
+            axum::extract::ConnectInfo(s.addr),
+            None,
+            axum::http::HeaderMap::new(),
+            cgagentharness::server::schemas::ValidJson(
+                serde_json::from_value(json!({"message":"private request", "session_id":sid, "loop":loop_turn}))
+                    .unwrap(),
+            ),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(5), checking.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            s.state.loop_inflight.lock().unwrap().is_empty(),
+            !loop_turn,
+            "the handler keeps its loop claim while checking the completed reply's context window"
+        );
+        chat.abort();
+        assert!(chat.await.expect_err("handler was dropped").is_cancelled());
+        assert_cancelled_spend(&s, &sid, if loop_turn { "loop" } else { "chat" }).await;
+        mock.abort();
+    }
 }
 
 #[tokio::test]

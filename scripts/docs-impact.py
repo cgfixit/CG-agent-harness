@@ -128,7 +128,7 @@ def change_fingerprints(base, head, paths):
     return hashlib.sha256(b"\n".join(kept)).hexdigest(), hashlib.sha256(exact).hexdigest()
 
 
-def review_plan(base, head):
+def review_plan(base, head, *, history_head=None):
     paths = git("diff", "--no-renames", "--name-only", "-z", base, head).decode().split("\0")
     affected = {}
     for path in filter(None, paths):
@@ -154,7 +154,7 @@ def review_plan(base, head):
     # lists every PR commit and ends with GitHub's Co-authored-by paragraph,
     # where git parses no Docs-Impact trailer.
     trailers = [
-        line for line in git("log", "--format=%B", f"{base}..{head}").decode().splitlines()
+        line for line in git("log", "--format=%B", f"{base}..{history_head or head}").decode().splitlines()
         if line.startswith("Docs-Impact: ")
     ]
     pending, fingerprints = {}, {}
@@ -188,18 +188,44 @@ def review_steps(base, head, each_commit):
     return list(zip([base, *commits], commits))
 
 
+def warn_uncommitted():
+    paths = {
+        path
+        for diff in (git("diff", "--cached", "--no-renames", "--name-only", "-z"),
+                     git("diff", "--no-renames", "--name-only", "-z"),
+                     git("ls-files", "--others", "--exclude-standard", "-z"))
+        for path in diff.decode().split("\0")
+    }
+    guides = {f"docs/{name}.md" for name in OWNERS}
+    owned = sorted(path for path in paths if path == CONFIG or path in guides or guides_for(path))
+    if owned:
+        print(f"Docs impact warning: committed check excludes uncommitted changes to {json.dumps(owned)}. "
+              "Stage the intended changes and rerun with --staged.", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="origin/main")
-    parser.add_argument("--head", default="HEAD")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--head", help="check this committed ref (default: HEAD)")
+    target.add_argument("--staged", action="store_true", help="check the branch diff including the Git index")
     parser.add_argument("--each-commit", action="store_true",
                         help="judge each first-parent commit of base..head on its own: a merge-queue "
                              "candidate stacks one squash commit per queued pull request")
     args = parser.parse_args()
-    base = git("merge-base", args.base, args.head).decode().strip()
+    if args.staged and args.each_commit:
+        parser.error("--staged and --each-commit cannot be combined")
+    if not args.staged and args.head is None:
+        warn_uncommitted()
+    head = args.head or "HEAD"
+    base = git("merge-base", args.base, head).decode().strip()
+    if args.staged:
+        steps = [(base, git("write-tree").decode().strip())]
+    else:
+        steps = review_steps(base, head, args.each_commit)
     failed = False
-    for step_base, step_head in review_steps(base, args.head, args.each_commit):
-        pending, fingerprints = review_plan(step_base, step_head)
+    for step_base, step_head in steps:
+        pending, fingerprints = review_plan(step_base, step_head, history_head=head if args.staged else None)
         for guide, paths in pending.items():
             failed = True
             where = f" in {step_head[:12]}" if args.each_commit else ""
