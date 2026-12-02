@@ -450,7 +450,7 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
                                 && passage.start < ranked.start
                                 && ranked.start <= begin
                                 && finish <= ranked.end
-                                && !super::revision_answer::mentions_collaboration(
+                                && !super::revision_answer::mentions_relationship(
                                     &text[finish..ranked.end].to_ascii_lowercase(),
                                 )
                             {
@@ -903,6 +903,14 @@ mod tests {
             (
                 "The journal asked the authors to update their disclosures.",
                 " Rowan collaborated with the library.",
+            ),
+            (
+                "The journal asked the authors to update their disclosures.",
+                " Rowan worked with the library on a separate survey.",
+            ),
+            (
+                "The journal asked the authors to update their disclosures.",
+                " Rowan has a partnership with the library.",
             ),
         ] {
             let source = format!(
