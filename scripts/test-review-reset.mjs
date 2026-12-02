@@ -15,8 +15,12 @@ const node = id => {
   if (!nodes.has(id)) nodes.set(id, {value:'', files:[], textContent:'', close(){this.open=false;}, replaceChildren(){this.textContent='';}, addEventListener(event, handler){this[event]=handler;}});
   return nodes.get(id);
 };
+const createElement = tagName => ({
+  tagName, children:[], textContent:'',
+  appendChild(child){this.children.push(child);},
+});
 const context = vm.createContext({
-  document:{getElementById:node}, $:node, window:{}, TextEncoder,
+  document:{getElementById:node, createElement}, $:node, window:{}, TextEncoder,
   can:()=>true, setCaps(){},
   stream:node('stream'), hAuthLogout:node('logout'), CSRF_TOKEN:'fixture',
   reviewRevision:0, sessionRevision:1, netconnectRevision:0, sessionClearing:false, agentWatchGeneration:0,
@@ -34,6 +38,7 @@ const context = vm.createContext({
   api:async(...args)=>{calls.push(args);return context.respond(...args);},
 });
 vm.runInContext([
+  source('function renderWebCoverage(', '/* ── API ── */'),
   source('let notesViewRevision =', 'async function withNotesDialog('),
   source('function setCurrentSession(', 'let promptHistory ='),
   source('let sessionTokenRevision =', 'async function refreshStatus()'),
@@ -127,13 +132,32 @@ context.respond=path=>{researchStarted.resolve(path);return researchPoll.promise
 const researching=context.watchResearchJob('rjob');
 assert.equal(await researchStarted.promise,'/api/web/research/jobs/rjob','the deferred research response must be in flight');
 messages.length=0;context.resetAccountView();
-researchPoll.resolve({status:'finished',question:'old question',result:{model:'old-account-model',answer:{supported:[{text:'old account claim',citations:[]}]},passages:[],warnings:[]}});
+researchPoll.resolve({status:'finished',question:'old question',result:{model:'old-account-model',answer:{supported:[{text:'old account claim',citations:[]}]},passages:[],warnings:[],usage:{calls:[{phase:'synthesis'}]}}});
 await researching;
 assert.deepEqual(messages.filter(m=>/old|research/.test(String(m))),[],'an account reset drops the old account research reply');
-// Positive control: without a reset the same reply renders.
-context.respond=()=>({status:'finished',question:'q',result:{model:'same-account-model',answer:{},passages:[],warnings:[]}});
+// A current synthesized reply renders its model, citation, sources and coverage.
+context.respond=()=>({status:'finished',question:'q',result:{
+  model:'same-account-model',
+  answer:{supported:[{text:'current claim',citations:[{id:'S1',quote:'exact source'}]}]},
+  passages:[{id:'S1',url:'https://example.com/',text:'exact source'}],warnings:[],
+  usage:{calls:[{phase:'planner'},{phase:'synthesis'}]},
+}});
 messages.length=0;await context.watchResearchJob('rjob');
-assert.ok(messages.includes('research answered by same-account-model'),'a current research reply still renders: '+JSON.stringify(messages));
+assert.ok(messages.includes('Research synthesis model same-account-model'));
+assert.ok(messages.includes('supported\ncurrent claim\n[S1] “exact source”'));
+assert.ok(messages.some(m=>m?.children?.[0]?.textContent==='Sources and original extracts (1)'));
+assert.ok(messages.some(m=>m?.children?.[0]?.textContent?.startsWith('0 pages read')));
+assert.ok(!messages.some(m=>String(m).includes('monitoring paused')));
+
+// A provider refusal still renders its warning and attributes no synthesis.
+context.respond=()=>({status:'finished',question:'q',result:{
+  model:'configured-model',answer:{missing:[]},passages:[],warnings:['WEB_SEARCH_KEY_MISSING'],
+  usage:{calls:[]},
+}});
+messages.length=0;await context.watchResearchJob('rjob');
+assert.ok(messages.includes('Warnings: WEB_SEARCH_KEY_MISSING'));
+assert.ok(!messages.some(m=>/configured-model|^Missing:|monitoring paused/.test(String(m))));
+assert.ok(messages.some(m=>m?.children?.[0]?.textContent==='Sources and original extracts (0)'));
 
 // Positive controls: fresh visible review and explicit approval still work.
 context.respond=()=>proposal;await context.runSlash('/soul review proposal');
