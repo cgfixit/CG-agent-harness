@@ -821,12 +821,15 @@ pub async fn run_stream(
             result.unwrap_or_else(|_| Err(error("WEB_TIMEOUT", "chat web turn deadline exceeded"))),
     };
     result.map_err(|failure| {
-        if failure.code == "WEB_REVISION_USAGE" {
-            let overrun = failure.details["completion_tokens"].as_u64().unwrap_or(0);
-            known_completion_tokens = known_completion_tokens.saturating_add(overrun);
+        if failure.code == "WEB_REVISION_USAGE"
+            || failure.details["think_leak"] == true && failure.details.get("usage_reported").is_some()
+        {
+            let input = failure.details["prompt_tokens"].as_u64();
+            let output = failure.details["completion_tokens"].as_u64();
+            known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
             if let Some(tokens) = &mut usage {
-                tokens.input_tokens = None;
-                tokens.output_tokens = tokens.output_tokens.map(|sum| sum.saturating_add(overrun));
+                tokens.input_tokens = tokens.input_tokens.zip(input).map(|(sum, n)| sum.saturating_add(n));
+                tokens.output_tokens = tokens.output_tokens.zip(output).map(|(sum, n)| sum.saturating_add(n));
             }
         }
         match usage {

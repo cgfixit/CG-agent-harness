@@ -744,10 +744,15 @@ async fn run_turns(
     let mut last_reply: Option<String> = None;
     let mut busy_retries: u32 = 0;
     loop {
-        let (mut run, user, synthesis) = {
+        let (mut run, user, synthesis, revision_started) = {
             let runs = state.loops.runs.lock().unwrap_or_else(|p| p.into_inner());
             let Some(entry) = runs.get(&run_id) else { return };
-            (entry.run.clone(), entry.user.clone(), entry.synthesis())
+            (
+                entry.run.clone(),
+                entry.user.clone(),
+                entry.synthesis(),
+                entry.revision_budget.is_some(),
+            )
         };
         if cancel.is_cancelled() {
             finish(
@@ -863,6 +868,7 @@ async fn run_turns(
             goal: &run.goal,
             sign_ins,
             web_synthesis: synthesis.is_some(),
+            revision_started,
             revision_completion_cap: matches!(
                 synthesis,
                 Some(WebSynthesis::ReportedDone | WebSynthesis::CompletionReserve)

@@ -84,7 +84,11 @@ impl Budget {
                     .detail("completion_tokens", serde_json::json!(used)),
             );
         }
-        result
+        if tools.is_empty() {
+            result
+        } else {
+            result.and_then(crate::llm::openai_chat::check_tool_reply)
+        }
     }
 }
 

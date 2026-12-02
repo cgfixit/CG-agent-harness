@@ -1030,6 +1030,7 @@ pub(crate) struct LoopTurn<'a> {
     pub goal: &'a str,
     pub sign_ins: Option<u64>,
     pub web_synthesis: bool,
+    pub revision_started: bool,
     /// Remaining aggregate completion budget for the optional post-GOAL_DONE revision turn.
     pub revision_completion_cap: Option<u64>,
     pub stop: &'a tokio_util::sync::CancellationToken,
@@ -1126,7 +1127,8 @@ pub(crate) async fn chat_inner(
     // even though its prompt and request offer no web tools.
     let web_turn = chat_web_mode.enabled() && !offer_gated;
     let revision_completion_cap = loop_turn.as_ref().and_then(|turn| turn.revision_completion_cap);
-    if revision_completion_cap.is_some() && !web_turn {
+    let revision_started = loop_turn.as_ref().is_some_and(|turn| turn.revision_started);
+    if (revision_completion_cap.is_some() || revision_started) && !web_turn {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "WEB_CANCELLED",
