@@ -437,7 +437,10 @@ mod tests {
                 if native { 5 } else { 3 }
             )));
             assert!(!block.contains("Original article") && !block.contains("Unresolved"));
-            assert!(rendered.contains("**9. who first discovered the omission**\n\nUnresolved"));
+            assert!(rendered.contains(concat!(
+                "**9. who first discovered the omission**\n\n",
+                "I could not identify who first discovered the problem from the passages inspected across 2 source records."
+            )));
             assert!(rendered.contains("**11. correction article citation**\n\n> Correction article record."));
             assert_eq!(
                 rendered.contains("leaves the correcting actor unverified"),
