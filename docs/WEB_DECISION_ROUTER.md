@@ -118,7 +118,7 @@ Budgets reserve room for offered tools (including opt-in `web_select`), a reply,
 restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
 Truncated digests keep passages. Discoverer gaps distinguish inspected passages from unread records.
-Signer rows select unique spans or quote separate attribution.
+Signer rows select unique spans or quote separate attribution. Notice salary needs the same author’s update and payer. Corrected quotations retain publisher framing.
 Chronology requests retain both publication-date rows; full inventories report
 missing dates without discarding facts. Before-and-after claims quote both records.
 Typed publication-correction loops admit three distinct whole passages per URL, six overall, including

@@ -1078,7 +1078,7 @@ async fn run_inner(
                 state.audit.log(json!({"event":"web_revision_fact_plan","accepted":revision_plan.is_some(),"completion_tokens":output}));
                 if let Some(plan) = &mut revision_plan {
                     let shown = context["passages"].as_array().unwrap().len();
-                    plan.include_disclosed_collaboration(question, &passages[..shown]);
+                    plan.complete_disclosure_inventory(question, &passages[..shown]);
                     context["requested_facts"] = plan.prompt();
                     loop {
                         plan.mark_visible_declarants(context["passages"].as_array_mut().unwrap(), &passages);
