@@ -127,8 +127,9 @@ restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a
 A truncated digest keeps passages. Opt-in correction answers show quotes or gaps.
 Signer rows select unique spans or quote separate attribution.
 Chronology requests retain both publication-date rows; full inventories report
-missing dates without discarding facts. Affiliation changes require matching
-original/correction sources. Planning and synthesis share the reply cap.
+missing dates without discarding facts. A matching notice can establish an
+affiliation addition for one or more named people. Before-and-after claims
+require quotations from both records. Planning and synthesis share the reply cap.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
 reserve one answer turn within their caps. See [config](../assets/config.default.yaml) for `when_asked` and
