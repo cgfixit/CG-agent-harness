@@ -12,11 +12,11 @@ Standalone `/web research` runs separately.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
-Opt-in typed revision comparisons retain dates and requested probabilities.
-Disclosures can retain a complete collaboration sentence (600 characters maximum)
-with nearby actor and capacity context in one passage. Restore requires the
-delivered offsets and permitted snapshot. Revision answers can select exact date
-lines. Other dated revisions can continue split sentences.
+Opt-in revision comparisons retain publication dates, requested issue dates and
+requested probabilities. Disclosures can retain a complete collaboration sentence
+(600 characters maximum) with nearby actor and capacity context. Restore checks
+delivered offsets and snapshot permission. Revision answers can select exact
+date lines. Other dated revisions can continue split sentences.
 
 ## Behavior and limits
 

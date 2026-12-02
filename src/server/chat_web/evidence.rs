@@ -167,6 +167,7 @@ pub(super) struct Comparison<'a> {
     event: Option<&'a str>,
     publication_notice: bool,
     disclosure: bool,
+    issue_date: bool,
 }
 
 impl<'a> Comparison<'a> {
@@ -189,11 +190,14 @@ impl<'a> Comparison<'a> {
             )
             .expect("probability question pattern")
         });
+        static ISSUE_DATE_REQUEST: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"\bissue[ -]+dates?\b").expect("issue date request"));
         let event = EVENT.captures(goal).and_then(|m| m.get(1)).map(|m| m.as_str().trim());
         Some(Self {
             event,
             publication_notice,
             disclosure: super::revision_answer::requests_disclosure(goal),
+            issue_date: publication_notice && event.is_none() && ISSUE_DATE_REQUEST.is_match(&lower),
         })
     }
 }
@@ -223,16 +227,17 @@ fn has_publication_date(passage: &Passage) -> bool {
     passage.text.lines().any(is_publication_date_line)
 }
 
+const MONTH: &str = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const DAY: &str = r"(?:0?[1-9]|[12][0-9]|3[01])";
+
 pub(super) fn is_publication_date_line(line: &str) -> bool {
     use std::sync::LazyLock;
     static DATE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        let month = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
-        let day = r"(?:0?[1-9]|[12][0-9]|3[01])";
         let date = format!(
-            r"(?:[12][0-9]{{3}}-[01][0-9]-[0-3][0-9]|{day} +{month} +[12][0-9]{{3}}|{month} +(?:{day},? +)?[12][0-9]{{3}})"
+            r"(?:[12][0-9]{{3}}-[01][0-9]-[0-3][0-9]|{DAY} +{MONTH} +[12][0-9]{{3}}|{MONTH} +(?:{DAY},? +)?[12][0-9]{{3}})"
         );
         regex::Regex::new(&format!(
-            r"(?im)^[# 	]*(?:(?:(?:first )?published(?: online)?|date published|publication date|release date|issued)[ :	]+{date}|{date}[. 	]*$|\. [12][0-9]{{3}} +{month} +{day};[0-9])"
+            r"(?im)^[# 	]*(?:(?:(?:first )?published(?: online)?|date published|publication date|release date|issued)[ :	]+{date}|{date}[. 	]*$|\. [12][0-9]{{3}} +{MONTH} +{DAY};[0-9])"
         ))
         .expect("publication date pattern")
     });
@@ -252,6 +257,22 @@ fn states_probability(passage: &Passage, event: &str) -> bool {
     EXPRESSION
         .find_iter(&text)
         .any(|measure| text[measure.end()..].starts_with(event))
+}
+
+// A journal's issue date is a separate field from its online publication date.
+fn issue_date_passage<'a>(text: &str, available: &'a [Passage]) -> Option<&'a Passage> {
+    static ISSUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let year = r"[12][0-9]{3}";
+        regex::Regex::new(&format!(r"(?im)^[ \t]*issue date[ \t:]+(?:{year} +{MONTH} +{DAY}|{DAY} +{MONTH} +{year}|{MONTH} +{DAY},? +{year}|{year}-(?:0[1-9]|1[012])-(?:0[1-9]|[12][0-9]|3[01]))[. \t\r]*$")).expect("journal issue date")
+    });
+    let mut matches = ISSUE.find_iter(text);
+    let line = matches.next()?;
+    if matches.any(|other| other.as_str().trim() != line.as_str().trim()) {
+        return None;
+    }
+    available
+        .iter()
+        .find(|p| p.start <= line.start() && line.end() <= p.end)
 }
 
 fn comparison_anchors<'a>(available: &'a [Passage], event: Option<&str>) -> impl Iterator<Item = &'a Passage> {
@@ -449,6 +470,7 @@ pub(super) async fn read<'a>(
     let query = query.into();
     let question = query.focus.to_owned();
     let comparison = query.comparison.is_some();
+    let wants_issue_date = query.comparison.is_some_and(|c| c.issue_date);
     let disclosure = query
         .comparison
         .is_some_and(|c| c.publication_notice && c.disclosure && c.event.is_none());
@@ -473,6 +495,16 @@ pub(super) async fn read<'a>(
                 .flat_map(|all| comparison_anchors(all, event.as_deref()))
                 .cloned()
                 .collect();
+            if wants_issue_date {
+                if let Some(issue) = available
+                    .as_deref()
+                    .and_then(|all| issue_date_passage(&selected_page.text, all))
+                    .filter(|issue| !selected.iter().any(|p| p.id == issue.id))
+                {
+                    selected.push(issue.clone());
+                }
+            }
+            let reserved = selected.len();
             if selected.is_empty() && comparison {
                 selected.extend(available.as_deref().and_then(|all| all.first()).cloned());
             }
@@ -490,7 +522,9 @@ pub(super) async fn read<'a>(
                 }
             }
             if comparison && event.is_none() {
-                continue_revision_passage(&mut selected, available.as_deref().unwrap_or_default());
+                if reserved < 2 {
+                    continue_revision_passage(&mut selected, available.as_deref().unwrap_or_default());
+                }
                 if disclosure {
                     include_disclosure_sentence(
                         &mut selected,
@@ -577,6 +611,60 @@ mod tests {
     fn revision_chunk(body: &str, boundary: &str) -> String {
         let padding = " ".repeat(1200 - body.len() - boundary.len());
         format!("{body}{padding}{boundary}")
+    }
+
+    #[tokio::test]
+    async fn requested_issue_date_survives_focused_rereads_with_online_date_and_subject() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::common::config::AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let web = WebTool::new(dir.path(), &cfg).unwrap();
+        let url = "https://example.com/original";
+        web.allow_rule(url, "articles", &[], true).unwrap();
+        let online = ". 2019 Oct 8;116(43):21925–21935. doi: 10.1234/example";
+        let issue = "Issue date 2019 Oct 22.";
+        let focus = "The authors reported a missing affiliation.";
+        let text = format!(
+            "{}{}{}{}",
+            revision_chunk(online, "\n"),
+            revision_chunk(issue, "\n"),
+            revision_chunk(focus, "\n"),
+            "Supplement containing a missing affiliation."
+        );
+        let page = revision_page(url, text);
+        web.cache_page(&page, None).unwrap();
+        let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+        let mut run = RunEvidence::default();
+        let comparison = Comparison::for_goal("Give the original online and issue dates. Who reported the correction?");
+        for focus in [focus, "Supplement containing a missing affiliation"] {
+            let (_, found, _) = read(&web, url, Query { focus, comparison }, false, true, &audit, "owner")
+                .await
+                .unwrap();
+            assert_eq!(found.len(), 3);
+            run.remember(&found, comparison);
+        }
+        let (restored, _) = run.restore(&web).unwrap();
+        assert_eq!(restored.len(), 3);
+        for needed in [online, issue, focus] {
+            assert!(
+                restored.iter().any(|p| p.text.contains(needed)),
+                "missing requested fact"
+            );
+        }
+        let policy = web.policy().unwrap();
+        for bad in [
+            "The issue date 2019 Oct 22 was disputed.",
+            "Issue date 2019 Oct 22 was disputed.",
+            "Issue date 2019 Oct 22.\nIssue date 2019 Nov 12.",
+        ] {
+            let page = revision_page(url, bad.into());
+            assert!(issue_date_passage(&page.text, &passages(&page, &policy)).is_none());
+        }
+        for question in [
+            "Who reported the correction?",
+            "Did the reissue date change in the correction?",
+        ] {
+            assert!(!Comparison::for_goal(question).unwrap().issue_date);
+        }
     }
 
     #[tokio::test]
