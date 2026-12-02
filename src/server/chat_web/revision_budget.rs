@@ -49,40 +49,6 @@ impl Budget {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exhausted_alternate_answers_leave_the_planner_and_final_funded() {
-        for (spent, request, allowed) in [(1166, 2930, 882), (1979, 2117, 69)] {
-            let budget = Budget::new(4096, 4096);
-            let first = budget.take(4096, true);
-            assert!(budget.settle(first, Some(spent)));
-            let intermediate = budget.take(request, true);
-            assert_eq!(intermediate, allowed);
-            assert!(budget.settle(intermediate, Some(allowed)));
-            assert!(budget.collection_spent());
-            assert_eq!(budget.take(1, true), 0);
-            let planner = budget.take(512, false);
-            assert!(budget.settle(planner, Some(512)));
-            let final_call = budget.take(1536, false);
-            assert_eq!(spent + allowed + planner + final_call, 4096);
-        }
-    }
-
-    #[test]
-    fn unknown_usage_keeps_the_grant_and_an_overrun_closes_the_budget() {
-        let budget = Budget::new(7, 2);
-        let grant = budget.take(6, true);
-        assert_eq!(grant, 5);
-        assert!(budget.settle(grant, None));
-        assert_eq!(budget.take(10, false), 2);
-        assert!(!budget.settle(2, Some(3)));
-        assert_eq!(budget.remaining(), 0);
-    }
-}
-
 impl Budget {
     /// Each admitted request is sent exactly once. A hidden client retry could
     /// spend the same grant twice, including after cancellation or a lost reply.
@@ -118,5 +84,39 @@ impl Budget {
             ));
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_alternate_answers_leave_the_planner_and_final_funded() {
+        for (spent, request, allowed) in [(1166, 2930, 882), (1979, 2117, 69)] {
+            let budget = Budget::new(4096, 4096);
+            let first = budget.take(4096, true);
+            assert!(budget.settle(first, Some(spent)));
+            let intermediate = budget.take(request, true);
+            assert_eq!(intermediate, allowed);
+            assert!(budget.settle(intermediate, Some(allowed)));
+            assert!(budget.collection_spent());
+            assert_eq!(budget.take(1, true), 0);
+            let planner = budget.take(512, false);
+            assert!(budget.settle(planner, Some(512)));
+            let final_call = budget.take(1536, false);
+            assert_eq!(spent + allowed + planner + final_call, 4096);
+        }
+    }
+
+    #[test]
+    fn unknown_usage_keeps_the_grant_and_an_overrun_closes_the_budget() {
+        let budget = Budget::new(7, 2);
+        let grant = budget.take(6, true);
+        assert_eq!(grant, 5);
+        assert!(budget.settle(grant, None));
+        assert_eq!(budget.take(10, false), 2);
+        assert!(!budget.settle(2, Some(3)));
+        assert_eq!(budget.remaining(), 0);
     }
 }
