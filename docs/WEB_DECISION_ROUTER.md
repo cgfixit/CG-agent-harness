@@ -105,7 +105,7 @@ Batches are validated before dispatch. Bounds fail per call; overflow returns
 `WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
 can retry an overlong fetch focus. Repeating that exact request next round shortens
 the focus, rechecks authority and spends another read.
-An empty answer gets one tools-off retry. A loop retains the passages already delivered by a successful read if the next model response fails. Restoring them rechecks source access.
+An empty answer gets one tools-off retry. Loops retain delivered passages across model failures.
 After a successful read, `WEB_FINAL_EMPTY` can count toward loop failure limits. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
 `GOAL_DONE` reports unverified completion. For opt-in publication revisions with retained passages,
 it requests one tools-off synthesis within the remaining turn and completion limits.
