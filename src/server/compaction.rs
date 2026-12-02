@@ -18,6 +18,8 @@ use crate::llm::openai_chat::{ChatClient, ChatMessage};
 use crate::server::sessions::Message;
 use serde::{Deserialize, Serialize};
 
+pub(super) mod historical_note;
+
 pub const COMPACT_PREFIX: &str = "[session-compacted]\n";
 pub const DEFAULT_PROMPT_TOKENS: u64 = 24_000;
 pub const DEFAULT_REPLY_TOKENS: u64 = 4_096;

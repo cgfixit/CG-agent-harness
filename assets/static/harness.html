@@ -633,6 +633,9 @@ dialog p { margin-bottom:12px; }
   @media (prefers-reduced-motion: reduce) {
     * { transition-duration: 0.01ms !important; }
   }
+.historical-source-note { margin-top: .75rem; padding-inline-start: .75rem; border-inline-start: 2px solid currentColor; }
+.historical-source-note small { display: block; margin: .2rem 0 .45rem; }
+.historical-source-note div { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -1287,7 +1290,22 @@ function errorCopy(e, raw) {
   return { title: "That didn't work", action: '' };
 }
 const user  = t      => addMsg('user',  'you', t);
-const agent = (t, m) => addMsg('agent', 'CG Agent Harness', t, m);
+const agent = (text, meta, historicalNote) => {
+  const row = addMsg('agent', 'CG Agent Harness', text, meta);
+  if (typeof historicalNote === 'string' && historicalNote) {
+    const note = document.createElement('aside');
+    note.className = 'historical-source-note';
+    const label = document.createElement('strong');
+    label.textContent = 'Historical source note';
+    const origin = document.createElement('small');
+    origin.textContent = 'Unverified account from this session’s earlier assistant reply. No new source read.';
+    const excerpt = document.createElement('div');
+    excerpt.textContent = historicalNote;
+    note.append(label, origin, excerpt);
+    row.appendChild(note);
+  }
+  return row;
+};
 
 function table(rows, headers) {
   const t = document.createElement('table');
@@ -3445,7 +3463,7 @@ async function runSlash(line, webCommand) {
             msgTarget = history;
             try {
               (s.messages || []).forEach(m => {
-                if (m.role === 'user') user(m.content); else if (m.role === 'assistant') agent(m.content);
+                if (m.role === 'user') user(m.content); else if (m.role === 'assistant') agent(m.content, null, m.historical_source_note);
               });
             } finally { msgTarget = null; }
             stream.appendChild(history);
@@ -5145,7 +5163,7 @@ function onServerLoopEvent(event, activeLoop) {
       user(event.prompt || '');
       renderChatWebTools(event.web_tools);
       agent(event.reply || '', (event.model || 'model') + ' · +' + (usage.prompt_tokens || 0) + '/' + (usage.completion_tokens || 0) +
-            ' tok · session total ' + (tally.total || 0));
+            ' tok · session total ' + (tally.total || 0), event.historical_source_note);
       paintSessionTokens(tally);
       stream.scrollTop = stream.scrollHeight;
     }
@@ -5310,7 +5328,7 @@ async function finishChat(r, asLoop) {
     } else loopState.toolFailures = 0;
   }
   agent((r && r.reply) || '', ((r && r.model) || 'model') + ' · +' + (usage.prompt_tokens || 0) + '/' + (usage.completion_tokens || 0) +
-        ' tok · session total ' + (tally.total || 0));
+        ' tok · session total ' + (tally.total || 0), r && r.historical_source_note);
   /* Compaction on a normal turn means the work outgrew the window: continue
      toward the goal as /loop auto would, instead of stopping at one reply. */
   if (!asLoop && LOOP_AUTO_ON_COMPACT && r && r.compaction && r.reply && !loopState) {

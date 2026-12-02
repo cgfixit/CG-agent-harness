@@ -901,6 +901,7 @@ async fn run_turns(
                     "type": "exchange",
                     "prompt": framed,
                     "reply": reply,
+                    "historical_source_note": value["historical_source_note"],
                     "model": value["model"],
                     "usage": value["usage"],
                     "tally": value["tally"],
