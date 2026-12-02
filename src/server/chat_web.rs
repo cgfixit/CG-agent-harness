@@ -1103,10 +1103,6 @@ async fn run_inner(
         check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
         let reservation = super::compaction::reply_reservation(&state.backend, cap);
         // Summarize new passages before choosing more tools, not after drafting an answer.
-        if let Some(id) = run_id.filter(|_| budget.is_some() && evidence_changed) {
-            // A truncated or cancelled intermediate reply must not lose an authorized read.
-            state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
-        }
         if loop_turn && evidence_changed && !passages.is_empty() {
             let totals = usage.as_mut().expect("a read follows a recorded model call");
             evidence_changed = false;

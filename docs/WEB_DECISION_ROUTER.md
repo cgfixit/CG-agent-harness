@@ -12,11 +12,9 @@ Standalone `/web research` runs separately.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
-Opt-in revision comparisons retain publication dates, requested issue dates and
-requested probabilities. Disclosures can retain a complete collaboration sentence
-(600 characters maximum) with nearby actor and capacity context. Restore checks
-delivered offsets and snapshot permission. Revision answers can select exact
-date lines. Other dated revisions can continue split sentences.
+Opt-in revision comparisons retain requested publication dates, issue metadata and probabilities.
+Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context.
+Restore checks offsets and permission. Dated revisions can continue split sentences.
 
 ## Behavior and limits
 
@@ -107,7 +105,7 @@ latest three passage IDs each), sixteen queries and one validated packet. Restor
 age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
-Batch structure is validated before dispatch. Bounds fail per call; overflow returns
+Batches are validated before dispatch. Bounds fail per call; overflow returns
 `WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
 can retry an overlong fetch focus. Repeating that exact request next round shortens
 the focus, rechecks authority and spends another read.
@@ -127,9 +125,9 @@ restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a
 Truncated digests keep passages. Discoverer gaps distinguish inspected passages from unread records.
 Signer rows select unique spans or quote separate attribution.
 Chronology requests retain both publication-date rows; full inventories report
-missing dates without discarding facts. A matching notice can establish an
-affiliation addition for one or more named people. Before-and-after claims
-quote both records. Planning and synthesis share the reply cap.
+missing dates without discarding facts. A matching notice can establish added affiliations. Before-and-after claims quote both records.
+Typed publication-correction loops admit three distinct whole passages per URL, six overall, including
+rereads and digests. With a finite completion budget, they reserve half (up to the reply cap) for planning and synthesis.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
 reserve one answer turn within their caps. See [config](../assets/config.default.yaml) for `when_asked` and

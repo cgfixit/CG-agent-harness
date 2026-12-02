@@ -29,8 +29,8 @@ Bare `/loop` defaults to three turns. Text sets a goal. Auto starts after
 five seconds. Use `/loop stop` to cancel. The last turn requests a complete answer.
 Goal changes, repeats, turn/token caps and consecutive failures can end a run.
 A final non-empty `GOAL_DONE` line signals model-reported completion.
-The server requests one tools-off answer within the remaining caps at `web.run_limits`,
-or after `GOAL_DONE` for opt-in publication revisions with retained passages.
+At `web.run_limits`, the server requests a tools-off answer within the remaining caps.
+Opt-in publication corrections also finish at their [completion reserve](WEB_DECISION_ROUTER.md#budgets-and-verification) or after `GOAL_DONE` with retained passages.
 Tuned replies obey the chat reply cap. Two unlimited caps warn.
 See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
 
