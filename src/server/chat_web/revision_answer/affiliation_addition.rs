@@ -105,6 +105,18 @@ fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool
             .filter(|p| urls.contains(&p.url.as_str()) && !notice_role(p))
             .all(|original| addition_notice_matches(original, source, shown));
     }
+    if !urls.is_empty() {
+        let mut candidates = shown
+            .iter()
+            .filter(|passage| urls.contains(&passage.url.as_str()) && !notice_role(passage));
+        let Some(original) = candidates.next() else {
+            return false;
+        };
+        if candidates.any(|passage| passage.url != original.url || passage.content_hash != original.content_hash) {
+            return false;
+        }
+        return addition_notice_matches(original, source, shown);
+    }
     let significant = |text: &str| -> std::collections::BTreeSet<String> {
         text.split(|c: char| !c.is_alphanumeric())
             .map(str::to_lowercase)
@@ -733,6 +745,30 @@ mod tests {
         assert!(
             addition_plan("What affiliation was added in https://example.org/notice?")
                 .render(&input, &shown)
+                .contains("Reported addition")
+        );
+    }
+
+    #[test]
+    fn original_url_selects_its_unique_notice_pair_before_title_inference() {
+        let input = addition_answer(false).to_string();
+        let shown = addition_sources();
+        assert!(
+            addition_plan("What affiliation was added in https://example.org/original?")
+                .render(&input, &shown)
+                .contains("Reported addition")
+        );
+
+        let mut mismatched = shown;
+        let other = Passage {
+            url: "https://example.org/other-original".into(),
+            title: "North America’s oldest boreal trees under a different correction".into(),
+            ..mismatched[1].clone()
+        };
+        mismatched.push(other);
+        assert!(
+            !addition_plan("What affiliation was added in https://example.org/other-original?")
+                .render(&input, &mismatched)
                 .contains("Reported addition")
         );
     }
