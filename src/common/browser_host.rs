@@ -2948,8 +2948,20 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
     if !rows(&page, "held").is_empty() {
         return Err(format!("the form POST did not come after its scroll returned: {page}"));
     }
-    thread::sleep(Duration::from_millis(4500));
-    let (page, _) = guard_call(&mut sidecar, &mut lines, json!({"op":"observe"}))?;
+    // The page submits 4 s after the wheel event. One observe at a fixed 4.5 s
+    // left about half a second for that timer and its interception, and a
+    // loaded runner missed it (CI run 46769119344, held empty, nothing asked or
+    // sent). Observe until the POST is held, at most 10 s after the scroll
+    // returned; `observe` opens no late-submit window, and every condition
+    // below is still checked, so a POST that never comes still fails.
+    let scrolled = Instant::now();
+    let page = loop {
+        thread::sleep(Duration::from_millis(500));
+        let (page, _) = guard_call(&mut sidecar, &mut lines, json!({"op":"observe"}))?;
+        if !rows(&page, "held").is_empty() || scrolled.elapsed() >= Duration::from_secs(10) {
+            break page;
+        }
+    };
     if operator.asked().len() != asked_before
         || count("POST /api/order") != orders_before
         || rows(&page, "held") != [order.clone()]
