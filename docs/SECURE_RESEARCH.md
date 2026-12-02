@@ -6,14 +6,14 @@ search grant. Existing homes keep their configuration. See
 
 ## Accounts and roles
 
-The private `<home>/setup-code` bootstraps `admin`. Replace it with a
-password of at least 12 characters. Bootstrap sessions allow identity,
+The private `<home>/setup-code` bootstraps `admin`; replace it with a
+password of at least 12 characters. Bootstrap sessions allow only identity,
 password change and logout. Administrators manage accounts in **USERS**.
-Password reset, role change, disablement and deletion revoke sessions.
-They also stop the account's running chat turn (401 `AUTH_REQUIRED`); a
-cloud turn rechecks its account and consent before the token count and the
-generation, so nothing more is sent.
-The last enabled administrator cannot be removed, disabled or demoted.
+Password reset, role change, disablement and deletion revoke sessions and
+stop the account's running chat turn (401 `AUTH_REQUIRED`); a cloud turn
+rechecks account and consent before the token count and the generation, so
+nothing more is sent. The last enabled administrator cannot be removed,
+disabled or demoted.
 
 | Role | Capabilities |
 |---|---|
@@ -21,28 +21,25 @@ The last enabled administrator cannot be removed, disabled or demoted.
 | `operator` | Local chat, permitted web, owned sessions/jobs/schedules/notes, coding and permitted MCP |
 | `auditor` | Own local chat and prompt preview, audit and `/diag`; excludes memory, attachments, cloud, web and loops |
 
-Own-password change requires
-the current password and revokes old sessions. A committed password change or
-reset also clears the account's staged `/diag` state and logs an audit event,
-even if the client disconnects. Authentication and account
-mutations have distinct deadlines. A timed-out write needs readback before
-retry. A harness API key cannot grant account access. See
-[managed keys](INSTALL.md#supported-managed-keys).
+Own-password change requires the current password and revokes old
+sessions. A committed change or reset also clears the account's staged
+`/diag` state and is audited, even if the client disconnects. Authentication
+and account mutations have distinct deadlines; read back a timed-out write
+before retrying. A harness API key cannot grant account access
+([managed keys](INSTALL.md#supported-managed-keys)).
 
 ### Account storage and recovery
 
-`auth.sqlite3` stores accounts and hashed session tokens transactionally.
-Preserve it with `auth.initialized` during offline recovery. A missing
+`auth.sqlite3` stores accounts and hashed session tokens transactionally;
+preserve it with `auth.initialized` during offline recovery. A missing
 initialized database, bad schema or unsafe file refuses startup. Legacy
-`auth.json` migration keeps a backup.
-The database also keeps sign-in failures for valid nonexistent names (HMAC-keyed,
-capped at 16,384 names), so a restart does not reset their lockout.
-Account checks read the last committed state, so a write in flight never
-delays them.
-`auth.session` sets idle and absolute expiry and the per-account cap.
-A sign-in past `max_per_account` (shipped 8) ends that account's least
-recently used session and logs `account.session_evicted`. Capacity refusals
-return 409 `AUTH_LIMIT`.
+`auth.json` migration keeps a backup. Sign-in failures for valid nonexistent
+names are kept too (HMAC-keyed, capped at 16,384 names), so a restart does not
+reset their lockout.
+`auth.session` sets idle and absolute expiry and the per-account cap. A
+sign-in past `max_per_account` (shipped 8) ends that account's least recently
+used session and logs `account.session_evicted`. Capacity refusals return
+409 `AUTH_LIMIT`.
 
 ### Session ownership and legacy adoption
 
@@ -57,25 +54,25 @@ records only. Recreating a username issues a new owner ID.
 ## HTTPS and native trust
 
 Generated `tls/server.pem` holds a private P-256 key and leaf for
-`localhost`, `127.0.0.1` and `::1`. Invalid or expired material fails startup.
-The HTTPS listener uses TLS 1.3. `tls.enabled: false` explicitly selects
-HTTP. Native WKWebView pins its owned leaf. Browsers need separate trust.
-Export with **Setup → Export public browser certificate** and compare the
-shown SHA-256. CLI equivalents are `cgagentharness tls certificate` and
-`cgagentharness tls renew`. Stop the home owner before renewal and renew
-browser trust and CLI login afterward.
+`localhost`, `127.0.0.1` and `::1`; invalid or expired material fails startup.
+The HTTPS listener is TLS 1.3 only. `tls.enabled: false` explicitly selects
+HTTP. Native WKWebView pins its owned leaf; browsers need separate trust:
+**Setup → Export public browser certificate**, then compare the shown
+SHA-256. CLI equivalents: `cgagentharness tls certificate` and
+`cgagentharness tls renew`. Stop the home owner before renewal, then renew
+browser trust and CLI login.
 
 Host, origin and CSRF guards apply. HTTPS session cookies are Secure,
-HttpOnly and SameSite=Strict. Browser cookies do not isolate ports. Use a
+HttpOnly and SameSite=Strict, but browser cookies do not isolate ports: use a
 trusted loopback environment. Forwarding headers and reverse proxies are
 unsupported.
 
 ## Terminal access
 
 `cgagentharness account --url <origin> login <name>` reads the password
-without echo. The private CLI session binds to the exact origin and
-certificate. `cgagentharness web` calls that running server's guarded routes.
-Pass `--url` for desktop and custom ports. Request contract:
+without echo; the private CLI session binds to that exact origin and
+certificate. `cgagentharness web` calls the running server's guarded routes
+(`--url` for desktop and custom ports). Request contract:
 [account and web routes](API_ROUTES.md).
 
 ## Web permissions
@@ -94,85 +91,84 @@ and prompt reuse. Revocation cannot retract text already delivered.
   parameters. A host-only block includes subdomains. Named groups stay
   limited to their allow rules.
 - `/web allow` validates the batch and each seed before writing
-  `tools/web_allowlist.json`. `/web deny` removes an allow rule.
-  `/web check` checks without networking. A missing or invalid policy
+  `tools/web_allowlist.json`. `/web deny` removes an allow rule; `/web block`
+  (1–32 patterns or hosts) and `/web unblock` manage blocks. `/web check`
+  checks without networking. A missing or invalid policy
   refuses reads. Ambiguous authorities, credentials, dot segments (even
   `..;`), encoded separators and unsupported escapes refuse canonicalization.
-- `--group` narrows reads and discovery. Repeat `--seed` when granting
-  concrete start pages. Seeds must fit a requested rule. A lowered
+- `--group` narrows reads and discovery. Repeat `--seed` to grant concrete
+  start pages; each must fit a requested rule. A lowered
   `web.max_rules` below the stored count refuses the policy whole.
 
 ## Search, fetch and research
 
 `/web search` lists provider results, `/web fetch <URL>` reads,
-`/web pages` searches pages and `/web research` synthesizes within bounds.
-`--group NAME` narrows scope; repeat `--url URL` for research
-start pages. [Console syntax](CONSOLE.md#78-slash-command-quick-reference).
+`/web pages` searches pages and `/web research` synthesizes within bounds;
+repeat `--url URL` for research start pages. [Console syntax](CONSOLE.md#78-slash-command-quick-reference).
 
 ### Chat web tools
 
 `web_search` and `web_fetch` are the local chat and loop web tools.
-An administrator's own listings can grant exact result URLs for the
-turn or run, including the exact arXiv PDF when enabled, under
-`web.search.result_reads`. A URL named neither by the operator nor in
-eligible evidence and permitted solely by a wildcard or denylist needs
-live administrator approval (`web.fetch_provenance`). Otherwise it
-refuses. Empty allowlists, blocks and private-address checks still apply.
-The [router](WEB_DECISION_ROUTER.md) owns passage, digest and budget rules.
+Administrator listing grants (`web.search.result_reads`) and live approval
+of model-composed wildcard or denylist URLs (`web.fetch_provenance`) follow
+[read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback); other
+reads outside URL policy refuse. Empty allowlists, blocks and
+private-address checks still apply. The [router](WEB_DECISION_ROUTER.md)
+owns passage, digest and budget rules.
 
 ### Chat capture for offline evaluation
 
 Restart a disposable single-account macOS or Linux home with
-`web.capture.enabled: true`. The private mode-0600 `data/web-capture/capture.jsonl`
-holds fitted chat tool strings and individual restored goal passages after
-successful model calls. `original_sha256` identifies the downloaded page or
-PDF bytes when known. `text_sha256` identifies the replay input. The file caps
-at 128 MiB. Audit keeps IDs, text digests, channels and write status.
+`web.capture.enabled: true` (ships false). The private mode-0600
+`data/web-capture/capture.jsonl` (capped at 128 MiB) holds fitted chat tool
+strings and individual restored goal passages after successful model calls.
+`original_sha256` identifies the downloaded page or PDF bytes when known;
+`text_sha256` identifies the replay input. Audit keeps IDs, text digests,
+channels and write status.
 See [offline replay](https://github.com/cgfixit/yara-gate/issues/294).
 
 ### Google search
 
-`web.search.provider` is restart-only; keys can be changed for the next
+`web.search.provider` is restart-only; key changes apply to the next
 search. Keyed providers receive query, count and their own credential.
-Public Google needs the generated search URL permitted (fresh homes seed
-`https://www.google.com/*`). Provider order, cooldowns, fallback and daily
-units: [provider rules](WEB_DECISION_ROUTER.md#provider-selection).
-The API defaults to permitted page search, and `engine: "google"` requests
-listings. A group selects page search in console and CLI.
+Public Google needs its generated search URL permitted (fresh homes seed
+`https://www.google.com/*`). Order, cooldowns, fallback and daily units:
+[provider rules](WEB_DECISION_ROUTER.md#provider-selection). The API defaults
+to permitted page search; `engine: "google"` requests listings. In console
+and CLI a group selects page search.
 
 ### Fetch, discovery and research
 
 Local fetch checks exact targets before dispatch, pins public DNS and
 validates TLS names. It refuses redirects, proxies, cookies and compression.
-Its bundled Mozilla roots exclude enterprise roots and update on release.
-Local verification makes no OCSP, CRL or CA request. Cloud uses OS trust.
-Policy gates discovered links. See [PDF extraction](CONSOLE.md#pdf-text)
+Its bundled Mozilla roots exclude enterprise roots, update on release and
+make no OCSP, CRL or CA request; cloud uses OS trust. Policy gates
+discovered links. See [PDF extraction](CONSOLE.md#pdf-text)
 and [Firecrawl eligibility and slot refunds](WEB_DECISION_ROUTER.md#read-authority-and-fallback).
-HTML extraction skips scripts, styles, forms and marked-hidden content.
-CSS-only hiding is outside its scope. Complexity refusals save no partial
+HTML extraction skips scripts, styles, forms and marked-hidden content,
+not CSS-only hiding. Complexity refusals save no partial
 result. Receipts bind canonical URL, digest, time and passage offsets.
 
 Research accepts permitted start URLs, group seeds, literal prefixes and
 bounded cache matches. Unseeded wildcards may return `WEB_SEED_REQUIRED`.
 Scoped robots reads spend budget. Unreadable robots limits traversal to
-seeds. Tantivy BM25 ranks permitted extracts. Discovery and synthesis have
-separate deadlines. Citations drop unknown IDs and unsupported quotes.
+seeds. Tantivy BM25 ranks permitted extracts. Citations drop unknown IDs
+and unsupported quotes.
 
-`/web job` and `/web jobs` inspect owner-bound work that survives the tab.
-`/web cancel` stops research. Restart does not resume it.
+`/web job` and `/web jobs` inspect owner-bound work that survives the tab;
+`/web cancel` stops research. Restart never resumes it.
 
 ### Saved web selection
 
-`/web inject` stages the owner's last eligible extract for local chat,
-and `/web forget` clears it. `/prompt` shows the current selection.
-Listings do not become extracts. Research may reuse cache without
-changing the selection. Older selections are rechecked before prompt use,
-and a copied extract does not establish continuing URL permission.
+`/web inject` stages the owner's last eligible extract for local chat;
+`/web forget` clears it; `/prompt` shows it. Listings never become extracts.
+Research may reuse cache without changing the selection. Older selections are
+rechecked before prompt use, and a copied extract grants no continuing URL
+permission.
 
 ## Security boundaries
 
-Operational routes require accounts when enabled. Mutations use
-`X-CyClaw-CSRF`. Research context and selections are owner-bound.
-URL grants apply only to web evidence. See
+Operational routes require accounts when enabled; mutations need
+`X-CyClaw-CSRF`. URL grants apply only to web evidence. See
 [the egress invariant](../INVARIANTS.md#public-web-evidence-requires-current-content-permission)
 and [machine MCP authority](MCP.md#private-read-only-memory-gateway).

@@ -2,115 +2,111 @@
 
 ## Routing design
 
-Use `/goal --web off <goal>` to disable web, `fetch` for reads, and
-`all` for search plus reads. Loops inherit the goal mode (default `web.goal_web_default`). Uploaded notes
+`/goal --web off <goal>` disables web, `fetch` allows reads and `all`
+search plus reads. Loops inherit the goal mode (default `web.goal_web_default`). Uploaded notes
 withhold search until the user requests outside sources. The server enforces authority, provenance and budgets.
 Standalone `/web research` runs separately.
 
 1. Search when local evidence is insufficient.
 2. Read primary sources and identify gaps.
-3. Reuse fresh evidence. Refresh when needed. Publication dates come from
-   sources.
+3. Reuse fresh evidence, refreshing when needed; publication dates come
+   from sources.
 
 Opt-in revision comparisons retain requested publication dates, issue metadata and probabilities.
 Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context.
-Restore checks offsets and permission. Dated revisions can continue split sentences.
+Dated revisions can continue split sentences.
 
 ## Behavior and limits
 
 ### Provider selection
 
-`web.search.provider: auto` chooses active Tavily, then SerpAPI, then public
-Google. Explicit values are `tavily`, `serpapi` and `google-public`.
+`web.search.provider: auto` picks active Tavily, then SerpAPI, then public
+Google; `tavily`, `serpapi` and `google-public` force one.
 Fallback follows that order, SerpAPI only when keyed; both switches ship
-true. Hops share one search slot and
-`web.request_seconds` deadline. Cooling hops give up their time share.
+true. Hops share one search slot and `web.request_seconds` deadline;
+cooling hops give up their time share.
 The public hop gets its outstanding pacing wait plus one second when possible.
 Transport/DNS failure (a 0.0.0.0/:: block counts), timeout,
 non-200, paid quota or unavailable units can move to a fallback. Clean zero
 results, valid rows, other private answers and missing or rejected keys end
 the search. A cooling keyed hop may be skipped.
-Public Google requires its generated search URL to be permitted and
-applies a three-second pacing floor. Challenge/block cooldown ships
-600 seconds. Paid quota cooldown defaults to the next clock hour.
-`WEB_SEARCH_COOLDOWN` is a no-send outcome. Fallback audit reports the
-hop and counts SerpAPI fallback bursts.
+Public Google has a three-second pacing floor. Challenge/block cooldown
+ships 600 seconds; paid quota cooldown defaults to the next clock hour.
+`WEB_SEARCH_COOLDOWN` sends nothing. Fallback audit names the hop and
+counts SerpAPI fallback bursts.
 
 Paid hops reserve UTC-day units in `tools/web_units.sqlite` before send.
-The restart-only ceilings count all requests on this home across turns,
-jobs, CLI and restarts. Shipped ceilings are 30 Tavily credits, 8 SerpAPI
-searches and 30 Firecrawl credits per day. An unavailable ledger refuses
-paid dispatch. A request that was never sent returns its units. A sent
-request retains the reservation after timeout or crash. Provider dashboards
-may count other clients separately.
+The restart-only ceilings (shipped 30 Tavily credits, 8 SerpAPI searches and
+30 Firecrawl credits per day) count every request on this home across turns,
+jobs, CLI and restarts. An unavailable ledger refuses paid dispatch. Units
+return only for a request never sent; a timeout or crash after sending keeps
+them. Provider dashboards may count other clients separately.
 
 Listings carry rank, title, URL, snippet and bounded optional metadata.
 SerpAPI spelling and related queries grant no reads. Provider answer boxes,
 AI overviews, knowledge graphs and Tavily answers are excluded. Recognized
 `site:` and `-site:` operators constrain results. A provider key anywhere in
-a listing refuses it. Search sends the query and count. Firecrawl sends
-a qualifying URL only. Neither receives the conversation as a search input.
-Typed selection defers sibling searches after a delivered listing with
-candidate IDs. Deferred calls consume tool slots. Search budgets remain
-available for a later round to refine an ambiguous listing. Active loops retain
-up to `result_reads.max_urls` recent candidate IDs across turns. IDs name
-delivered URLs. Each read still checks current authority. Plain chat IDs expire
-after the turn.
+a listing refuses it. Search sends only query and count, Firecrawl only a
+qualifying URL; neither receives the conversation.
+Opt-in typed selection (`web.typed_selection`) defers sibling searches after
+a delivered listing with candidate IDs; deferred calls consume tool slots, and
+search budget stays for a later round to refine an ambiguous listing. Active
+loops keep up to `result_reads.max_urls` recent candidate IDs (naming
+delivered URLs) across turns; plain chat IDs expire with the turn. Each read
+still checks current authority.
 
 ### Read authority and fallback
 
 An administrator's own listings can grant exact result URLs for the turn or
 `/loop` run under `web.search.result_reads` (on if missing, off only via literal false).
-`max_urls` defaults to 20. Optional
-`arxiv_pdf` grants the exact PDF corresponding to a listed arXiv abstract
-within the same URL cap, with a separate literal-true gate. These are
-ephemeral grants, subject to policy, DNS,
-redirect and account rechecks. Operators use URL policy only. A model-composed
-URL allowed solely by a wildcard requires live administrator approval under
-`web.fetch_provenance`. A URL the message or goal wrote is not composed,
-whatever its scheme case or trailing punctuation and markdown marks. See [chat web tools](SECURE_RESEARCH.md#chat-web-tools).
+`max_urls` ships 20. `arxiv_pdf` (literal true; shipped on) also grants
+the exact PDF of a listed arXiv abstract within that cap. These grants are
+ephemeral, nothing is saved to policy, and blocks, DNS, redirect and account
+checks still apply. Operators use URL policy only. A model-composed URL
+allowed solely by a wildcard rule or denylist mode needs live administrator
+approval under `web.fetch_provenance`; operator, `/loop` and JSON turns get
+`WEB_FETCH_COMPOSED`. A URL the message or goal wrote is not composed,
+despite scheme case, trailing punctuation or markdown marks. See [chat web tools](SECURE_RESEARCH.md#chat-web-tools).
 
-Local reads use pinned egress, bundled roots and handle text-bearing PDFs in
-`pdf-text-worker`. Opt-in Firecrawl sees only an exact eligible URL after
+Opt-in Firecrawl sees only an exact eligible URL after
 403, 429, 503, a qualifying script shell, oversize body or a PDF classified
 textless, over limit or malformed. Busy, encrypted, timed-out or failed PDF
 workers stay local. An abort is over limit only with a worker heap-cap marker.
-For a script shell, the local result must be scripted HTML with extracted
-text under 200 characters and under 5% of the markup. Firecrawl sends one
+A script shell is scripted HTML whose extracted text is under 200
+characters and 5% of the markup. Firecrawl sends one
 Markdown scrape with `maxAge: 0`, `storeInCache: false` and
-a 10-page PDF cap. Each fallback reserves 10 units because Firecrawl fetches
-the URL itself, so with Firecrawl enabled, startup refuses a daily ceiling
-under 10. Final URL must match. Failed fallback keeps the local result
-and adds its fallback code in `details.fallback`. Successful excerpts
+a 10-page PDF cap. Each fallback reserves 10 units (Firecrawl fetches the URL
+itself), so while enabled, startup refuses a daily ceiling under 10. The
+final URL must match. A failed fallback keeps the local result, with its code
+in `details.fallback`. Successful excerpts
 carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_RESEARCH.md#fetch-discovery-and-research).
 
 ### Passage selection and loop carryover
 
 [Evidence selection](../src/server/chat_web/evidence.rs) uses focused BM25
-queries. Reads return three passages maximum. Multi-page ranking keeps two per page.
+queries. Reads return at most three passages. Multi-page ranking keeps two per page.
 Receipts cover complete passages. Markdown headings end dated-revision continuations.
 Revision quotes may cross adjacent displayed passages of one snapshot in either selection order.
-Requested edition titles and URLs use source metadata. Issuers cite the notice. Added affiliations require same-author omission evidence or explicit previous and corrected lists.
+Requested edition titles and URLs use source metadata. Issuers cite the notice. Added affiliations need same-author omission evidence, explicit previous and corrected lists, or a matching notice.
 Omitted `refresh` favors fresh goal cache. Other reads refresh.
 `true` refreshes once per page per turn. `false` permits policy-checked reuse.
-[Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) distinguishes `cached-passages` tool results from `restored-passages` shown in the goal context.
+[Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) labels cache-reused fetch results `cached-passages` and goal-context passages `restored-passages`.
 
 A useful changed batch generates a digest of up to 1,024 tokens before the
 next decision. Invalid digest JSON leaves valid passages and a visible
-failure. Validation binds quotes to supplied passages; quotes above 160
-characters drop their claim. Exact quotes still need semantic review.
-Each run starts empty and retains its nine latest URL/hash references (the
+failure. Quotes must come from supplied passages; one over 160 characters
+drops its claim. Exact quotes still need semantic review.
+Each run starts empty, keeping its nine latest URL/hash references (the
 latest three passage IDs each), sixteen queries and one validated packet. Restore checks permissions,
-age and hashes, and maps citations to URLs. The session's `web_sources`
-records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
+age and hashes, and maps citations to URLs. `web.carry_forward_sources` lists
+permitted earlier URLs and queries from the session's `web_sources`.
 
 Batches are validated before dispatch. Bounds fail per call; overflow returns
 `WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
 can retry an overlong fetch focus. Repeating that exact request next round shortens
 the focus, rechecks authority and spends another read.
 An empty answer gets one tools-off retry.
-`WEB_FINAL_EMPTY` can count toward loop failure limits when a read
-succeeded. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
+After a successful read, `WEB_FINAL_EMPTY` can count toward loop failure limits. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
 `GOAL_DONE` reports unverified completion. For opt-in publication revisions with retained passages,
 it requests one tools-off synthesis within the remaining turn and completion limits.
 
@@ -124,18 +120,17 @@ restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a
 Truncated digests keep passages. Discoverer gaps distinguish inspected passages from unread records.
 Signer rows select unique spans or quote separate attribution.
 Chronology requests retain both publication-date rows; full inventories report
-missing dates without discarding facts. A matching notice can establish added affiliations. Before-and-after claims quote both records.
+missing dates without discarding facts. Before-and-after claims quote both records.
 Typed publication-correction loops admit three distinct whole passages per URL, six overall, including
 rereads and digests. With a finite completion budget, they reserve half (up to the reply cap) for planning and synthesis.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
-reserve one answer turn within their caps. See [config](../assets/config.default.yaml) for `when_asked` and
-[Models](MODELS.md) for the loaded window.
+reserve one answer turn within their caps. [Models](MODELS.md) covers the loaded window.
 Standalone research discovery (shipped 1,200 seconds) and synthesis
 (shipped 1,800 seconds) have separate deadlines; discovery also bounds
-pages, bytes, per-origin reads and time. Account, URL policy and
-web rechecks after waits limit dispatch and delivery. See
-[config](../assets/config.default.yaml) for active defaults and ranges.
+pages, bytes and per-origin reads. Account, URL policy and
+web rechecks after waits limit dispatch and delivery. Ranges and
+`tool_offer: when_asked`: [config](../assets/config.default.yaml).
 
-Fixtures cover provider fallback, batch refusal, revocation, refresh and receipt reuse.
-Verify live providers, costs and semantics separately. See [invariants](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
+Fixtures do not verify live providers, costs or semantics. See
+[invariants](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).

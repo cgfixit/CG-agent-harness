@@ -3167,7 +3167,7 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 605 words net of the post-#834 additions; measured 2943, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2950, within a few words of the file.
-    ("docs/CODING_PIPELINE.md", Guide, 1240),
+    ("docs/CODING_PIPELINE.md", Guide, 1200),
     // why: #246 folded CHAT_WORKFLOWS.md and CHAT_STREAMING.md in here.
     // why: read-only /net panel and slash row; 6605 words, rounded up to the next 100.
     // why: operator-approved +150 (2026-10-18), shared by the same four compaction follow-up PRs.
@@ -3178,7 +3178,7 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-11 trim-and-refresh pass cut 776 words net of the post-#834 additions; measured 5117, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 5120, within a few words of the file.
     // why: operator-requested (2026-11-14) /browse row in the slash quick reference; +30 over 5320.
-    ("docs/CONSOLE.md", Guide, 2190),
+    ("docs/CONSOLE.md", Guide, 2120),
     // why: dependency refresh removed 72 words of retired Tantivy and Reqwest constraints; keep the cut with prior headroom.
     // why: the 2026-10-20 dep-sync folded the dated 2026-09 audit notes into Retained constraints; 944 words, keep the cut.
     // why: operator-approved +200 (2026-10-22) so dated advisory notes such as RUSTSEC-2026-0384 fit without trimming history.
@@ -3188,20 +3188,20 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 980, within a few words of the file.
     // why: the 2026-11-16 sweep merged the two duplicate glib residual notes and added the npm lockfile note; 1157 words, rounded up to the next 10 so the cut stays cut.
     // why: operator-approved (2026-11-17) raise from 1160 to the measured 1220 for the chrono/chrono-tz waiver watch (RUSTSEC-2026-0543/0555).
-    ("docs/DEPENDENCIES.md", Guide, 400),
+    ("docs/DEPENDENCIES.md", Guide, 380),
     // why: OS credential store replaces the dotenv-only startup note; 2839 words, rounded up to the next 100.
     // why: operator-approved (2026-11-05) raise to the measured count for the opt-in Firecrawl fetch fallback (phase 2 of web search).
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 353 words net of the post-#834 additions; measured 2064, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2070, within a few words of the file.
     // why: the 2026-11-15 sync-and-trim pass moved the browser sections to docs/Browser-Use.md (2167 words); rounded up to the next 10.
-    ("docs/DESKTOP.md", Guide, 780),
+    ("docs/DESKTOP.md", Guide, 740),
     // why: operator-approved explainer for the agent-neutral .githooks security gate; 1364 words, rounded up to the next 100.
     // why: hook behavior review trims duplicated reuse instructions; retain the smaller budget.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 154 words net of the post-#834 additions; measured 1128, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 1130, within a few words of the file.
-    ("docs/GITHOOKS.md", Guide, 350),
+    ("docs/GITHOOKS.md", Guide, 330),
     // why: credentials table now describes the OS store and the plaintext opt-in; 5571 words, rounded up to the next 100.
     // Setup memory guidance replaces repeated setup/verification prose; keep the cut.
     // why: operator-approved (2026-10-14) automated macOS install (section 1) and browser access (section 7); 5188 words plus about 1%, rounded up to the next 50.
@@ -3210,7 +3210,7 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // section; measured count, rounded up to the next 10.
     // why: the 2026-11-11 trim-and-refresh pass cut 1145 words net (now 5666); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 5700, within a few words of the file.
-    ("docs/INSTALL.md", Guide, 1800),
+    ("docs/INSTALL.md", Guide, 1710),
     // why: operator-approved (2026-11-08) consolidation of MCP_CLIENT.md (894) and MCP_SERVER.md (951) into one
     // guide with a topology diagram; measured count, rounded up to the next 10.
     // why: the 2026-11-11 trim-and-refresh pass cut 191 words net of the post-#834 additions; measured 1737, rounded up to the next 10 so the cut stays cut.
@@ -3220,12 +3220,12 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 210 words net of the post-#834 additions; measured 1474, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 1480, within a few words of the file.
-    ("docs/MEMORY_GUIDE.md", Guide, 580),
+    ("docs/MEMORY_GUIDE.md", Guide, 540),
     // why: #237 documented refused truncated cloud replies.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 163 words net of the post-#834 additions; measured 820, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 820, within a few words of the file.
-    ("docs/MODELS.md", Guide, 470),
+    ("docs/MODELS.md", Guide, 460),
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 177 words net (now 973); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 990, within a few words of the file.
@@ -3253,16 +3253,16 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-22 D10 pass (#772 provider-unit ledger) trimmed 167 words and added the ledger contract; measured 3369 with #1072's account-recheck sentence, rounded up to the next 10 so the cut stays cut.
     // why: operator-approved (2026-11-25) +200 after #1133, #1134 and #1135 each added 22 or 23 words to the 1165 on main; any two exceed 1190.
     // why: the 2026-11-26 trim cut 49 words (1306 to 1257) to bring Guide back under its group cap; the row drops by the same amount, rounded to 10, so the cut stays cut and the approved headroom is unchanged.
-    ("docs/SECURE_RESEARCH.md", Guide, 1340),
+    ("docs/SECURE_RESEARCH.md", Guide, 1210),
     // why: operator-approved (2026-10-14) fold of ANALYTICS.md in here; 2157 words, cap set to 2750 for room to grow.
     // why: the 2026-11-11 trim-and-refresh pass cut 308 words net (now 1747); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
-    ("docs/SPEND_AND_NOTIFICATIONS.md", Guide, 670),
+    ("docs/SPEND_AND_NOTIFICATIONS.md", Guide, 640),
     // why: #244 made this the one memory contract: a gate table, and the #87
     // closeout facts it lacked.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 562 words net of the post-#834 additions; measured 2880, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2880, within a few words of the file.
-    ("docs/STRUCTURED_MEMORY.md", Guide, 1130),
+    ("docs/STRUCTURED_MEMORY.md", Guide, 1080),
     // why: operator-approved (2026-10-19) measured count with #546 and #550 together, raised instead of trimming.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 188 words net of the post-#834 additions; measured 1270, rounded up to the next 10 so the cut stays cut.
@@ -3277,12 +3277,12 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-28 edit added the operator-named URL rule (#1183) and cut two run anecdotes (1207 to 1200 words); lowered to 1210 so the cut stays cut.
     // why: the 2026-11-28 trim cut 16 words after #1194 took Guide 3 over its group cap; lowered to 1200 so the cut stays cut.
     // why: Christopher Grady (2026-12-01, 1:25 PM ET) raised this Guide row from 1200 to 1250 rather than trim. Stacked on #1258 the file is 1204 words.
-    ("docs/WEB_DECISION_ROUTER.md", Guide, 1250),
+    ("docs/WEB_DECISION_ROUTER.md", Guide, 1210),
     // why: operator netconnect user guide; 3293 words after the doc-sync trim and the diag tier, rounded up to the next 100.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2540, within a few words of the file.
-    ("docs/netconnect.md", Guide, 650),
+    ("docs/netconnect.md", Guide, 620),
     ("docs/screenshots/README.md", Evidence, 120),
     // why: the seven folder-README rows below are operator-requested per-file indexes (one line per file);
     // each is its size plus about 10%, rounded up to the next 10.
