@@ -79,6 +79,9 @@ pub enum WebCommand {
         /// Concrete starting URL; repeat for multiple sites. Does not grant access.
         #[arg(long)]
         url: Vec<String>,
+        /// Opt in to sending a short query to the configured search provider.
+        #[arg(long, value_parser = ["pages", "provider"])]
+        engine: Option<String>,
     },
     /// Cancel your bounded research request.
     Cancel,
@@ -394,10 +397,15 @@ pub fn web(command: WebCommand, origin: Option<String>) -> anyhow::Result<()> {
                 json!({"query":query,"group":group,"engine":engine.as_deref().unwrap_or(if group.is_some() { "pages" } else { "google" }),"count":count}),
             ),
         ),
-        WebCommand::Research { query, group, url } => (
+        WebCommand::Research {
+            query,
+            group,
+            url,
+            engine,
+        } => (
             "POST",
             "/api/web/research",
-            Some(json!({"query":query,"group":group,"urls":url})),
+            Some(json!({"query":query,"group":group,"urls":url,"engine":engine})),
         ),
         WebCommand::Cancel => ("POST", "/api/web/research/cancel", Some(json!({}))),
         WebCommand::Inject => ("POST", "/api/web/inject", Some(json!({}))),

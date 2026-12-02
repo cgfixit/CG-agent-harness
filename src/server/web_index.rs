@@ -191,6 +191,13 @@ pub struct Coverage {
     pub elapsed_ms: u128,
 }
 
+pub(super) struct ExactReadScope<'a> {
+    pub urls: &'a [String],
+    pub group: Option<&'a str>,
+    pub deadline: Instant,
+    pub audit: &'a Audit,
+}
+
 impl WebTool {
     fn cache_dir(&self) -> PathBuf {
         self.tools_dir.join("web_cache")
@@ -288,7 +295,7 @@ impl WebTool {
 
     /// `policy` on the blocking pool: it reads, parses and hashes the policy
     /// file, which an async fn must not do on its worker.
-    async fn policy_off_worker(&self) -> Result<crate::server::web_policy::Policy> {
+    pub(super) async fn policy_off_worker(&self) -> Result<crate::server::web_policy::Policy> {
         self.off_worker(|web, _| web.policy()).await
     }
 
@@ -639,13 +646,59 @@ impl WebTool {
             .try_acquire_owned()
             .map_err(|_| error("WEB_BUSY", "a web read is already running"))?;
         let start = Instant::now();
-        let deadline = start + Duration::from_secs(self.limits.run_seconds);
+        let scope = ExactReadScope {
+            urls: &targets,
+            group,
+            deadline: start + Duration::from_secs(self.limits.run_seconds),
+            audit,
+        };
+        let (pages, mut coverage) = self.read_exact_pages(&_guard, scope, || Ok(())).await?;
+        if let Some(first) = pages.first().cloned() {
+            let (selected, last_owner) = (group.map(str::to_string), owner.to_string());
+            self.off_worker(move |web, wanted| web.store_last(&first, selected.as_deref(), &last_owner, wanted))
+                .await?;
+            // Publishing waited for the blocking pool and the policy lock, and
+            // rechecked only the first page: reload before any page is delivered.
+            self.check_enabled()?;
+            let policy = self.policy()?;
+            for page in &pages {
+                page.validate(&policy, group)?;
+            }
+        }
+        coverage.elapsed_ms = start.elapsed().as_millis();
+        Ok(
+            json!({"pages":pages,"coverage":coverage,"complete":pages.len()==targets.len(),
+            "notice":"Exact requested URLs only. /web inject selects the first successful page; use /web research to synthesize multiple sources."}),
+        )
+    }
+
+    /// Exact reads share pacing and byte limits. Only the caller can elect to
+    /// update its saved selection or make these extracts part of an answer.
+    pub(super) async fn read_exact_pages(
+        &self,
+        permit: &tokio::sync::OwnedSemaphorePermit,
+        scope: ExactReadScope<'_>,
+        mut authorize_attempt: impl FnMut() -> Result<()>,
+    ) -> Result<(Vec<Page>, Coverage)> {
+        if !std::sync::Arc::ptr_eq(permit.semaphore(), &self.search_gate) {
+            return Err(error(
+                "WEB_BUSY",
+                "exact reads require this home's active search permit",
+            ));
+        }
+        let ExactReadScope {
+            urls,
+            group,
+            deadline,
+            audit,
+        } = scope;
         let mut coverage = Coverage::default();
         let mut counts = BTreeMap::new();
         let mut last = BTreeMap::new();
         let mut pages = Vec::new();
-        for (index, target) in targets.iter().enumerate() {
+        for (index, target) in urls.iter().enumerate() {
             self.check_enabled()?;
+            authorize_attempt()?;
             if let Some(page) = self
                 .crawl_get(
                     target,
@@ -665,7 +718,7 @@ impl WebTool {
             }
             self.check_enabled()?;
             if coverage.budget_exhausted.is_some() {
-                coverage.unvisited.extend(targets[index..].iter().cloned());
+                coverage.unvisited.extend(urls[index..].iter().cloned());
                 break;
             }
         }
@@ -674,23 +727,7 @@ impl WebTool {
         for page in &pages {
             page.validate(&policy, group)?;
         }
-        if let Some(first) = pages.first().cloned() {
-            let (selected, last_owner) = (group.map(str::to_string), owner.to_string());
-            self.off_worker(move |web, wanted| web.store_last(&first, selected.as_deref(), &last_owner, wanted))
-                .await?;
-            // Publishing waited for the blocking pool and the policy lock, and
-            // rechecked only the first page: reload before any page is delivered.
-            self.check_enabled()?;
-            let policy = self.policy()?;
-            for page in &pages {
-                page.validate(&policy, group)?;
-            }
-        }
-        coverage.elapsed_ms = start.elapsed().as_millis();
-        Ok(
-            json!({"pages":pages,"coverage":coverage,"complete":pages.len()==targets.len(),
-            "notice":"Exact requested URLs only. /web inject selects the first successful page; use /web research to synthesize multiple sources."}),
-        )
+        Ok((pages, coverage))
     }
 
     /// Bounded recursive fetch: the exact start URLs seed a discovery crawl that

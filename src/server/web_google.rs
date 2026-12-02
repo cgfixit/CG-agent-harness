@@ -17,6 +17,7 @@ use crate::common::errors::Result;
 /// Public Google answers bursts with challenges: chat searches there are at
 /// least this far apart whatever `web.pace_ms` says. SerpAPI is never paced.
 pub(crate) const PUBLIC_SEARCH_PACE_FLOOR_MS: u64 = 3000;
+const SERPAPI_ENDPOINT: &str = "https://serpapi.com/search.json";
 
 /// When the next public Google request may leave, or `WEB_SEARCH_PACED` when
 /// that is not before the call's own deadline (never block past it).
@@ -621,7 +622,7 @@ impl WebTool {
             count,
             enabled,
             audit,
-            url::Url::parse("https://serpapi.com/search.json").unwrap(),
+            url::Url::parse(SERPAPI_ENDPOINT).expect("fixed provider endpoint"),
         )
         .await
     }
@@ -635,6 +636,36 @@ impl WebTool {
         audit: &Audit,
         endpoint: url::Url,
     ) -> Result<Value> {
+        self.validate_provider_search(query, count, enabled)?;
+        let gate = self
+            .search_gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| error("WEB_BUSY", "a web search is already running"))?;
+        self.provider_search_held(&gate, query, count, enabled, audit, endpoint)
+            .await
+    }
+
+    pub(super) async fn research_provider_search(
+        &self,
+        gate: &tokio::sync::OwnedSemaphorePermit,
+        query: &str,
+        count: usize,
+        audit: &Audit,
+    ) -> Result<Value> {
+        self.validate_provider_search(query, count, true)?;
+        self.provider_search_held(
+            gate,
+            query,
+            count,
+            true,
+            audit,
+            url::Url::parse(SERPAPI_ENDPOINT).expect("fixed provider endpoint"),
+        )
+        .await
+    }
+
+    fn validate_provider_search(&self, query: &str, count: usize, enabled: bool) -> Result<()> {
         if query.trim().is_empty() || query.chars().count() > 200 || !(1..=10).contains(&count) {
             return Err(error(
                 "WEB_BAD_QUERY",
@@ -644,12 +675,21 @@ impl WebTool {
         if !enabled {
             return Err(error("WEB_DISABLED", "web access is disabled"));
         }
-        self.check_enabled()?;
-        let _gate = self
-            .search_gate
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| error("WEB_BUSY", "a web search is already running"))?;
+        self.check_enabled()
+    }
+
+    async fn provider_search_held(
+        &self,
+        gate: &tokio::sync::OwnedSemaphorePermit,
+        query: &str,
+        count: usize,
+        enabled: bool,
+        audit: &Audit,
+        endpoint: url::Url,
+    ) -> Result<Value> {
+        if !std::sync::Arc::ptr_eq(gate.semaphore(), &self.search_gate) {
+            return Err(error("WEB_BUSY", "search requires this home's active search permit"));
+        }
         // The saved key is read only when a SerpAPI hop could run.
         let reads_key = match &self.search_provider {
             SearchProvider::GooglePublic => false,

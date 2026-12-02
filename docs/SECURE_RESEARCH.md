@@ -149,11 +149,13 @@ HTML extraction skips scripts, styles, forms and marked-hidden content,
 not CSS-only hiding. Complexity refusals save no partial
 result. Receipts bind canonical URL, digest, time and passage offsets.
 
-Research accepts permitted start URLs, group seeds, literal prefixes and
-bounded cache matches. Unseeded wildcards may return `WEB_SEED_REQUIRED`.
-Scoped robots reads spend budget. Unreadable robots limits traversal to
-seeds. Tantivy BM25 ranks permitted extracts. Citations drop unknown IDs
-and unsupported quotes.
+Research starts from permitted URLs, seeds or cached pages. Unseeded
+wildcards can return `WEB_SEED_REQUIRED`. Robots checks spend crawl budget;
+unreadable robots limits traversal to seeds.
+`/web research --engine provider` sends one short query to the configured
+provider. It reads exact results within policy, group and read limits.
+Listings grant no access. This mode takes no seeds and follows no links.
+Both modes check citation IDs and exact quotes against retrieved passages.
 
 `/web job` and `/web jobs` inspect owner-bound work that survives the tab;
 `/web cancel` stops research. Restart never resumes it.
