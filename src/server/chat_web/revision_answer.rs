@@ -642,22 +642,23 @@ impl FactPlan {
                         }
                     }
                 }
-                (FactKind::ReportedAffiliation, evidence) => {
-                    if let Some(FactEvidence::Cited {
+                (
+                    FactKind::ReportedAffiliation,
+                    Some(FactEvidence::Cited {
                         excerpt,
                         attribution: None,
-                    }) = evidence
-                    {
-                        if let Some(verified) = verify(&excerpt, shown) {
-                            if affiliation_addition::states_missing_affiliation(&excerpt.quote)
-                                && affiliation_addition::requested_notice(&shown[verified.first], &self.question, shown)
-                            {
-                                verified.write(&mut reply, &excerpt);
-                                continue;
-                            }
+                    }),
+                ) => {
+                    if let Some(verified) = verify(&excerpt, shown) {
+                        if affiliation_addition::states_missing_affiliation(&excerpt.quote)
+                            && affiliation_addition::requested_notice(&shown[verified.first], &self.question, shown)
+                        {
+                            verified.write(&mut reply, &excerpt);
+                            continue;
                         }
                     }
                 }
+                (FactKind::ReportedAffiliation, _) => {}
                 (FactKind::AffiliationChange, evidence) => {
                     let next = answer
                         .as_ref()
