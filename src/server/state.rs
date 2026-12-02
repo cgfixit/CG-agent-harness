@@ -1,6 +1,6 @@
 //! Shared application state for the console.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,8 +27,6 @@ use tokio_util::sync::CancellationToken;
 
 pub const HARNESS_LOOP_TOOL: &str = "harness_loop";
 pub const AGENT_RUN_TOOL: &str = "agent_run";
-/// A 27b turn can sit in the model server for minutes; the in-flight lock must outlast it.
-pub const LOOP_INFLIGHT_TTL_SEC: f64 = 900.0;
 
 pub fn auth_operation_concurrency(cfg: &AppConfig) -> Result<usize> {
     Ok(cfg.u64_in("auth.max_concurrent_operations", 2, 1..=4)? as usize)
@@ -100,7 +98,7 @@ pub struct AppState {
     pub audit: Audit,
     pub rate_limiter: RateLimiter,
     pub loop_rate_limiter: RateLimiter,
-    pub loop_inflight: Mutex<HashMap<String, f64>>,
+    pub loop_inflight: Mutex<HashSet<String>>,
     /// Server-side `/loop` runs that outlive the browser connection.
     pub loops: super::loop_runner::LoopManager,
     /// Chat turns waiting for the operator to confirm a composed fetch (#901).
@@ -723,24 +721,30 @@ impl AppState {
         None
     }
 
-    /// 409 `LOOP_IN_FLIGHT` when a turn for this session is still running.
-    pub fn claim_loop_inflight(&self, session_id: &str) -> bool {
-        let now = crate::common::now_ts();
-        let mut map = self.loop_inflight.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(started) = map.get(session_id) {
-            if now - started < LOOP_INFLIGHT_TTL_SEC {
-                return false;
-            }
+    /// A session owns one loop turn for the lifetime of its handler.
+    pub(super) fn claim_loop_inflight(&self, session_id: &str) -> Option<LoopClaim<'_>> {
+        let mut claims = self.loop_inflight.lock().unwrap_or_else(|p| p.into_inner());
+        if !claims.insert(session_id.to_string()) {
+            return None;
         }
-        map.insert(session_id.to_string(), now);
-        true
+        Some(LoopClaim {
+            claims: &self.loop_inflight,
+            session_id: session_id.to_string(),
+        })
     }
+}
 
-    pub fn release_loop_inflight(&self, session_id: &str) {
-        self.loop_inflight
+pub(super) struct LoopClaim<'a> {
+    claims: &'a Mutex<HashSet<String>>,
+    session_id: String,
+}
+
+impl Drop for LoopClaim<'_> {
+    fn drop(&mut self) {
+        self.claims
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .remove(session_id);
+            .remove(&self.session_id);
     }
 }
 
