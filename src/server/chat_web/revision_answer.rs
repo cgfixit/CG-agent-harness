@@ -1,4 +1,3 @@
-#[path = "revision_answer/affiliation_addition.rs"]
 mod affiliation_addition;
 
 use affiliation_addition::{affiliation_comparison, reported_addition};
