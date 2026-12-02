@@ -588,6 +588,24 @@ impl FactPlan {
                 }
                 continue;
             }
+            if let Some(notice) = journal_notice::volume_issue_record(&label).filter(|_| fact.kind == FactKind::Fact) {
+                if let Some(FactEvidence::Cited {
+                    excerpt,
+                    attribution: None,
+                }) = evidence
+                {
+                    if let Some(citation) =
+                        journal_notice::volume_issue_citation(notice, &excerpt, &self.question, shown)
+                    {
+                        if let Some(source) = verify(&citation, shown) {
+                            source.write(&mut reply, &citation);
+                            continue;
+                        }
+                    }
+                }
+                reply.push_str("Unresolved in the retrieved evidence.\n\n");
+                continue;
+            }
             if let Some(notice) =
                 journal_notice::issue_record(&label).filter(|_| evidence.is_some() && fact.kind == FactKind::Fact)
             {
