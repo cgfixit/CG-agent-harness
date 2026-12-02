@@ -97,6 +97,157 @@ pub(super) fn edition_source<'a>(notice: bool, question: &str, shown: &'a [Passa
         .then_some((index + 1, source))
 }
 
+/// The notice byline identifies its public issuer. Reporting an error to an editor is a different role.
+pub(super) fn public_reporter_label(label: &str) -> bool {
+    matches!(
+        label.trim_end_matches(['?', '.']),
+        "entity that publicly reported the correction"
+            | "who publicly reported the correction"
+            | "public reporter of the correction"
+            | "who issued the correction notice"
+    )
+}
+
+pub(super) fn public_reporter(selection: &Citation, question: &str, shown: &[Passage]) -> Option<Citation> {
+    let selected = &shown[verify(selection, shown)?.first];
+    let (_, notice) = edition_source(true, question, shown)?;
+    if same_record(selected, notice) && !selection.quote.contains(") ") {
+        // Preserve direct statements on the notice. Bibliographic selections must match its own citation.
+        return Some(selection.clone());
+    }
+    if !same_record(selected, notice)
+        && !edition_source(false, question, shown).is_some_and(|(_, original)| same_record(selected, original))
+    {
+        return None;
+    }
+    let title = notice.title.split(" | ").next()?.trim();
+    let mut result: Option<Citation> = None;
+    for (index, passage) in shown.iter().enumerate().filter(|(_, p)| same_record(p, notice)) {
+        for line in passage.text.lines().map(str::trim) {
+            let Some(reference) = line.strip_prefix("Citation: ") else {
+                continue;
+            };
+            let reference = reference.split(" https://doi.org/").next()?.trim_end();
+            let Some((author_year, cited_title)) = reference.split_once(") ") else {
+                continue;
+            };
+            let Some((author, year)) = author_year.rsplit_once(" (") else {
+                continue;
+            };
+            if author.trim().is_empty()
+                || year.len() != 4
+                || !year.bytes().all(|b| b.is_ascii_digit())
+                || !cited_title
+                    .strip_prefix(title)
+                    .is_some_and(|tail| tail.starts_with('.'))
+                || !selection
+                    .quote
+                    .get(selection.quote.len().saturating_sub(reference.len())..)
+                    .is_some_and(|listed| listed.eq_ignore_ascii_case(reference))
+            {
+                continue;
+            }
+            let citation = Citation {
+                id: format!("S{}", index + 1),
+                quote: format!("Citation: {reference}"),
+            };
+            if verify(&citation, shown).is_some() {
+                if result.as_ref().is_some_and(|prior| prior.quote != citation.quote) {
+                    return None;
+                }
+                result = Some(citation);
+            }
+        }
+    }
+    result
+}
+
+/// A short selection can inherit only its own immediately preceding omission statement.
+/// The affected-author row must independently select that same person on the requested notice.
+pub(super) fn missing_affiliation(
+    selection: &Citation,
+    plan: &super::FactPlan,
+    answer: Option<&super::FactAnswer>,
+    shown: &[Passage],
+) -> Option<Citation> {
+    let source = &shown[verify(selection, shown)?.first];
+    let (_, notice) = edition_source(true, &plan.question, shown)?;
+    if !same_record(source, notice) {
+        return None;
+    }
+    let (before, institution) = selection.quote.split_once(" is also affiliated with")?;
+    let person = before.rsplit_once(". ").map_or(before, |(_, subject)| subject);
+    if person.is_empty() || institution.trim_matches([' ', ':', '.']).is_empty() {
+        return None;
+    }
+    let value = &selection.quote[before.len() - person.len()..];
+
+    let inventory = plan.prompt();
+    let mut authors = inventory.as_array()?.iter().filter(|row| {
+        row["label"].as_str().is_some_and(|label| {
+            matches!(
+                label.to_ascii_lowercase().as_str(),
+                "affected author"
+                    | "affected author's full name"
+                    | "affected author’s full name"
+                    | "author whose record changed"
+                    | "author with corrected affiliation"
+            )
+        })
+    });
+    if let Some(row) = authors.next() {
+        let author = answer?.unique_row(row["id"].as_u64()? as usize)?;
+        let super::FactEvidence::Cited {
+            excerpt,
+            attribution: None,
+        } = super::parse_evidence(author)?
+        else {
+            return None;
+        };
+        if authors.next().is_some()
+            || !same_record(&shown[verify(&excerpt, shown)?.first], notice)
+            || !(excerpt.quote == person || excerpt.quote == value || excerpt.quote.ends_with(&format!(". {value}")))
+        {
+            return None;
+        }
+    } else if value == selection.quote {
+        return None;
+    }
+    if value != selection.quote {
+        return super::affiliation_addition::states_missing_affiliation(&selection.quote).then(|| selection.clone());
+    }
+    let mut result: Option<Citation> = None;
+    for (index, p) in shown.iter().enumerate().filter(|(_, p)| same_record(p, notice)) {
+        let parts = consecutive(p, shown);
+        let text: String = parts.iter().map(|part| part.text.as_str()).collect();
+        for (offset, _) in text.match_indices(value) {
+            // Anchor the expanded quotation to the selected occurrence in its verified passage range.
+            if p.start + offset < source.start || p.start + offset >= source.end {
+                continue;
+            }
+            let prefix = text[..offset].trim_end();
+            let Some(before_period) = prefix.strip_suffix('.') else {
+                continue;
+            };
+            let start = before_period.rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
+            let prefix = text[start..offset].trim_start();
+            let citation = Citation {
+                id: format!("S{}", index + 1),
+                quote: format!("{prefix}{value}"),
+            };
+            if super::affiliation_addition::states_missing_affiliation(&citation.quote)
+                && verify(&citation, shown).is_some()
+            {
+                if result.as_ref().is_some_and(|prior| prior.quote != citation.quote) {
+                    return None;
+                }
+                result = Some(citation);
+            }
+        }
+    }
+    result
+}
+
 fn explicit_fields_agree(source: &Passage, field: &str, shown: &[Passage]) -> bool {
     shown
         .iter()

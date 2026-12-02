@@ -243,21 +243,29 @@ pub(super) fn planned_people_match(label: &str, people: &[&str]) -> bool {
 
 /// Require the notice to connect an omission with an affirmative, named affiliation.
 pub(super) fn states_missing_affiliation(quote: &str) -> bool {
-    let lower = quote.to_lowercase();
-    let Some((omission, value)) = lower.split_once(". ") else {
+    let Some((omission, value)) = quote.split_once(". ") else {
         return false;
     };
-    if !mentions_affiliation(omission)
-        || !["not indicated", "omitted", "missing"]
-            .iter()
-            .any(|word| omission.contains(word))
-    {
-        return false;
-    }
     let Some((subject, institution)) = value.split_once(" is also affiliated with") else {
         return false;
     };
-    !subject.is_empty() && !institution.trim_matches([' ', ':', '.']).is_empty()
+    if !matches!(named_people(subject).as_slice(), [name] if *name == subject)
+        || institution.trim_matches([' ', ':', '.']).is_empty()
+    {
+        return false;
+    }
+    static OMISSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:one of the affiliations|one affiliation|an affiliation|the affiliation)(?: (?:for|of) (?P<owner>.+?))? (?:is|was) (?:omitted|missing|not indicated)$").expect("affiliation omission")
+    });
+    OMISSION.captures(omission).is_some_and(|c| {
+        c.name("owner").is_none_or(|owner| {
+            let owner = owner.as_str();
+            static ORDINAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"^the [1-9][0-9]*(?:st|nd|rd|th) author$").expect("ordinal author")
+            });
+            owner == subject || ORDINAL.is_match(owner)
+        })
+    })
 }
 
 pub(super) fn reported_addition(

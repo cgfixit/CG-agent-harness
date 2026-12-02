@@ -506,6 +506,22 @@ impl FactPlan {
                 continue;
             }
             let label = fact.label.to_ascii_lowercase();
+            if journal_notice::public_reporter_label(&label) {
+                if let Some(FactEvidence::Cited {
+                    excerpt,
+                    attribution: None,
+                }) = evidence
+                {
+                    if let Some(citation) = journal_notice::public_reporter(&excerpt, &self.question, shown) {
+                        verify(&citation, shown)
+                            .expect("verified notice citation")
+                            .write(&mut reply, &citation);
+                        continue;
+                    }
+                }
+                reply.push_str("Unresolved in the retrieved evidence.\n\n");
+                continue;
+            }
             let title_record = journal_notice::edition_label(&label, &["title"]);
             if let Some(notice) = title_record
                 .or_else(|| journal_notice::url_record(&label))
@@ -649,13 +665,11 @@ impl FactPlan {
                         attribution: None,
                     }),
                 ) => {
-                    if let Some(verified) = verify(&excerpt, shown) {
-                        if affiliation_addition::states_missing_affiliation(&excerpt.quote)
-                            && affiliation_addition::requested_notice(&shown[verified.first], &self.question, shown)
-                        {
-                            verified.write(&mut reply, &excerpt);
-                            continue;
-                        }
+                    if let Some(full) = journal_notice::missing_affiliation(&excerpt, self, answer.as_ref(), shown) {
+                        verify(&full, shown)
+                            .expect("verified omission and affiliation")
+                            .write(&mut reply, &full);
+                        continue;
                     }
                 }
                 (FactKind::ReportedAffiliation, _) => {}
@@ -1141,6 +1155,45 @@ mod tests {
         assert!(!affiliation_addition::states_missing_affiliation(
             "The authors contacted the editors."
         ));
+    }
+
+    #[test]
+    fn issuer_and_affiliation_require_the_requested_notice_and_same_author() {
+        let title = "Spring migration of garden birds";
+        let citation = format!("Journal Staff (2015) Correction: {title}. Journal 10(1).");
+        let listing = format!("21 Jan 2015: {citation}");
+        let value = "Ada Lee is also affiliated with: Field Institute.";
+        let full = format!("One affiliation for Ada Lee was omitted. {value}");
+        let mut original = passage(&format!("{listing}\n"), 0);
+        original.title = title.into();
+        original.url = "https://example.org/birds".into();
+        let mut notice = passage(
+            &format!("{full} Another sentence.\nCitation: {citation} https://doi.org/example\n"),
+            0,
+        );
+        notice.title = format!("Correction: {title}");
+        let question = "Who publicly reported the correction and what affiliation was missing? Use https://example.org/birds and https://example.org/notice";
+        let plan = FactPlan::parse(r#"{"facts":[{"kind":"fact","label":"who publicly reported the correction"},{"kind":"fact","label":"affected author's full name"},{"kind":"fact","label":"missing affiliation for the affected author"}]}"#,question).unwrap();
+        let cited = |id, source, quote: &str| serde_json::json!({"id":id,"result":"cited","excerpt":{"id":source,"quote":quote}});
+        let answer = |author: &str| {
+            serde_json::json!({"facts":[cited(1,"S1",&listing),cited(2,"S2",author),cited(3,"S2",value)]}).to_string()
+        };
+        let render = |n: &Passage, author: &str| plan.render(&answer(author), &[original.clone(), n.clone()]);
+        let good = render(&notice, &full);
+        assert!(good.contains(&format!("> Citation: {citation}\n\nSource [S2]")));
+        assert_eq!(good.matches(&format!("> {full}\n\nSource [S2]")).count(), 2);
+        let wrong = full.replace("for Ada Lee", "for Nora Fox");
+        let mut conflicting = notice.clone();
+        conflicting.text = notice.text.replace(&full, &wrong);
+        conflicting.end = conflicting.text.len();
+        assert!(render(&conflicting, &wrong).ends_with("Unresolved in the retrieved evidence."));
+        notice.title = "Correction: A different record".into();
+        assert_eq!(
+            render(&notice, &full)
+                .matches("Unresolved in the retrieved evidence.")
+                .count(),
+            2
+        );
     }
 
     #[test]
