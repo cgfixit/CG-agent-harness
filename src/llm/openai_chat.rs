@@ -230,6 +230,20 @@ fn response_think_leak(parsed: &Value) -> bool {
         .is_some_and(|content| residual_think_leak(strip_leading_reasoning(content)))
 }
 
+/// A metered tool request cannot retry a leaking reply or expose its tool calls.
+pub(crate) fn check_tool_reply(parsed: Value) -> Result<Value> {
+    if response_think_leak(&parsed) {
+        let input = parsed["usage"]["prompt_tokens"].as_u64();
+        let output = parsed["usage"]["completion_tokens"].as_u64();
+        return Err(llm_err("tool reply looked like leaked thinking and was withheld")
+            .detail("think_leak", true)
+            .detail("prompt_tokens", json!(input))
+            .detail("completion_tokens", json!(output))
+            .detail("usage_reported", input.is_some() && output.is_some()));
+    }
+    Ok(parsed)
+}
+
 fn merge_usage(mut kept: Value, first: &Value) -> Value {
     if let (Some(extra), Some(base)) = (
         first["usage"]["completion_tokens"].as_u64(),
@@ -598,17 +612,27 @@ impl ChatClient {
         self.post_without_think_leak(payload, output, None).await
     }
 
-    /// A single tool-free JSON request. The caller owns both schema validation and the shared budget.
-    pub(crate) async fn chat_json_once(
+    /// A single buffered request. The caller owns schema validation and completion admission.
+    pub(crate) async fn chat_once(
         &self,
         system: &str,
         messages: &[Value],
         model: &str,
         sampling: TurnSampling,
+        tools: &[Value],
+        json: bool,
     ) -> Result<Value> {
         let mut all = vec![json!({"role":"system","content":system})];
         all.extend_from_slice(messages);
-        let payload = completion_payload(model, &all, sampling, &[], true, true, self.reasoning_effort.as_deref());
+        let payload = completion_payload(
+            model,
+            &all,
+            sampling,
+            tools,
+            true,
+            json,
+            self.reasoning_effort.as_deref(),
+        );
         self.send_payload(payload, None, None).await
     }
 
@@ -1211,6 +1235,20 @@ mod tests {
             config.limit("models.local_llm.repeat_abort_lines"),
             DEFAULT_REPEAT_ABORT_LINES as u64
         );
+    }
+
+    #[test]
+    fn metered_tool_reply_with_leaked_thinking_withholds_calls_and_retains_usage() {
+        let response = json!({"choices":[{"finish_reason":"tool_calls","message":{
+            "content":"Thinking process: read the notes, then answer.",
+            "tool_calls":[{"id":"c1","function":{"name":"web_read","arguments":"{}"}}]
+        }}],"usage":{"prompt_tokens":70,"completion_tokens":21}});
+        let refusal = check_tool_reply(response.clone()).unwrap_err();
+        assert_eq!(refusal.details["think_leak"], true);
+        assert_eq!(refusal.details["completion_tokens"], 21);
+        let mut clean = response;
+        clean["choices"][0]["message"]["content"] = Value::Null;
+        assert_eq!(check_tool_reply(clean.clone()).unwrap(), clean);
     }
 
     #[tokio::test]

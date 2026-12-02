@@ -15,7 +15,9 @@ use crate::llm::openai_chat::{parse_chat_response, ChatMessage, ChatResult};
 use crate::server::tool_inventory::names_from_definitions;
 
 pub(crate) mod evidence;
+mod fetch_retry;
 mod revision_answer;
+pub(crate) mod revision_budget;
 
 pub fn tools_for(mode: super::sessions::GoalWebMode) -> Vec<Value> {
     tools()
@@ -213,7 +215,7 @@ fn fetch_args(args: &str) -> Result<FetchArgs> {
     if parsed
         .query
         .as_ref()
-        .is_some_and(|query| query.trim().is_empty() || query.chars().count() > 200)
+        .is_some_and(|query| query.trim().is_empty() || query.chars().count() > super::schemas::MAX_WEB_QUERY_LEN)
     {
         return Err(error("WEB_TOOL_ARGUMENTS", "fetch query must have 1–200 characters"));
     }
@@ -765,6 +767,25 @@ fn charge_attempt(
     charged
 }
 
+pub(super) fn revision_credits(
+    state: &AppState,
+    owner: &str,
+    run_id: Option<&str>,
+    goal: &str,
+    typed_selection: bool,
+    cap: u64,
+) -> Result<Option<std::sync::Arc<revision_budget::Budget>>> {
+    match run_id {
+        Some(id)
+            if typed_selection
+                && evidence::Comparison::for_goal(goal).is_some_and(evidence::Comparison::uses_verbatim_answer) =>
+        {
+            state.loops.revision_budget(owner, id, goal, cap)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Cancellation covers model calls AND reads. The caller owns the generation gate.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_stream(
@@ -799,13 +820,26 @@ pub async fn run_stream(
         result = tokio::time::timeout(Duration::from_secs_f64(state.web_turn_deadline_sec(model, &web.limits).max(1.0)), run_inner(state, web, owner, sign_in, system, history, model, cap, temperature, token_ratio, web_mode, result_reads, sized_tuned, loop_turn, goal, user_message, run_id, output, &mut usage, &mut known_completion_tokens, usage_snapshot)) =>
             result.unwrap_or_else(|_| Err(error("WEB_TIMEOUT", "chat web turn deadline exceeded"))),
     };
-    result.map_err(|failure| match usage {
-        Some(tokens) => failure
-            .detail("prompt_tokens", json!(tokens.input_tokens))
-            .detail("completion_tokens", json!(tokens.output_tokens))
-            .detail("known_completion_tokens", known_completion_tokens)
-            .detail("usage_reported", tokens.usage_reported()),
-        None => failure,
+    result.map_err(|failure| {
+        if failure.code == "WEB_REVISION_USAGE"
+            || failure.details["think_leak"] == true && failure.details.get("usage_reported").is_some()
+        {
+            let input = failure.details["prompt_tokens"].as_u64();
+            let output = failure.details["completion_tokens"].as_u64();
+            known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
+            if let Some(tokens) = &mut usage {
+                tokens.input_tokens = tokens.input_tokens.zip(input).map(|(sum, n)| sum.saturating_add(n));
+                tokens.output_tokens = tokens.output_tokens.zip(output).map(|(sum, n)| sum.saturating_add(n));
+            }
+        }
+        match usage {
+            Some(tokens) => failure
+                .detail("prompt_tokens", json!(tokens.input_tokens))
+                .detail("completion_tokens", json!(tokens.output_tokens))
+                .detail("known_completion_tokens", known_completion_tokens)
+                .detail("usage_reported", tokens.usage_reported()),
+            None => failure,
+        }
     })
 }
 
@@ -843,6 +877,7 @@ async fn run_inner(
     let mut sources = Vec::new();
     let authorized = Authorized::default();
     let mut searches = std::collections::BTreeMap::new();
+    let mut fetch_retries = web.limits.typed_selection.then(fetch_retry::RefusedQueries::default);
     let mut used_calls = 0;
     // `web.run_limits` spent by this turn when it is not a server-run loop's.
     let mut turn_spend = super::web_run_budget::RunSpend::default();
@@ -863,6 +898,12 @@ async fn run_inner(
     let comparison = (run_id.is_some() && web.limits.typed_selection)
         .then(|| evidence::Comparison::for_goal(question))
         .flatten();
+    let budget = revision_credits(state, owner, run_id, goal, web.limits.typed_selection, cap)?;
+    let cap = if !web_mode.enabled() {
+        budget.as_ref().map_or(cap, |b| cap.min(b.remaining()))
+    } else {
+        cap
+    };
     let mut route = StickyRoute::from_user_message(question);
     route.observe_notes_in_prompt(system);
     // A local chat turn carries its notes excerpts with the new message.
@@ -968,18 +1009,44 @@ async fn run_inner(
                     .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
                     .await?;
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
-                let result = state
-                    .chat
-                    .chat_json_once(
-                        revision_answer::PLAN_INSTRUCTIONS,
-                        &[json!({"role":"user","content":plan_input.to_string()})],
-                        model,
-                        crate::llm::openai_chat::TurnSampling {
-                            max_tokens: plan_cap,
-                            temperature: 0.0,
-                        },
-                    )
-                    .await;
+                let messages = [json!({"role":"user","content":plan_input.to_string()})];
+                let sampling = crate::llm::openai_chat::TurnSampling {
+                    max_tokens: plan_cap,
+                    temperature: 0.0,
+                };
+                let result = match &budget {
+                    Some(b) => {
+                        b.send(
+                            &state.chat,
+                            revision_answer::PLAN_INSTRUCTIONS,
+                            &messages,
+                            model,
+                            sampling,
+                            &[],
+                            false,
+                            true,
+                        )
+                        .await
+                    }
+                    None => {
+                        state
+                            .chat
+                            .chat_once(
+                                revision_answer::PLAN_INSTRUCTIONS,
+                                &messages,
+                                model,
+                                sampling,
+                                &[],
+                                true,
+                            )
+                            .await
+                    }
+                };
+                if let Err(failure) = &result {
+                    if failure.code == "WEB_REVISION_USAGE" {
+                        return Err(failure.clone());
+                    }
+                }
                 plan_reservation = plan_cap;
                 let (input, output) = match &result {
                     Ok(reply) => (
@@ -1050,6 +1117,11 @@ async fn run_inner(
         evidence_system
     };
     let cap = cap - plan_reservation;
+    let cap = if budget.is_some() && revision_system.is_some() {
+        cap.min(3072)
+    } else {
+        cap
+    };
     let extra_system_tokens = super::compaction::estimate_tokens(system).saturating_sub(base_system_tokens);
     let mut evidence_changed = false;
     let mut peak_extra = 0u64;
@@ -1093,19 +1165,39 @@ async fn run_inner(
                     .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
                     .await?;
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
-                let digest = state
-                    .chat
-                    .chat_json(
-                        super::web_research::ANSWER_SYSTEM,
-                        &[ChatMessage {
-                            role: "user".into(),
-                            content: input.to_string(),
-                        }],
-                        Some(model),
-                        digest_cap,
-                        0.0,
-                    )
-                    .await;
+                let digest = match &budget {
+                    Some(b) => b
+                        .send(
+                            &state.chat,
+                            super::web_research::ANSWER_SYSTEM,
+                            &[json!({"role":"user","content":input.to_string()})],
+                            model,
+                            crate::llm::openai_chat::TurnSampling {
+                                max_tokens: digest_cap,
+                                temperature: 0.0,
+                            },
+                            &[],
+                            true,
+                            true,
+                        )
+                        .await
+                        .and_then(|v| parse_chat_response(&v, model)),
+                    None => {
+                        state
+                            .chat
+                            .chat_json(
+                                super::web_research::ANSWER_SYSTEM,
+                                &[ChatMessage {
+                                    role: "user".into(),
+                                    content: input.to_string(),
+                                }],
+                                Some(model),
+                                digest_cap,
+                                0.0,
+                            )
+                            .await
+                    }
+                };
                 let (input, output) = match &digest {
                     Ok(reply) => {
                         prompt_tokens = prompt_tokens.saturating_add(reply.prompt_tokens);
@@ -1242,10 +1334,25 @@ async fn run_inner(
         // sampled as an answer: the answer cap (an answer is generated once,
         // never cut at a smaller planning cap and started again) and the
         // configured temperature.
-        let response = if revision_system.is_some() {
+        let response = if let Some(b) = &budget {
+            b.send(
+                &state.chat,
+                system,
+                &messages,
+                model,
+                crate::llm::openai_chat::TurnSampling {
+                    max_tokens: cap,
+                    temperature,
+                },
+                available,
+                web_mode.enabled(),
+                revision_system.is_some(),
+            )
+            .await
+        } else if revision_system.is_some() {
             state
                 .chat
-                .chat_json_once(
+                .chat_once(
                     system,
                     &messages,
                     model,
@@ -1253,6 +1360,8 @@ async fn run_inner(
                         max_tokens: cap,
                         temperature,
                     },
+                    &[],
+                    true,
                 )
                 .await
         } else {
@@ -1352,7 +1461,13 @@ async fn run_inner(
                 // The fitted passages are a prefix. In this tools-off turn
                 // their order cannot change, so the visible S identifiers stay bound.
                 reply.body_text = revision_plan.as_ref().map_or_else(
-                    || revision_answer::PLAN_UNAVAILABLE.into(),
+                    || {
+                        if run_evidence.receipts.is_empty() {
+                            "No source passages were read for this run. I cannot verify the requested facts from the records.".into()
+                        } else {
+                            revision_answer::PLAN_UNAVAILABLE.into()
+                        }
+                    },
                     |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
                 );
             }
@@ -1640,7 +1755,7 @@ async fn run_inner(
             let argv = tool_argv(name, args);
             // The URL or query as asked, for the session's web ledger (`web_ledger`).
             let target = argv.first().cloned().unwrap_or_default();
-            let call_args = tool_args_record(name, args);
+            let mut call_args = tool_args_record(name, args);
             let mut selected = Vec::new();
             let mut original_sha256 = None;
             if selected_outcome.is_none() {
@@ -1719,7 +1834,15 @@ async fn run_inner(
                     }
                     // The batch's structure was checked before any call ran; a
                     // bound one call's arguments break is that call's result.
-                    "web_fetch" => match fetch_args(args) {
+                    "web_fetch" => match fetch_args(args).or_else(|refusal| {
+                        let Some(retries) = fetch_retries.as_mut() else {
+                            return Err(refusal);
+                        };
+                        let recovered = retries.retry(args, turn, refusal)?;
+                        call_args["query"] = json!(recovered.query);
+                        call_args["shortened_retry"] = json!(true);
+                        Ok(recovered)
+                    }) {
                         Err(failure) => Err(failure),
                         Ok(args) => {
                             if let Err(failure) = confirm_provenance(
@@ -1809,7 +1932,12 @@ async fn run_inner(
             let result = match result {
                 Ok(mut result) => {
                     if name == "web_fetch" {
-                        let delivered = evidence::delivered(&mut result, selected);
+                        let bounded_revision = comparison.is_some_and(evidence::Comparison::uses_verbatim_answer);
+                        let delivered = if bounded_revision {
+                            run_evidence.revision_passages.deliver(&mut result, selected)
+                        } else {
+                            evidence::delivered(&mut result, selected)
+                        };
                         evidence_changed |= delivered.iter().any(|p| !passages.iter().any(|old| old.id == p.id));
                         if let (Some(url), Some(hash)) = (result["url"].as_str(), result["content_hash"].as_str()) {
                             if passages.iter().any(|old| old.url == url && old.content_hash != hash) {
@@ -1825,6 +1953,11 @@ async fn run_inner(
                             }
                         }
                         run_evidence.remember(&delivered, comparison);
+                        if let Some(id) = run_id.filter(|_| bounded_revision) {
+                            // A later inference failure can retry this turn. Its allowance
+                            // and its restorable passages survive together.
+                            state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
+                        }
                         for passage in delivered {
                             if !passages.iter().any(|p| p.id == passage.id) {
                                 passages.push(passage);
@@ -1899,8 +2032,8 @@ async fn run_inner(
             // allowance ends the rounds the same way.
             tools_withheld = true;
         }
-        if batch_ok == 0 {
-            // Every call in this batch failed. Each failure is already that
+        if batch_ok == 0 && !fetch_retries.as_ref().is_some_and(|r| r.offered_in(turn)) {
+            // Every call in this batch failed and no shortened retry was offered. Each failure is already that
             // call's result, with the harness's own code and message, so the
             // model is told what could not be read and no further round is
             // offered: it answers from what it has, or without web evidence.

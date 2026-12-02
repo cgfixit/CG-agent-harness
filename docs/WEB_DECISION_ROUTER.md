@@ -12,11 +12,9 @@ Standalone `/web research` runs separately.
 3. Reuse fresh evidence. Refresh when needed. Publication dates come from
    sources.
 
-Opt-in typed revision comparisons retain dates and requested probabilities.
-Disclosures can retain a complete collaboration sentence (600 characters maximum)
-with nearby actor and capacity context in one passage. Restore requires the
-delivered offsets and permitted snapshot. Revision answers can select exact date
-lines. Other dated revisions can continue split sentences.
+Opt-in revision comparisons retain requested publication dates, issue metadata and probabilities.
+Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context.
+Restore checks offsets and permission. Dated revisions can continue split sentences.
 
 ## Behavior and limits
 
@@ -91,9 +89,8 @@ carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_
 [Evidence selection](../src/server/chat_web/evidence.rs) uses focused BM25
 queries. Reads return three passages maximum. Multi-page ranking keeps two per page.
 Receipts cover complete passages. Markdown headings end dated-revision continuations.
-For an exact quote crossing two shown adjacent passages of one source snapshot,
-the revision verifier binds both passages in document order even if the model
-named the ending passage. Revision synthesis uses only displayed passage IDs.
+Revision quotes may cross adjacent displayed passages of one snapshot in either selection order.
+Requested edition titles and URLs use source metadata. Issuers cite the notice. Added affiliations require same-author omission evidence or explicit previous and corrected lists.
 Omitted `refresh` favors fresh goal cache. Other reads refresh.
 `true` refreshes once per page per turn. `false` permits policy-checked reuse.
 [Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) distinguishes `cached-passages` tool results from `restored-passages` shown in the goal context.
@@ -107,10 +104,10 @@ latest three passage IDs each), sixteen queries and one validated packet. Restor
 age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
-The server validates IDs, offered tools and argument structure before dispatch.
-Field bounds and selection wording fail per call. If the batch and replies fit
-the token budget, calls within the allowance run and excess calls receive
-`WEB_TOOL_LIMIT`. Overflow or total failure triggers a tools-off answer.
+Batches are validated before dispatch. Bounds fail per call; overflow returns
+`WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
+can retry an overlong fetch focus. Repeating that exact request next round shortens
+the focus, rechecks authority and spends another read.
 An empty answer gets one tools-off retry.
 `WEB_FINAL_EMPTY` can count toward loop failure limits when a read
 succeeded. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
@@ -124,12 +121,12 @@ At the shipped 32,768-token profile, `web.total_tokens` is 28,000,
 Budgets reserve room for offered tools (including opt-in `web_select`), a reply,
 restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
-A truncated digest keeps passages. Opt-in correction answers show quotes or gaps.
+Truncated digests keep passages. Discoverer gaps distinguish inspected passages from unread records.
 Signer rows select unique spans or quote separate attribution.
 Chronology requests retain both publication-date rows; full inventories report
-missing dates without discarding facts. A matching notice can establish an
-affiliation addition for one or more named people. Before-and-after claims
-require quotations from both records. Planning and synthesis share the reply cap.
+missing dates without discarding facts. A matching notice can establish added affiliations. Before-and-after claims quote both records.
+Typed publication-correction loops admit three distinct whole passages per URL, six overall, including
+rereads and digests. With a finite completion budget, they reserve half (up to the reply cap) for planning and synthesis.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
 reserve one answer turn within their caps. See [config](../assets/config.default.yaml) for `when_asked` and

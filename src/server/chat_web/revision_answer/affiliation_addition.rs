@@ -28,7 +28,7 @@ pub(super) fn affiliation_comparison(text: &str) -> bool {
     })
 }
 
-fn notice_role(passage: &Passage) -> bool {
+pub(super) fn notice_role(passage: &Passage) -> bool {
     let title = passage.title.trim().to_ascii_lowercase();
     [
         "correction",
@@ -46,12 +46,44 @@ fn notice_role(passage: &Passage) -> bool {
     })
 }
 
-fn addition_notice_matches(original: &Passage, notice: &Passage, shown: &[Passage]) -> bool {
+pub(super) fn addition_notice_matches(original: &Passage, notice: &Passage, shown: &[Passage]) -> bool {
     if original.url == notice.url {
         return false;
     }
     if identifies_pair(original, notice, shown) {
         return true;
+    }
+    // A descriptive erratum title can quote the original verbatim. Require the same DOI
+    // in its explicit correction statement and the original's own header.
+    let article_title = original.title.split('|').next().unwrap_or_default().trim();
+    if notice_role(notice) && !article_title.is_empty() && notice.title.contains(&format!("\"{article_title}\"")) {
+        let target = format!("This corrects the article “{article_title}”");
+        if shown
+            .iter()
+            .filter(|p| p.url == original.url && p.content_hash == original.content_hash && p.start == 0)
+            .flat_map(|p| p.text.lines())
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("DOI:")?
+                    .trim()
+                    .strip_prefix("https://doi.org/")
+            })
+            .filter(|doi| doi.starts_with("10.") && doi.contains('/') && !doi.contains(char::is_whitespace))
+            .any(|doi| {
+                shown
+                    .iter()
+                    .filter(|p| p.url == notice.url && p.content_hash == notice.content_hash)
+                    .flat_map(|p| p.text.lines())
+                    .any(|line| {
+                        line.trim().starts_with(&target)
+                            && line
+                                .split_whitespace()
+                                .any(|word| word.strip_prefix("https://doi.org/") == Some(doi))
+                    })
+            })
+        {
+            return true;
+        }
     }
     if !notice
         .title
@@ -91,14 +123,17 @@ fn addition_notice_matches(original: &Passage, notice: &Passage, shown: &[Passag
 static URL: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>\"]+"#).expect("question URL"));
 
-fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool {
+pub(super) fn question_urls(question: &str) -> Vec<&str> {
+    URL.find_iter(question)
+        .map(|url| url.as_str().trim_end_matches(['.', ',', ';', '?', '!', ')', ']', '}']))
+        .collect()
+}
+
+pub(super) fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool {
     if !notice_role(source) {
         return false;
     }
-    let urls: Vec<_> = URL
-        .find_iter(question)
-        .map(|url| url.as_str().trim_end_matches(['.', ',', ';', '?', '!', ')', ']', '}']))
-        .collect();
+    let urls = question_urls(question);
     if urls.contains(&source.url.as_str()) {
         return shown
             .iter()
@@ -117,6 +152,10 @@ fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool
         }
         return addition_notice_matches(original, source, shown);
     }
+    record_by_title(question, shown, false).is_some_and(|original| addition_notice_matches(original, source, shown))
+}
+
+pub(super) fn record_by_title<'a>(question: &str, shown: &'a [Passage], notice: bool) -> Option<&'a Passage> {
     let significant = |text: &str| -> std::collections::BTreeSet<String> {
         text.split(|c: char| !c.is_alphanumeric())
             .map(str::to_lowercase)
@@ -132,14 +171,30 @@ fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool
     };
     let lower = question.to_lowercase();
     let question_terms = significant(question);
+    // A complete operator-specified topic can identify a long article title.
+    // Keep this fallback unique across different records, even if one title is longer.
+    let topic = lower
+        .split_once("paper on ")
+        .or_else(|| lower.split_once("article on "))
+        .and_then(|(_, rest)| rest.split(['.', '?', '!', ';', '\n']).next())
+        .map(significant)
+        .filter(|terms| terms.len() >= 4);
+    let mut topic_record: Option<&Passage> = None;
+    let mut ambiguous_topic = false;
     let mut candidates = Vec::new();
-    for passage in shown.iter().filter(|passage| !notice_role(passage)) {
+    for passage in shown.iter().filter(|passage| notice_role(passage) == notice) {
         if candidates.iter().any(|(_, _, prior): &(_, _, &Passage)| {
             prior.url == passage.url && prior.content_hash == passage.content_hash
         }) {
             continue;
         }
         let title_terms = significant(&passage.title);
+        if topic.as_ref().is_some_and(|terms| terms.is_subset(&title_terms)) {
+            if topic_record.is_some_and(|p| p.url != passage.url || p.content_hash != passage.content_hash) {
+                ambiguous_topic = true;
+            }
+            topic_record = Some(passage);
+        }
         let overlap = title_terms.intersection(&question_terms).count();
         let words: Vec<_> = passage.title.split_whitespace().collect();
         let prefix = words.len() >= 4 && lower.contains(&words[..words.len().min(5)].join(" ").to_lowercase());
@@ -149,16 +204,16 @@ fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool
         }
     }
     candidates.sort_by_key(|(prefix, overlap, _)| std::cmp::Reverse((*prefix, *overlap)));
-    let Some((prefix, score, original)) = candidates.first() else {
-        return false;
+    let Some((prefix, score, record)) = candidates.first() else {
+        return topic_record.filter(|_| !ambiguous_topic);
     };
     if candidates
         .get(1)
         .is_some_and(|(other_prefix, other_score, _)| other_prefix == prefix && other_score == score)
     {
-        return false;
+        return None;
     }
-    addition_notice_matches(original, source, shown)
+    Some(*record)
 }
 
 fn matches_requested_person(question: &str, person: &str) -> bool {
@@ -208,7 +263,33 @@ fn named_people(text: &str) -> Vec<&str> {
     PERSON.find_iter(text).map(|name| name.as_str()).collect()
 }
 
-fn planned_people_match(label: &str, people: &[&str]) -> bool {
+/// Bind explicit affiliation subjects without treating a paper's title or publisher as a person's name.
+pub(super) fn affiliation_subject_matches(question: &str, person: &str) -> bool {
+    static SUBJECT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let name = r"\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){1,4}";
+        regex::Regex::new(&format!(
+            r"(?i:affiliations?(?: (?:was|is) (?:missing|omitted))? (?:for|of) )(?P<after>{name})|(?P<before>{name})['’]s (?i:(?:(?:missing|omitted|additional) )?affiliation)"
+        )).expect("named affiliation subject")
+    });
+    SUBJECT.captures_iter(question).all(|c| {
+        if let Some(after) = c.name("after") {
+            return after.as_str() == person;
+        }
+        let Some(before) = c.name("before") else {
+            return false;
+        };
+        let named = before.as_str();
+        named == person
+            || named.split_once(' ').is_some_and(|(verb, rest)| {
+                matches!(
+                    verb,
+                    "Give" | "Name" | "Identify" | "Describe" | "Was" | "Is" | "Did" | "Report"
+                ) && rest == person
+            })
+    })
+}
+
+pub(super) fn planned_people_match(label: &str, people: &[&str]) -> bool {
     let requested = named_people(label);
     requested.is_empty()
         || requested.iter().all(|requested| {
@@ -216,6 +297,33 @@ fn planned_people_match(label: &str, people: &[&str]) -> bool {
                 .iter()
                 .any(|person| person.to_lowercase() == requested.to_lowercase())
         })
+}
+
+/// Require the notice to connect an omission with an affirmative, named affiliation.
+pub(super) fn states_missing_affiliation(quote: &str) -> bool {
+    let Some((omission, value)) = quote.split_once(". ") else {
+        return false;
+    };
+    let Some((subject, institution)) = value.split_once(" is also affiliated with") else {
+        return false;
+    };
+    if !matches!(named_people(subject).as_slice(), [name] if *name == subject)
+        || institution.trim_matches([' ', ':', '.']).is_empty()
+    {
+        return false;
+    }
+    static OMISSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:one of the affiliations|one affiliation|an affiliation|the affiliation)(?: (?:for|of) (?P<owner>.+?))? (?:is|was) (?:omitted|missing|not indicated)$").expect("affiliation omission")
+    });
+    OMISSION.captures(omission).is_some_and(|c| {
+        c.name("owner").is_none_or(|owner| {
+            let owner = owner.as_str();
+            static ORDINAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"^the [1-9][0-9]*(?:st|nd|rd|th) author$").expect("ordinal author")
+            });
+            owner == subject || ORDINAL.is_match(owner)
+        })
+    })
 }
 
 pub(super) fn reported_addition(
@@ -437,7 +545,10 @@ mod tests {
                 if native { 5 } else { 3 }
             )));
             assert!(!block.contains("Original article") && !block.contains("Unresolved"));
-            assert!(rendered.contains("**9. who first discovered the omission**\n\nUnresolved"));
+            assert!(rendered.contains(concat!(
+                "**9. who first discovered the omission**\n\n",
+                "I could not identify who first discovered the problem from the passages inspected across 2 source records."
+            )));
             assert!(rendered.contains("**11. correction article citation**\n\n> Correction article record."));
             assert_eq!(
                 rendered.contains("leaves the correcting actor unverified"),
