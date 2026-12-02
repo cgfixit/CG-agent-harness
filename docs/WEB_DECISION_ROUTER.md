@@ -12,7 +12,7 @@ Standalone `/web research` runs separately.
 3. Reuse fresh evidence, refreshing when needed; publication dates come
    from sources.
 
-Opt-in revision comparisons retain requested publication dates, issue metadata and probabilities.
+Revision comparisons retain dates, issue metadata, probabilities and requested original funder roles.
 Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context.
 Dated revisions can continue split sentences.
 
