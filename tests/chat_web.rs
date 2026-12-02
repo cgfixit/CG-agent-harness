@@ -4308,6 +4308,74 @@ async fn search_only_revision_reports_no_read_before_drawing_conclusions() {
     search_only_loop_final(true).await;
 }
 
+#[tokio::test]
+async fn a_search_budget_retry_restores_the_read_before_a_truncated_answer() {
+    let (address, reads, task) = listing_fixture().await;
+    let model = common::start_mock_model().await;
+    let mut truncated = common::ok_reply("This answer was cut off.", 20, 12);
+    truncated["choices"][0]["finish_reason"] = json!("length");
+    let empty_digest = json!({"supported":[],"conflicts":[],"inferences":[],"missing":[]});
+    model.set_reply(json!([
+        tool_batch(&[("web_search", r#"{"query":"listed page"}"#)]),
+        tool_batch(&[("web_fetch", r#"{"url":"http://docs.example/page","query":"evidence"}"#)]), // DevSkim: ignore DS137138 because this fixture host resolves only to loopback.
+        common::ok_reply(&empty_digest.to_string(), 10, 3),
+        truncated,
+        common::ok_reply("Final response.", 12, 3),
+    ]));
+    let options = legacy_options()
+        .with("web.run_limits.searches", "1")
+        .with("web.typed_selection", "false");
+    let s = listing_spawn(&model, address, options).await;
+    let rule = "http://google.fixture/*"; // DevSkim: ignore DS137138 because the test grants only the loopback search fixture.
+    assert_eq!(s.post_json("/api/web/allow", json!({"url":rule})).await.0, 200);
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    assert_eq!(
+        s.post_json(
+            &format!("/api/sessions/{sid}/goal"),
+            json!({"goal":"Find and read the listed page."})
+        )
+        .await
+        .0,
+        200
+    );
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":2,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let id = started["run"]["run_id"].as_str().unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let run = s.get_json(&format!("/api/loop/status?run_id={id}")).await.1["run"].clone();
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(run["reason"], "web budget spent (web.run_limits.searches)");
+    assert_eq!(run["stats"]["turns_completed"], 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let requests = model.requests.lock().unwrap();
+    let final_request = requests.last().unwrap();
+    assert!(final_request.get("tools").is_none());
+    let context = final_request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
+        .find(|m| m.get("passages").is_some())
+        .expect("retry receives the admitted source");
+    assert_eq!(context["passages"][0]["text"], "LISTED_PAGE_EVIDENCE");
+    assert_eq!(context["passages"].as_array().unwrap().len(), 1);
+    task.abort();
+}
+
 async fn search_only_loop_final(revision: bool) {
     let (address, _reads, task) = listing_fixture().await;
     let synthesized = Arc::new(AtomicBool::new(false));
