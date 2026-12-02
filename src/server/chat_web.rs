@@ -15,6 +15,7 @@ use crate::llm::openai_chat::{parse_chat_response, ChatMessage, ChatResult};
 use crate::server::tool_inventory::names_from_definitions;
 
 pub(crate) mod evidence;
+mod fetch_retry;
 mod revision_answer;
 
 pub fn tools_for(mode: super::sessions::GoalWebMode) -> Vec<Value> {
@@ -213,7 +214,7 @@ fn fetch_args(args: &str) -> Result<FetchArgs> {
     if parsed
         .query
         .as_ref()
-        .is_some_and(|query| query.trim().is_empty() || query.chars().count() > 200)
+        .is_some_and(|query| query.trim().is_empty() || query.chars().count() > super::schemas::MAX_WEB_QUERY_LEN)
     {
         return Err(error("WEB_TOOL_ARGUMENTS", "fetch query must have 1–200 characters"));
     }
@@ -843,6 +844,7 @@ async fn run_inner(
     let mut sources = Vec::new();
     let authorized = Authorized::default();
     let mut searches = std::collections::BTreeMap::new();
+    let mut fetch_retries = web.limits.typed_selection.then(fetch_retry::RefusedQueries::default);
     let mut used_calls = 0;
     // `web.run_limits` spent by this turn when it is not a server-run loop's.
     let mut turn_spend = super::web_run_budget::RunSpend::default();
@@ -1640,7 +1642,7 @@ async fn run_inner(
             let argv = tool_argv(name, args);
             // The URL or query as asked, for the session's web ledger (`web_ledger`).
             let target = argv.first().cloned().unwrap_or_default();
-            let call_args = tool_args_record(name, args);
+            let mut call_args = tool_args_record(name, args);
             let mut selected = Vec::new();
             let mut original_sha256 = None;
             if selected_outcome.is_none() {
@@ -1719,7 +1721,15 @@ async fn run_inner(
                     }
                     // The batch's structure was checked before any call ran; a
                     // bound one call's arguments break is that call's result.
-                    "web_fetch" => match fetch_args(args) {
+                    "web_fetch" => match fetch_args(args).or_else(|refusal| {
+                        let Some(retries) = fetch_retries.as_mut() else {
+                            return Err(refusal);
+                        };
+                        let recovered = retries.retry(args, turn, refusal)?;
+                        call_args["query"] = json!(recovered.query);
+                        call_args["shortened_retry"] = json!(true);
+                        Ok(recovered)
+                    }) {
                         Err(failure) => Err(failure),
                         Ok(args) => {
                             if let Err(failure) = confirm_provenance(
@@ -1899,8 +1909,8 @@ async fn run_inner(
             // allowance ends the rounds the same way.
             tools_withheld = true;
         }
-        if batch_ok == 0 {
-            // Every call in this batch failed. Each failure is already that
+        if batch_ok == 0 && !fetch_retries.as_ref().is_some_and(|r| r.offered_in(turn)) {
+            // Every call in this batch failed and no shortened retry was offered. Each failure is already that
             // call's result, with the harness's own code and message, so the
             // model is told what could not be read and no further round is
             // offered: it answers from what it has, or without web evidence.

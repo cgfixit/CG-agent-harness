@@ -4184,6 +4184,54 @@ async fn a_link_inside_a_read_page_is_never_granted() {
     task.abort();
 }
 
+#[tokio::test]
+async fn typed_fetch_retries_a_refused_focus_on_the_same_url_within_the_read_cap() {
+    let (address, reads, task) = listing_fixture().await;
+    let model = common::start_mock_model().await;
+    let options = common::ServerOptions::default()
+        .with("web.typed_selection", "true")
+        .with("web.run_limits.reads", "3")
+        .with("web.chat_tool_calls", "4");
+    let s = listing_spawn(&model, address, options).await;
+    let original = serde_json::from_str::<Value>(LISTED_PAGE).unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let correction = original.replace("/page", "/other");
+    let query = "correction to PNAS paper sugar starvation MYBS2 14-3-3 protein interactions plant growth stress tolerance rice grain weight; first online publication date, issue date, who reported the correction, affiliation changes, who discovered the omission";
+    assert_eq!(query.chars().count(), 245);
+    let bad = json!({"url":correction,"query":query}).to_string();
+    let prompt = format!("Read {original} and {correction}");
+    for allowed in [false, true] {
+        let rule = if allowed { &correction } else { &original };
+        assert_eq!(s.post_json("/api/web/allow", json!({"url":rule})).await.0, 200);
+        let before = reads.load(Ordering::SeqCst);
+        model.set_reply(json!([
+            tool_batch(&[("web_fetch", &bad), ("web_fetch", LISTED_PAGE)]),
+            tool_batch(&[("web_fetch", &bad), ("web_fetch", LISTED_PAGE)]),
+            common::ok_reply("Answered.", 20, 6)
+        ]));
+        let (status, reply) = s.post_json("/api/chat", json!({"message":prompt})).await;
+        assert_eq!(status, 200, "{reply}");
+        let t = reply["web_tools"].as_array().expect("web calls");
+        assert_eq!(t.len(), 4, "{reply}");
+        assert_eq!(t[0]["code"], "WEB_TOOL_ARGUMENTS");
+        assert_eq!(t[1]["ok"], true);
+        assert_eq!(t[2]["target"], correction);
+        assert_eq!(t[2]["args"]["shortened_retry"], true);
+        let focus = t[2]["args"]["query"].as_str().unwrap();
+        assert!(focus.chars().count() <= 200 && focus.ends_with("who discovered the omission"));
+        if allowed {
+            assert_eq!(t[2]["ok"], true);
+        } else {
+            assert_eq!(t[2]["code"], "WEB_HOST_DENIED");
+        }
+        assert_eq!(t[3]["code"], "WEB_RUN_BUDGET");
+        assert_eq!(reads.load(Ordering::SeqCst) - before, 1 + usize::from(allowed));
+    }
+    task.abort();
+}
+
 /// #772 D4: `web.run_limits` counts each call before it runs, whatever it
 /// returns. A refused read spends the one read, so the permitted read after it
 /// in the batch is `WEB_RUN_BUDGET` and never contacted; a repeated search,

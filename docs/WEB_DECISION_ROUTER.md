@@ -107,10 +107,10 @@ latest three passage IDs each), sixteen queries and one validated packet. Restor
 age and hashes, and maps citations to URLs. The session's `web_sources`
 records prior reads. `web.carry_forward_sources` lists permitted URLs and queries.
 
-The server validates IDs, offered tools and argument structure before dispatch.
-Field bounds and selection wording fail per call. If the batch and replies fit
-the token budget, calls within the allowance run and excess calls receive
-`WEB_TOOL_LIMIT`. Overflow or total failure triggers a tools-off answer.
+Batch structure is validated before dispatch. Bounds fail per call; overflow returns
+`WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
+can retry an overlong fetch focus. Repeating that exact request next round shortens
+the focus, rechecks authority and spends another read.
 An empty answer gets one tools-off retry.
 `WEB_FINAL_EMPTY` can count toward loop failure limits when a read
 succeeded. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
