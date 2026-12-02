@@ -273,6 +273,14 @@ fn affected_author_label(label: &str) -> bool {
     )
 }
 
+fn empty_layout_line(line: &str) -> &str {
+    if line.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+        ""
+    } else {
+        line
+    }
+}
+
 /// An explicit old and corrected list on one notice can identify one newly added institution.
 fn listed_addition(
     selection: &Citation,
@@ -335,9 +343,20 @@ fn listed_addition(
         let corrected_offset = tail.find(corrected)?;
         let proof = &tail[..corrected_offset + corrected.len()];
         let institution_offset = corrected_offset + corrected.len() - institution.len();
+        // Only blank-line padding may vary. Keep every nonempty line exact
+        // and emit only the verified source bytes.
+        let first_line = selection.quote.lines().next()?;
         let selection_covers_addition = proof
             .match_indices(&selection.quote)
-            .any(|(start, _)| start <= institution_offset && start + selection.quote.len() == proof.len());
+            .any(|(start, _)| start <= institution_offset && start + selection.quote.len() == proof.len())
+            || proof.match_indices(first_line).any(|(start, _)| {
+                start <= institution_offset
+                    && (start == 0 || proof[..start].ends_with('\n'))
+                    && proof[start..]
+                        .lines()
+                        .map(empty_layout_line)
+                        .eq(selection.quote.lines().map(empty_layout_line))
+            });
         if !selection_covers_addition {
             continue;
         }
@@ -363,14 +382,18 @@ pub(super) fn missing_affiliation(
     answer: Option<&super::FactAnswer>,
     shown: &[Passage],
 ) -> Option<Citation> {
-    let source = &shown[verify(selection, shown)?.first];
+    let selected = &shown[passage_index(&selection.id, shown)?];
     let (_, notice) = edition_source(true, &plan.question, shown)?;
-    if !same_record(source, notice) {
+    if !same_record(selected, notice) {
         return None;
     }
     let Some((before, institution)) = selection.quote.split_once(" is also affiliated with") else {
-        return listed_addition(selection, source, plan, answer?, shown);
+        if selection.quote.trim() != selection.quote || selection.quote.chars().count() > super::MAX_EXCERPT_CHARS {
+            return None;
+        }
+        return listed_addition(selection, selected, plan, answer?, shown);
     };
+    let source = &shown[verify(selection, shown)?.first];
     let person = before.rsplit_once(". ").map_or(before, |(_, subject)| subject);
     if person.is_empty()
         || institution.trim_matches([' ', ':', '.']).is_empty()
