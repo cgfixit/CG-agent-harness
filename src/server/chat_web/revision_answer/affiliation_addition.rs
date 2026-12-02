@@ -91,14 +91,17 @@ pub(super) fn addition_notice_matches(original: &Passage, notice: &Passage, show
 static URL: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>\"]+"#).expect("question URL"));
 
+pub(super) fn question_urls(question: &str) -> Vec<&str> {
+    URL.find_iter(question)
+        .map(|url| url.as_str().trim_end_matches(['.', ',', ';', '?', '!', ')', ']', '}']))
+        .collect()
+}
+
 pub(super) fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool {
     if !notice_role(source) {
         return false;
     }
-    let urls: Vec<_> = URL
-        .find_iter(question)
-        .map(|url| url.as_str().trim_end_matches(['.', ',', ';', '?', '!', ')', ']', '}']))
-        .collect();
+    let urls = question_urls(question);
     if urls.contains(&source.url.as_str()) {
         return shown
             .iter()
@@ -117,6 +120,10 @@ pub(super) fn requested_notice(source: &Passage, question: &str, shown: &[Passag
         }
         return addition_notice_matches(original, source, shown);
     }
+    record_by_title(question, shown, false).is_some_and(|original| addition_notice_matches(original, source, shown))
+}
+
+pub(super) fn record_by_title<'a>(question: &str, shown: &'a [Passage], notice: bool) -> Option<&'a Passage> {
     let significant = |text: &str| -> std::collections::BTreeSet<String> {
         text.split(|c: char| !c.is_alphanumeric())
             .map(str::to_lowercase)
@@ -133,7 +140,7 @@ pub(super) fn requested_notice(source: &Passage, question: &str, shown: &[Passag
     let lower = question.to_lowercase();
     let question_terms = significant(question);
     let mut candidates = Vec::new();
-    for passage in shown.iter().filter(|passage| !notice_role(passage)) {
+    for passage in shown.iter().filter(|passage| notice_role(passage) == notice) {
         if candidates.iter().any(|(_, _, prior): &(_, _, &Passage)| {
             prior.url == passage.url && prior.content_hash == passage.content_hash
         }) {
@@ -149,16 +156,14 @@ pub(super) fn requested_notice(source: &Passage, question: &str, shown: &[Passag
         }
     }
     candidates.sort_by_key(|(prefix, overlap, _)| std::cmp::Reverse((*prefix, *overlap)));
-    let Some((prefix, score, original)) = candidates.first() else {
-        return false;
-    };
+    let (prefix, score, record) = candidates.first()?;
     if candidates
         .get(1)
         .is_some_and(|(other_prefix, other_score, _)| other_prefix == prefix && other_score == score)
     {
-        return false;
+        return None;
     }
-    addition_notice_matches(original, source, shown)
+    Some(*record)
 }
 
 fn matches_requested_person(question: &str, person: &str) -> bool {

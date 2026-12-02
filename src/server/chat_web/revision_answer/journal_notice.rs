@@ -1,5 +1,7 @@
 //! Resolve structured fields only within the displayed edition and its matched correction.
-use super::affiliation_addition::{notice_role, requested_notice};
+use super::affiliation_addition::{
+    addition_notice_matches, notice_role, question_urls, record_by_title, requested_notice,
+};
 use super::{contiguous, passage_index, verify, Citation, Passage};
 use std::fmt::Write;
 
@@ -18,7 +20,11 @@ fn consecutive<'a>(first: &'a Passage, shown: &'a [Passage]) -> Vec<&'a Passage>
 }
 
 pub(super) fn issue_record(label: &str) -> Option<bool> {
-    let mut words = label.split_whitespace();
+    let mut words = label.trim_end_matches(['?', '.', ':']).split_whitespace().map(|word| {
+        word.strip_suffix("'s")
+            .or_else(|| word.strip_suffix("’s"))
+            .unwrap_or(word)
+    });
     if !words.clone().any(|w| w == "issue") || !words.clone().any(|w| w == "date") {
         return None;
     }
@@ -48,6 +54,64 @@ pub(super) fn issue_record(label: &str) -> Option<bool> {
     .then_some(notice)
 }
 
+fn requested_edition(source: &Passage, question: &str, shown: &[Passage]) -> bool {
+    let urls = question_urls(question);
+    let notice = notice_role(source);
+    if notice {
+        if requested_notice(source, question, shown) {
+            return true;
+        }
+        if shown.iter().any(|p| !notice_role(p)) {
+            return false;
+        }
+    } else {
+        let mut notices = shown.iter().filter(|p| notice_role(p));
+        if urls.contains(&source.url.as_str()) {
+            return notices
+                .filter(|p| urls.contains(&p.url.as_str()))
+                .all(|p| addition_notice_matches(source, p, shown));
+        }
+        if notices.any(|p| requested_notice(p, question, shown) && addition_notice_matches(source, p, shown)) {
+            return true;
+        }
+    }
+    urls.is_empty() && record_by_title(question, shown, notice).is_some_and(|target| same_record(target, source))
+}
+
+fn explicit_fields_agree(source: &Passage, field: &str, shown: &[Passage]) -> bool {
+    shown
+        .iter()
+        .filter(|p| same_record(p, source))
+        .flat_map(|p| p.text.lines())
+        .map(str::trim)
+        .filter(|line| line.to_ascii_lowercase().starts_with("issue date"))
+        .filter_map(super::super::evidence::journal_issue_line)
+        .all(|line| line.as_str().trim() == field)
+}
+
+pub(super) fn explicit_issue_line(
+    notice: bool,
+    selection: &Citation,
+    question: &str,
+    shown: &[Passage],
+) -> Option<Citation> {
+    let source = &shown[passage_index(&selection.id, shown)?];
+    if source.content_hash.is_empty()
+        || notice_role(source) != notice
+        || !requested_edition(source, question, shown)
+        || !selection.quote.to_ascii_lowercase().starts_with("issue date")
+        || super::super::evidence::journal_issue_line(&selection.quote)?
+            .as_str()
+            .trim()
+            != selection.quote
+        || !explicit_fields_agree(source, &selection.quote, shown)
+    {
+        return None;
+    }
+    verify(selection, shown)?;
+    Some(selection.clone())
+}
+
 /// The archive article-history line can be in the next slice after its header.
 pub(super) fn issue_line(notice: bool, question: &str, shown: &[Passage]) -> Option<Citation> {
     let header = shown
@@ -71,6 +135,9 @@ pub(super) fn issue_line(notice: bool, question: &str, shown: &[Passage]) -> Opt
     let parts = consecutive(header, shown);
     let text: String = parts.iter().map(|p| p.text.as_str()).collect();
     let field = super::super::evidence::journal_issue_line(&text)?;
+    if !explicit_fields_agree(header, field.as_str().trim(), shown) {
+        return None;
+    }
     let index = shown
         .iter()
         .position(|p| same_record(header, p) && p.start <= field.start() && field.end() <= p.end)?;
@@ -124,12 +191,14 @@ pub(super) fn write_numbered_addition(
         return None;
     }
     // Do not reinterpret a specific person's affiliation as a collective question.
-    let lower = question.to_lowercase();
-    if !["every author", "which authors", "all authors", "each author"]
-        .iter()
-        .any(|s| lower.contains(s))
-        || super::affiliation_comparison(question)
-    {
+    let collective_request = question.split(['.', ';', '?', '!', '\n']).any(|clause| {
+        let lower = clause.to_lowercase();
+        super::mentions_affiliation(clause)
+            && ["every author", "which authors", "all authors", "each author"]
+                .iter()
+                .any(|term| lower.contains(term))
+    });
+    if !collective_request || super::affiliation_comparison(question) {
         return None;
     }
     static ADDED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -213,6 +282,8 @@ mod tests {
     fn issue_field_requires_one_identified_record_and_a_date_in_its_own_history() {
         assert_eq!(issue_record("date of original journal issue"), Some(false));
         assert_eq!(issue_record("correction notice issue date"), Some(true));
+        assert_eq!(issue_record("original article’s issue date"), Some(false));
+        assert_eq!(issue_record("original article issue date?"), Some(false));
         for unrelated in [
             "original tissue date",
             "original issue date dispute",
@@ -243,6 +314,57 @@ mod tests {
         shown[1].content_hash = "previous publication snapshot".into();
         assert!(issue_line(false, question, &shown).is_none());
         assert!(issue_line(false, question, &shown[..1]).is_none());
+    }
+
+    #[test]
+    fn explicit_issue_date_keeps_its_edition_and_does_not_need_a_connected_header() {
+        let mut header = passage("Title and online date.\n", 0);
+        header.title = "Paper about mapping new measurements".into();
+        header.url = "https://example.org/article".into();
+        let mut field = passage("Online date 2021 Apr 23.\nIssue date 2021 May 3.\n", 1400);
+        field.title.clone_from(&header.title);
+        field.url.clone_from(&header.url);
+        let selected = Citation {
+            id: "S2".into(),
+            quote: "Issue date 2021 May 3.".into(),
+        };
+        let question = "Give the original article's issue date for https://example.org/article";
+        let shown = [header.clone(), field.clone()];
+        assert!(explicit_issue_line(false, &selected, question, &shown).is_some());
+        assert!(explicit_issue_line(
+            false,
+            &selected,
+            "Paper about mapping new measurements: issue date?",
+            &shown
+        )
+        .is_some());
+        assert!(explicit_issue_line(true, &selected, question, &shown).is_none());
+        assert!(explicit_issue_line(false, &selected, "Compare https://example.org/different", &shown).is_none());
+        let online = Citation {
+            id: "S2".into(),
+            quote: "Online date 2021 Apr 23.".into(),
+        };
+        assert!(explicit_issue_line(false, &online, question, &shown).is_none());
+        let mut notice = field.clone();
+        notice.title = format!("Correction: {}", header.title);
+        notice.url = "https://example.org/notice".into();
+        let only = [notice];
+        let single = Citation {
+            id: "S1".into(),
+            quote: selected.quote.clone(),
+        };
+        assert!(explicit_issue_line(
+            true,
+            &single,
+            "Give the issue date of https://example.org/notice",
+            &only
+        )
+        .is_some());
+        let mut conflicting = field.clone();
+        conflicting.text = "Issue date 2021 Jun 7.".into();
+        conflicting.start = 2500;
+        conflicting.end = conflicting.start + conflicting.text.len();
+        assert!(explicit_issue_line(false, &selected, question, &[header, field, conflicting]).is_none());
     }
 
     #[test]
@@ -293,6 +415,16 @@ mod tests {
             &records
         )
         .is_empty());
+        let mut answer = String::new();
+        assert!(write_numbered_addition(
+            &mut answer,
+            &picks,
+            "From https://example.org/notice: What affiliation was added for Michael G. Hanna IV? List every author on the article.",
+            "added affiliation",
+            &records
+        )
+        .is_none());
+        assert!(answer.is_empty());
         let wrong = records.map(|mut p| {
             p.text = p.text.replace("Affiliation #5", "Affiliation #9");
             p

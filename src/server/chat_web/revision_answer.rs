@@ -473,7 +473,14 @@ impl FactPlan {
             if let Some(notice) =
                 journal_notice::issue_record(&label).filter(|_| evidence.is_some() && fact.kind == FactKind::Fact)
             {
-                if let Some(excerpt) = journal_notice::issue_line(notice, &self.question, shown) {
+                let explicit = match evidence.as_ref() {
+                    Some(FactEvidence::Cited {
+                        excerpt,
+                        attribution: None,
+                    }) => journal_notice::explicit_issue_line(notice, excerpt, &self.question, shown),
+                    _ => None,
+                };
+                if let Some(excerpt) = explicit.or_else(|| journal_notice::issue_line(notice, &self.question, shown)) {
                     verify(&excerpt, shown)
                         .expect("issue field was verified")
                         .write(&mut reply, &excerpt);
