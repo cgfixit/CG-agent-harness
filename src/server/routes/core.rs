@@ -508,10 +508,11 @@ pub async fn get_session(
                 read_state.web.policy().ok()
             });
         let mut messages = Vec::with_capacity(session.messages.len());
+        let slot = crate::server::compaction::summary_slot(&session.messages);
         let mut previous = None;
         for (index, message) in session.messages.iter().enumerate() {
             let mut item = json!({"role": message.role, "content": message.text, "ts": message.ts});
-            if index > 1 && message.role == "assistant" {
+            if slot.is_some_and(|i| index > i) && message.role == "assistant" {
                 if let Some(excerpt) =
                     previous.and_then(|q| historical.as_ref()?.for_reply(q, &message.text, &session.goal))
                 {

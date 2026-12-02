@@ -83,7 +83,17 @@ impl<'a> HistoricalNote<'a> {
         }
         let recall = (words("earlier") || words("previous") || words("previously"))
             && (words("source") || words("passage") || words("fetched"))
-            && (words("quoted") || words("quote") || words("quotations") || words("verbatim"));
+            && (words("quoted") || words("quote") || words("quotations") || words("verbatim"))
+            && [
+                "source",
+                "background",
+                "context",
+                "coverage",
+                "attribution",
+                "distinguish",
+            ]
+            .iter()
+            .any(|w| words(w));
         if !(recall || continued) {
             return None;
         }
@@ -132,6 +142,7 @@ mod tests {
         for excluded in [
             "Repeat only the earlier quoted source passage.",
             "Return the earlier quoted source as JSON.",
+            "Repeat the earlier quoted passage verbatim.",
             "How does wind form?",
             "Repeat the earlier quoted passage from https://other.example/item.",
         ] {

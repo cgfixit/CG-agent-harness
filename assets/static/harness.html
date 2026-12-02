@@ -1298,7 +1298,7 @@ const agent = (text, meta, historicalNote) => {
     const label = document.createElement('strong');
     label.textContent = 'Historical source note';
     const origin = document.createElement('small');
-    origin.textContent = 'Unverified account from this session’s earlier assistant reply. No new source read.';
+    origin.textContent = 'Unverified excerpt from this session’s earlier assistant reply. Viewing this note grants no source access.';
     const excerpt = document.createElement('div');
     excerpt.textContent = historicalNote;
     note.append(label, origin, excerpt);
