@@ -457,7 +457,7 @@ impl FactPlan {
         if !requests_disclosure(question)
             || self.facts.iter().any(|fact| {
                 let label = fact.label.to_ascii_lowercase();
-                mentions_collaboration(&label) || label.contains("partnership") || label.contains("worked with")
+                mentions_relationship(&label)
             })
             || !shown
                 .iter()
@@ -830,6 +830,10 @@ pub(super) fn requests_disclosure(question: &str) -> bool {
     ]
     .iter()
     .any(|signal| question.contains(signal))
+}
+
+pub(super) fn mentions_relationship(lowercase: &str) -> bool {
+    mentions_collaboration(lowercase) || lowercase.contains("partnership") || lowercase.contains("worked with")
 }
 
 pub(super) fn mentions_collaboration(lowercase: &str) -> bool {
