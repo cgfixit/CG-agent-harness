@@ -75,8 +75,8 @@ workers stay local. An abort is over limit only with a worker heap-cap marker.
 A script shell is scripted HTML whose extracted text is under 200
 characters and 5% of the markup. Firecrawl sends one
 Markdown scrape with `maxAge: 0`, `storeInCache: false` and
-a 10-page PDF cap. Each fallback reserves 10 units (Firecrawl fetches the URL
-itself), so while enabled, startup refuses a daily ceiling under 10. The
+a 10-page PDF cap. Enabled configurations require at least 11 daily credits. Each fallback
+reserves one standard scrape credit plus ten for PDF parsing. The
 final URL must match. A failed fallback keeps the local result, with its code
 in `details.fallback`. Successful excerpts
 carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_RESEARCH.md#fetch-discovery-and-research).
