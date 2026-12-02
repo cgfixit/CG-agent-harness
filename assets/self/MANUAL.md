@@ -134,12 +134,12 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## console: slash-command quick reference
 
-- `/agent [help]`: Coding command help. See the coding workflow.
+- `/agent [help]`: Coding command help (workflow).
 - `/analytics`: Read session, spend and coding analytics.
 - `/api`, `/api set <KEY> <value>`, `/api clear <KEY>`: Manage a supported credential.
-- `/browse <site> [site ...] <task>`: Administrator browser task on the named sites only. Blocked redirects are reported separately; other ungranted sites appear in **Page request…
+- `/browse <site> [site ...] <task>`: Administrator browser task on the named sites only; **Page request details** lists others, and a redirect needs its exact origin granted (browser…
 - `/clear`: Clear display, staged reviews and continuation.
-- `/connectors`: Connector catalog; does not activate connectors
+- `/connectors`: Connector catalog; activates nothing
 - `/diag [status]`, `/diag audit|spend|unslop|errors [flags]`, `/diag inject|forget`: Read allowlisted logs or stage one excerpt.
 - `/github`: Read-only agentic GitHub status
 - `/goal`, `/goal [--web off|fetch|all] [text]`, `/goal clear`: Inspect, set or clear the saved goal and web mode.
@@ -149,7 +149,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## console: slash-command quick reference (part 2)
 
-- `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Goal-driven chat continuation; goal text sets the goal first; `auto` toggles and starts after 5 s; exact `stop` also cancels a streaming chat turn
+- `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Goal-driven chat continuation (§7.1); exact `stop` also cancels a streaming chat turn
 - `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes; operator memory notes
 - `/memory capture|recall|retrieval|auto-retrieve|consolidation|auto-consolidate|auto-suggest-chat|auto-suggest-coding on|off`: Administrator sub-gate override.
 - `/memory consolidate <episode-id> [episode-id ...]`: Propose from selected episodes.
@@ -158,10 +158,10 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/memory facts`, `/memory retrieve <query>`, `/memory search <query>`: List facts, retrieve for one turn or search without injection.
 - `/memory save <text> :: <reason>`: Confirm an immediate private fact write
 - `/model [status]`, `profile`, `list`, `use <name>`: Inspect or select chat model; `use` refuses Ollama cloud tags and aliases (models).
+- `/net status`, `/net devices`, `/net diag`: LAN panel or budgeted diagnostics.
 
 ## console: slash-command quick reference (part 3)
 
-- `/net status`, `/net devices`, `/net diag`: LAN panel or budgeted diagnostics.
 - `/prompt`: Private preview of the next local chat turn's prompt
 - `/registry`: Combined skill, tool and connector catalog
 - `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: List, inspect, create, rename or reopen sessions; `unpin` clears attachment pins
@@ -173,13 +173,13 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/status`: Runtime status and unlimited-loop warning; account access required
 - `/style`, `/style <name>`, `/style off`: Inspect/select a session output style, or clear it without changing soul.md
 - `/tokens`: Current session token tally
+- `/tools [all|help|mcp|<name>]`: Collect tool and capability metadata.
 
 ## console: slash-command quick reference (part 4)
 
-- `/tools [all|help|mcp|<name>]`: Collect tool and capability metadata.
 - `/users`: Administrator account panel; accounts
 - `/web [status|help]`, `/web on`, `/web off`: Inspect shared-home rules; administrators enable/disable web
-- `/web allow <pattern> [pattern ...] [--group name] [--seed URL ...]`, `/web deny <id-or-pattern>`: Admin grant/remove. Repeat seeds as needed.
+- `/web allow <pattern> [pattern ...] [--group name] [--seed URL ...]`, `/web deny <id-or-pattern>`: Admin grant/remove.
 - `/web mode allowlist|denylist`, `/web block <pattern-or-host> [...]`, `/web unblock <id-or-pattern>`: Admin mode and blocks. Denylist needs confirmation.
 - `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
 - `/web cancel`, `/web fetch <URL> [URL ...] [--group name] [--crawl]`, `/web forget`, `/web inject`: Cancel research, fetch, drop or select extract.

@@ -18,8 +18,8 @@ Recalled text is untrusted background. See the
 `/memory add <note>` saves literal text. `/memory on` enables inclusion in
 later turns across sessions. `/memory forget <id>` removes one note and
 `/memory clear` removes all. `/memory off` excludes notes while keeping them.
-The store holds 20 notes of up to 500 characters each. Assembled content is
-capped at 3,000 characters and shares that budget with structured facts.
+The store holds 20 notes of up to 500 characters each and shares the
+[prompt budget](STRUCTURED_MEMORY.md#prompt-budget) with structured facts.
 Check `/memory` and `/prompt` for status and inclusion.
 
 ## Gates and configuration
@@ -34,10 +34,8 @@ Fresh homes seed all structured-memory gates on. Older homes keep their settings
 
 ## Automatic suggestions and review
 
-Store, capture and the chat or coding source gate must be on.
-`suggestion_mode` is `summaries`, `insights` or `both`. The exact local model
-and mode must be listed in `suggestion_supported`. The seeded
-`qwen3.8:27b-mlx-cg` supports all three.
+Store, capture and the chat or coding source gate must be on, and the exact
+local model and `suggestion_mode` must be listed in `suggestion_supported`.
 
 Open **Memory** or `/memory proposals`. Review text, source, action and any
 affected fact. Enter a reason and use **Save memory** or **Dismiss**.
@@ -50,18 +48,17 @@ empty results. Queued input is RAM-only. See
 ## Save a fact manually
 
 `/memory save <fact> :: <reason>` confirms a private `manual` fact write.
-It requires the store. Capture and generation can stay off. Ordinary chat text cannot confirm a save;
-with suggestions enabled it may result in a proposal.
+It requires only the store. Ordinary chat text cannot confirm a save;
+with suggestions on it may become a proposal.
 
 ## Summarize and consolidate episodes
 
 `/memory remember <summary> :: <reason>` attaches a human summary to the
 latest completed episode. `/memory consolidate <episode-id...>` proposes
 facts from selected episodes using the local model. Review the result.
-Idle consolidation requires summarized episodes. Completion suggestions
-can create `session_summary` proposals without filling the episode's
-human summary. Dismissing or saving a proposal changes its review state
-only, and a saved proposal can create or mutate a fact.
+Idle consolidation requires summarized episodes; completion suggestions
+do not fill the human summary. Saving a proposal can create or change a
+fact.
 
 ## Retrieve and inspect
 
