@@ -172,8 +172,8 @@ not runtime `/api/skills` plugins.
 ## 12. PR CI is not main CI
 
 - **Symptom:** A green PR is mistaken for desktop or packaged-app evidence.
-- **Right fix:** Code PRs run the Linux and macOS test legs; docs-only PRs
-  skip them. Windows is unsupported (#1222) and the crate refuses to compile
+- **Right fix:** Every PR, docs-only included, runs the Linux and macOS
+  test legs. Windows is unsupported (#1222) and the crate refuses to compile
   there. `desktop/` compiles only on macOS, and only when `desktop-check.yml`'s classify regex
   matches: a new `include_bytes!` or `#[path]` input must join it.
 - **Evidence:** PR #985 (`tests/real_repo_loop.rs`); PR #968 (`prepare-cargo.py`).

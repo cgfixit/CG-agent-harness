@@ -238,7 +238,7 @@ fn ci_changes_job_keeps_no_renames_and_fail_closed() {
 
     let jobs_map = jobs.as_mapping().unwrap_or_else(|| panic!("{name} jobs map"));
     for (job_name, job) in jobs_map {
-        if !needs_changes(job) || matches!(job_name.as_str(), Some(GATE)) {
+        if !needs_changes(job) || matches!(job_name.as_str(), Some(GATE | "test")) {
             continue;
         }
         let gate = job.get("if").and_then(Value::as_str).unwrap_or("");
@@ -287,11 +287,9 @@ fn required_gate_needs_every_ci_job_and_always_runs() {
         .collect();
     // Windows is unsupported (#1222): no leg may build or test it.
     assert_eq!(matrix, ["ubuntu-latest", "macos-latest"]);
-    assert_eq!(
-        test.get("if").and_then(Value::as_str),
-        Some("${{ !cancelled() && needs.changes.outputs.code != 'false' }}"),
-        "only docs-only PRs skip the test matrix"
-    );
+    // The classifier is candidate content: a rewritten one must not be able
+    // to skip the full suite, so no event skips the matrix.
+    assert!(test.get("if").is_none(), "every event runs the full test matrix");
     for leg in ["ubuntu-latest", "macos-latest"] {
         let expected = format!("${{{{ steps.leg.outputs.{leg} }}}}");
         assert_eq!(
@@ -371,11 +369,10 @@ fn required_gate_fails_every_result_its_event_does_not_allow() {
         needs
     };
     let docs_only_pr = || {
-        let mut needs = needs_with("false", &[]);
+        let mut needs = needs_with("false", &[U, M]);
         for job in [
             "browser-guards",
             "clippy",
-            "test",
             "linux-bwrap",
             "linux-mcp-lifecycle",
             "bakeoff-self-test",
@@ -391,6 +388,18 @@ fn required_gate_fails_every_result_its_event_does_not_allow() {
             "PR with failed macOS tests",
             "pull_request",
             needs_with("true", &[U, ("macos-latest", "failure")]),
+            1,
+        ),
+        (
+            "docs-only PR skipped matrix",
+            "pull_request",
+            set(docs_only_pr(), "test", "skipped"),
+            1,
+        ),
+        (
+            "docs-only PR missing the macOS leg",
+            "pull_request",
+            needs_with("false", &[U]),
             1,
         ),
         (

@@ -22,8 +22,9 @@ env:
 
 jobs:
   # The required gate checks individual matrix outcomes. Windows is
-  # unsupported (#1222): no job builds or tests it. Docs-only PRs skip the
-  # code jobs, the test matrix included.
+  # unsupported (#1222): no job builds or tests it. The test matrix runs on
+  # every event, docs-only PRs included: the classifier is candidate content,
+  # so it must not be able to skip the full suite.
   changes:
     name: classify changed paths
     runs-on: ubuntu-26.04
@@ -201,7 +202,6 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     # Keep the existing matrix check name while exercising the new image.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     timeout-minutes: 45
@@ -474,7 +474,7 @@ jobs:
           event, needs = os.environ["EVENT_NAME"], json.loads(os.environ["NEEDS"])
           changes = (needs.get("changes") or {}).get("outputs") or {}
           docs_only = event == "pull_request" and changes.get("code") == "false"
-          docs_skips = {"browser-guards", "clippy", "test", "linux-bwrap", "linux-mcp-lifecycle", "bakeoff-self-test"}
+          docs_skips = {"browser-guards", "clippy", "linux-bwrap", "linux-mcp-lifecycle", "bakeoff-self-test"}
           bad = [
               f"{job}: {need['result']}" for job, need in sorted(needs.items())
               if need["result"] != "success"

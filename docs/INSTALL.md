@@ -277,7 +277,8 @@ when desktop behavior changes.
 [Workflow index](../.github/workflows/README.md) owns the matrix.
 Backend CI exercises process, policy, fixture and platform checks.
 Bundle packages Linux and macOS CLI targets and the universal app on main.
-Code PRs test Linux and macOS; docs-only PRs skip the code jobs. Windows is
+Every PR runs the Linux and macOS test suites; docs-only PRs skip only the
+narrower code jobs. Windows is
 unsupported and untested
 ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). See [release controls](RELEASING.md). Release packaging,
 browser fixtures, native GUI interaction and live providers have separate
