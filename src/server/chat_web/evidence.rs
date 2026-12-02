@@ -388,6 +388,19 @@ fn describes_capacity(sentence: &str) -> bool {
     .any(|phrase| lower.contains(phrase))
 }
 
+fn contains_disclosure_request(text: &str) -> bool {
+    text.split(['.', '!', '?', '\n']).any(|sentence| {
+        let lower = sentence.to_ascii_lowercase();
+        let words = || lower.split(|c: char| !c.is_alphabetic());
+        words().any(|w| matches!(w, "asked" | "invited" | "requested"))
+            && words().any(|w| matches!(w, "author" | "authors"))
+            && (lower.contains("competing interests")
+                || lower.contains("conflict of interest")
+                || lower.contains("conflicts of interest")
+                || words().any(|w| matches!(w, "disclosure" | "disclosures" | "declaration" | "declarations")))
+    })
+}
+
 fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, available: &[Passage], reserved: usize) {
     let mut start = 0;
     let mut previous_sentence = 0;
@@ -430,16 +443,22 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
                         if selected.len() < 3 {
                             selected.push(passage);
                         } else {
-                            // The ranked chunk may repeat the entire relationship but start mid-actor.
-                            // In that case retain the adjoining lead-in alongside the qualified quote.
+                            // Recover a distinct request to update disclosures when the ranked chunk repeats
+                            // the relationship. Keep a ranked tail that names another collaboration.
                             let ranked = &selected[1];
                             if reserved < 2
                                 && passage.start < ranked.start
                                 && ranked.start <= begin
                                 && finish <= ranked.end
+                                && !super::revision_answer::mentions_collaboration(
+                                    &text[finish..ranked.end].to_ascii_lowercase(),
+                                )
                             {
                                 if let Some(lead) = available.iter().find(|p| {
-                                    p.start <= passage.start && p.end == ranked.start && p.id != selected[0].id
+                                    p.start <= passage.start
+                                        && p.end == ranked.start
+                                        && p.id != selected[0].id
+                                        && contains_disclosure_request(&text[p.start..passage.start])
                                 }) {
                                     selected[1] = lead.clone();
                                 }
@@ -868,6 +887,35 @@ mod tests {
             assert_eq!(selected[1].id, chunks[expected].id);
             assert_eq!(selected[2].text, qualified);
             assert_eq!(page.text.get(selected[2].start..selected[2].end), Some(qualified));
+        }
+    }
+
+    #[test]
+    fn disclosure_request_must_be_distinct_and_must_not_displace_a_second_collaboration() {
+        let actor = "Ira joined the";
+        let relationship =
+            " advisory board. This was in a personal capacity. The institute collaborates with the municipal archive.";
+        for (prefix, suffix) in [
+            (
+                "The journal invited the authors to a reception. Disclosures appear below.",
+                "",
+            ),
+            (
+                "The journal asked the authors to update their disclosures.",
+                " Rowan collaborated with the library.",
+            ),
+        ] {
+            let source = format!(
+                "{}{}{relationship}{suffix}",
+                revision_chunk("Published: 12 June 2023", "\n"),
+                revision_chunk(prefix, actor)
+            );
+            let page = revision_page("https://example.com/notice", source);
+            let chunks = passages(&page, &crate::server::web_policy::Policy::empty());
+            let mut selected = [0, 2, 1].map(|i| chunks[i].clone()).to_vec();
+            include_disclosure_sentence(&mut selected, &page.text, &chunks, 1);
+            assert_eq!(selected[1].id, chunks[2].id);
+            assert!(selected[2].text.starts_with(actor));
         }
     }
 
