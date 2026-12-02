@@ -17,6 +17,7 @@ use crate::server::tool_inventory::names_from_definitions;
 pub(crate) mod evidence;
 mod fetch_retry;
 mod revision_answer;
+pub(crate) mod revision_budget;
 
 pub fn tools_for(mode: super::sessions::GoalWebMode) -> Vec<Value> {
     tools()
@@ -865,6 +866,17 @@ async fn run_inner(
     let comparison = (run_id.is_some() && web.limits.typed_selection)
         .then(|| evidence::Comparison::for_goal(question))
         .flatten();
+    let budget = match run_id {
+        Some(id) if comparison.is_some_and(evidence::Comparison::uses_verbatim_answer) => {
+            state.loops.revision_budget(owner, id, goal, cap)?
+        }
+        _ => None,
+    };
+    let cap = if !web_mode.enabled() {
+        budget.as_ref().map_or(cap, |b| cap.min(b.remaining()))
+    } else {
+        cap
+    };
     let mut route = StickyRoute::from_user_message(question);
     route.observe_notes_in_prompt(system);
     // A local chat turn carries its notes excerpts with the new message.
@@ -970,18 +982,39 @@ async fn run_inner(
                     .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
                     .await?;
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
-                let result = state
-                    .chat
-                    .chat_json_once(
-                        revision_answer::PLAN_INSTRUCTIONS,
-                        &[json!({"role":"user","content":plan_input.to_string()})],
-                        model,
-                        crate::llm::openai_chat::TurnSampling {
-                            max_tokens: plan_cap,
-                            temperature: 0.0,
-                        },
-                    )
-                    .await;
+                let messages = [json!({"role":"user","content":plan_input.to_string()})];
+                let sampling = crate::llm::openai_chat::TurnSampling {
+                    max_tokens: plan_cap,
+                    temperature: 0.0,
+                };
+                let result = match &budget {
+                    Some(b) => {
+                        b.send(
+                            &state.chat,
+                            revision_answer::PLAN_INSTRUCTIONS,
+                            &messages,
+                            model,
+                            sampling,
+                            &[],
+                            false,
+                            true,
+                        )
+                        .await
+                    }
+                    None => {
+                        state
+                            .chat
+                            .chat_once(
+                                revision_answer::PLAN_INSTRUCTIONS,
+                                &messages,
+                                model,
+                                sampling,
+                                &[],
+                                true,
+                            )
+                            .await
+                    }
+                };
                 plan_reservation = plan_cap;
                 let (input, output) = match &result {
                     Ok(reply) => (
@@ -1052,6 +1085,11 @@ async fn run_inner(
         evidence_system
     };
     let cap = cap - plan_reservation;
+    let cap = if budget.is_some() && revision_system.is_some() {
+        cap.min(3072)
+    } else {
+        cap
+    };
     let extra_system_tokens = super::compaction::estimate_tokens(system).saturating_sub(base_system_tokens);
     let mut evidence_changed = false;
     let mut peak_extra = 0u64;
@@ -1065,6 +1103,10 @@ async fn run_inner(
         check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
         let reservation = super::compaction::reply_reservation(&state.backend, cap);
         // Summarize new passages before choosing more tools, not after drafting an answer.
+        if let Some(id) = run_id.filter(|_| budget.is_some() && evidence_changed) {
+            // A truncated or cancelled intermediate reply must not lose an authorized read.
+            state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
+        }
         if loop_turn && evidence_changed && !passages.is_empty() {
             let totals = usage.as_mut().expect("a read follows a recorded model call");
             evidence_changed = false;
@@ -1095,19 +1137,39 @@ async fn run_inner(
                     .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
                     .await?;
                 check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
-                let digest = state
-                    .chat
-                    .chat_json(
-                        super::web_research::ANSWER_SYSTEM,
-                        &[ChatMessage {
-                            role: "user".into(),
-                            content: input.to_string(),
-                        }],
-                        Some(model),
-                        digest_cap,
-                        0.0,
-                    )
-                    .await;
+                let digest = match &budget {
+                    Some(b) => b
+                        .send(
+                            &state.chat,
+                            super::web_research::ANSWER_SYSTEM,
+                            &[json!({"role":"user","content":input.to_string()})],
+                            model,
+                            crate::llm::openai_chat::TurnSampling {
+                                max_tokens: digest_cap,
+                                temperature: 0.0,
+                            },
+                            &[],
+                            true,
+                            true,
+                        )
+                        .await
+                        .and_then(|v| parse_chat_response(&v, model)),
+                    None => {
+                        state
+                            .chat
+                            .chat_json(
+                                super::web_research::ANSWER_SYSTEM,
+                                &[ChatMessage {
+                                    role: "user".into(),
+                                    content: input.to_string(),
+                                }],
+                                Some(model),
+                                digest_cap,
+                                0.0,
+                            )
+                            .await
+                    }
+                };
                 let (input, output) = match &digest {
                     Ok(reply) => {
                         prompt_tokens = prompt_tokens.saturating_add(reply.prompt_tokens);
@@ -1244,10 +1306,25 @@ async fn run_inner(
         // sampled as an answer: the answer cap (an answer is generated once,
         // never cut at a smaller planning cap and started again) and the
         // configured temperature.
-        let response = if revision_system.is_some() {
+        let response = if let Some(b) = &budget {
+            b.send(
+                &state.chat,
+                system,
+                &messages,
+                model,
+                crate::llm::openai_chat::TurnSampling {
+                    max_tokens: cap,
+                    temperature,
+                },
+                available,
+                web_mode.enabled(),
+                revision_system.is_some(),
+            )
+            .await
+        } else if revision_system.is_some() {
             state
                 .chat
-                .chat_json_once(
+                .chat_once(
                     system,
                     &messages,
                     model,
@@ -1255,6 +1332,8 @@ async fn run_inner(
                         max_tokens: cap,
                         temperature,
                     },
+                    &[],
+                    true,
                 )
                 .await
         } else {

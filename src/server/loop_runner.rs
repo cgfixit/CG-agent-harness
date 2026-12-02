@@ -332,18 +332,21 @@ struct LoopEntry {
     web_spend: super::web_run_budget::RunSpend,
     /// Reason for the single tools-off final turn, if requested.
     web_synthesis: Option<WebSynthesis>,
+    revision_budget: Option<Arc<super::chat_web::revision_budget::Budget>>,
 }
 
 #[derive(Clone, Copy)]
 enum WebSynthesis {
     Budget(super::web_run_budget::Attempt),
     ReportedDone,
+    CompletionReserve,
 }
 
 impl std::fmt::Display for WebSynthesis {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Budget(limit) => write!(f, "web budget spent (web.run_limits.{})", limit.label()),
+            Self::CompletionReserve => f.write_str("remaining completion tokens reserved for final revision synthesis"),
             Self::ReportedDone => f.write_str("model reported GOAL_DONE (unverified)"),
         }
     }
@@ -376,7 +379,43 @@ impl Drop for StartReservation<'_> {
     }
 }
 
+impl LoopEntry {
+    fn synthesis(&self) -> Option<WebSynthesis> {
+        self.web_synthesis.or_else(|| {
+            self.revision_budget
+                .as_ref()
+                .filter(|b| b.collection_spent())
+                .map(|_| WebSynthesis::CompletionReserve)
+        })
+    }
+}
+
 impl LoopManager {
+    pub(crate) fn revision_budget(
+        &self,
+        owner: &str,
+        run_id: &str,
+        goal: &str,
+        reply_cap: u64,
+    ) -> Result<Option<Arc<super::chat_web::revision_budget::Budget>>> {
+        let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = runs
+            .get_mut(run_id)
+            .filter(|e| e.owner == owner && e.run.goal == goal && !e.run.state.terminal() && !e.cancel.is_cancelled())
+            .ok_or_else(|| HarnessError::new("WEB_CANCELLED", "this revision run has ended"))?;
+        let total = entry.run.config.max_total_completion_tokens;
+        if total == 0 {
+            return Ok(None);
+        }
+        let remaining = total.saturating_sub(entry.run.stats.total_completion_tokens);
+        Ok(Some(
+            entry
+                .revision_budget
+                .get_or_insert_with(|| Arc::new(super::chat_web::revision_budget::Budget::new(remaining, reply_cap)))
+                .clone(),
+        ))
+    }
+
     pub(crate) fn web_evidence(&self, owner: &str, run_id: &str, goal: &str) -> super::chat_web::evidence::RunEvidence {
         self.runs
             .lock()
@@ -415,7 +454,7 @@ impl LoopManager {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(run_id)?
-            .web_synthesis
+            .synthesis()
     }
 
     fn request_revision_synthesis(&self, run_id: &str) -> bool {
@@ -524,6 +563,7 @@ impl LoopManager {
             web_evidence: Default::default(),
             web_spend: Default::default(),
             web_synthesis: None,
+            revision_budget: None,
         };
         let cancel = entry.cancel.clone();
         let sender = entry.events.clone();
@@ -707,7 +747,7 @@ async fn run_turns(
         let (mut run, user, synthesis) = {
             let runs = state.loops.runs.lock().unwrap_or_else(|p| p.into_inner());
             let Some(entry) = runs.get(&run_id) else { return };
-            (entry.run.clone(), entry.user.clone(), entry.web_synthesis)
+            (entry.run.clone(), entry.user.clone(), entry.synthesis())
         };
         if cancel.is_cancelled() {
             finish(
@@ -823,7 +863,11 @@ async fn run_turns(
             goal: &run.goal,
             sign_ins,
             web_synthesis: synthesis.is_some(),
-            revision_completion_cap: matches!(synthesis, Some(WebSynthesis::ReportedDone)).then(|| {
+            revision_completion_cap: matches!(
+                synthesis,
+                Some(WebSynthesis::ReportedDone | WebSynthesis::CompletionReserve)
+            )
+            .then(|| {
                 if run.config.max_total_completion_tokens == 0 {
                     u64::MAX
                 } else {
@@ -868,7 +912,7 @@ async fn run_turns(
                 run.stats.tool_failures = next_tool_failures(run.stats.tool_failures, &web_events);
                 if let Some(limit) = synthesis {
                     let reason = match limit {
-                        WebSynthesis::Budget(_) => limit.to_string(),
+                        WebSynthesis::Budget(_) | WebSynthesis::CompletionReserve => limit.to_string(),
                         WebSynthesis::ReportedDone => format!("{limit}; final revision synthesis returned"),
                     };
                     terminal = Some((LoopRunState::Done, reason));
@@ -1136,6 +1180,7 @@ mod tests {
             web_evidence: Default::default(),
             web_spend: Default::default(),
             web_synthesis: None,
+            revision_budget: None,
         };
         manager
             .runs
@@ -1186,6 +1231,7 @@ mod tests {
                 web_evidence: Default::default(),
                 web_spend: Default::default(),
                 web_synthesis: None,
+                revision_budget: None,
             },
         );
         let mut evidence = super::super::chat_web::evidence::RunEvidence::default();

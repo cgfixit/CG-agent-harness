@@ -3395,11 +3395,7 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                 .unwrap();
             assert_eq!(
                 plan["max_tokens"].as_u64().unwrap() + synthesis["max_tokens"].as_u64().unwrap(),
-                if early_done {
-                    1000 - 47
-                } else {
-                    checked[0]["max_tokens"].as_u64().unwrap()
-                }
+                1000 - 47
             );
             assert!(!final_reply.contains("amended outlook"));
             assert!(!final_reply.contains("publisher"));
