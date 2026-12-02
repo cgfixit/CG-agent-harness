@@ -388,7 +388,20 @@ fn describes_capacity(sentence: &str) -> bool {
     .any(|phrase| lower.contains(phrase))
 }
 
-fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, available: &[Passage]) {
+fn contains_disclosure_request(text: &str) -> bool {
+    text.split(['.', '!', '?', '\n']).any(|sentence| {
+        let lower = sentence.to_ascii_lowercase();
+        let words = || lower.split(|c: char| !c.is_alphabetic());
+        words().any(|w| matches!(w, "asked" | "invited" | "requested"))
+            && words().any(|w| matches!(w, "author" | "authors"))
+            && (lower.contains("competing interests")
+                || lower.contains("conflict of interest")
+                || lower.contains("conflicts of interest")
+                || words().any(|w| matches!(w, "disclosure" | "disclosures" | "declaration" | "declarations")))
+    })
+}
+
+fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, available: &[Passage], reserved: usize) {
     let mut start = 0;
     let mut previous_sentence = 0;
     let mut capacity_start = None;
@@ -430,6 +443,26 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
                         if selected.len() < 3 {
                             selected.push(passage);
                         } else {
+                            // Recover a distinct request to update disclosures when the ranked chunk repeats
+                            // the relationship. Keep a ranked tail that names another collaboration.
+                            let ranked = &selected[1];
+                            if reserved < 2
+                                && passage.start < ranked.start
+                                && ranked.start <= begin
+                                && finish <= ranked.end
+                                && !super::revision_answer::mentions_relationship(
+                                    &text[finish..ranked.end].to_ascii_lowercase(),
+                                )
+                            {
+                                if let Some(lead) = available.iter().find(|p| {
+                                    p.start <= passage.start
+                                        && p.end == ranked.start
+                                        && p.id != selected[0].id
+                                        && contains_disclosure_request(&text[p.start..passage.start])
+                                }) {
+                                    selected[1] = lead.clone();
+                                }
+                            }
                             selected[2] = passage;
                         }
                         return;
@@ -557,6 +590,7 @@ pub(super) async fn read<'a>(
                         &mut selected,
                         &selected_page.text,
                         available.as_deref().unwrap_or_default(),
+                        reserved,
                     );
                 }
             }
@@ -825,12 +859,72 @@ mod tests {
         let page = revision_page("https://example.com/notice", format!("Notice. {role} {collaboration}"));
         let chunks = passages(&page, &crate::server::web_policy::Policy::empty());
         let mut selected = Vec::new();
-        include_disclosure_sentence(&mut selected, &page.text, &chunks);
+        include_disclosure_sentence(&mut selected, &page.text, &chunks, 0);
         let [p] = selected.as_slice() else {
             panic!("expected one disclosure passage")
         };
         assert_eq!(p.text, format!("{role} {collaboration}"));
         assert_eq!(page.text.get(p.start..p.end), Some(p.text.as_str()));
+    }
+
+    #[test]
+    fn qualified_disclosure_keeps_the_lead_in_when_ranking_selects_the_relationship_twice() {
+        let role_start = "Ira joined the";
+        let text = format!(
+            "{}{}{}",
+            revision_chunk("Published: 12 June 2023", "\n"),
+            revision_chunk("The journal asked the authors to update their disclosures.", role_start),
+            " advisory board. This work was undertaken in a personal capacity. The institute collaborates with the municipal archive."
+        );
+        let page = revision_page("https://example.com/notice", text);
+        let chunks = passages(&page, &crate::server::web_policy::Policy::empty());
+        let qualified = "Ira joined the advisory board. This work was undertaken in a personal capacity. The institute collaborates with the municipal archive.";
+        for (order, reserved, expected) in [([0, 1, 2], 1, 1), ([0, 2, 1], 1, 1), ([0, 2, 1], 2, 2)] {
+            let mut selected = order.map(|i| chunks[i].clone()).to_vec();
+            include_disclosure_sentence(&mut selected, &page.text, &chunks, reserved);
+            assert_eq!(selected.len(), 3);
+            assert_eq!(selected[0].id, chunks[0].id);
+            assert_eq!(selected[1].id, chunks[expected].id);
+            assert_eq!(selected[2].text, qualified);
+            assert_eq!(page.text.get(selected[2].start..selected[2].end), Some(qualified));
+        }
+    }
+
+    #[test]
+    fn disclosure_request_must_be_distinct_and_must_not_displace_a_second_collaboration() {
+        let actor = "Ira joined the";
+        let relationship =
+            " advisory board. This was in a personal capacity. The institute collaborates with the municipal archive.";
+        for (prefix, suffix) in [
+            (
+                "The journal invited the authors to a reception. Disclosures appear below.",
+                "",
+            ),
+            (
+                "The journal asked the authors to update their disclosures.",
+                " Rowan collaborated with the library.",
+            ),
+            (
+                "The journal asked the authors to update their disclosures.",
+                " Rowan worked with the library on a separate survey.",
+            ),
+            (
+                "The journal asked the authors to update their disclosures.",
+                " Rowan has a partnership with the library.",
+            ),
+        ] {
+            let source = format!(
+                "{}{}{relationship}{suffix}",
+                revision_chunk("Published: 12 June 2023", "\n"),
+                revision_chunk(prefix, actor)
+            );
+            let page = revision_page("https://example.com/notice", source);
+            let chunks = passages(&page, &crate::server::web_policy::Policy::empty());
+            let mut selected = [0, 2, 1].map(|i| chunks[i].clone()).to_vec();
+            include_disclosure_sentence(&mut selected, &page.text, &chunks, 1);
+            assert_eq!(selected[1].id, chunks[2].id);
+            assert!(selected[2].text.starts_with(actor));
+        }
     }
 
     #[test]
@@ -844,11 +938,11 @@ mod tests {
         let policy = crate::server::web_policy::Policy::empty();
         let available = passages(&page, &policy);
         let mut selected = vec![available[0].clone(), available[0].clone(), available[0].clone()];
-        include_disclosure_sentence(&mut selected, &page.text, &available);
+        include_disclosure_sentence(&mut selected, &page.text, &available, 0);
         assert_eq!(selected[2].text, "Élodie collaborates with the municipal archive.");
         for count in 1..=2 {
             let mut partial = vec![available[0].clone(); count];
-            include_disclosure_sentence(&mut partial, &page.text, &available);
+            include_disclosure_sentence(&mut partial, &page.text, &available, 0);
             assert_eq!(partial.len(), count + 1);
             assert_eq!(partial[count].text, selected[2].text);
             assert!(partial[..count].iter().all(|p| p.id == available[0].id));
@@ -859,7 +953,7 @@ mod tests {
         );
         let mut already_shown = vec![available[0].clone(), available[1].clone(), available[0].clone()];
         let prior = already_shown[2].id.clone();
-        include_disclosure_sentence(&mut already_shown, &page.text, &available);
+        include_disclosure_sentence(&mut already_shown, &page.text, &available, 0);
         assert_eq!(
             already_shown[2].id, prior,
             "a complete shown sentence must not evict other evidence"

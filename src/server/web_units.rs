@@ -109,13 +109,13 @@ impl Ceilings {
             serpapi: cfg.u64_in("web.search.serpapi_units_per_day", 8, CEILING_RANGE)?,
             firecrawl: cfg.u64_in("web.firecrawl.units_per_day", 30, CEILING_RANGE)?,
         };
-        // Every Firecrawl read reserves the PDF cap, so a smaller ceiling admits
+        // Every Firecrawl read reserves the base scrape plus the PDF cap, so a smaller ceiling admits
         // none. Refused only while enabled (operator decision, 2026-11-25).
-        let per_read = super::web_firecrawl::PDF_MAX_PAGES;
+        let per_read = super::web_firecrawl::STANDARD_SCRAPE_RESERVATION;
         if cfg.flag_is_true("web.firecrawl.enabled") && ceilings.firecrawl < per_read {
             return Err(HarnessError::config(format!(
                 "web.firecrawl.units_per_day must be at least {per_read} while web.firecrawl.enabled is true: \
-                 every read reserves the {per_read}-page PDF cap"
+                 each standard read reserves its base scrape and maximum PDF parsing cost"
             )));
         }
         Ok(ceilings)
@@ -722,7 +722,7 @@ pub(in crate::server) mod tests {
         }
     }
 
-    /// Every Firecrawl read reserves 10 units, so 1–9 would refuse every read
+    /// Every Firecrawl read reserves 11 units, so 1–10 would refuse every read
     /// as spent. Enabled, that ceiling is refused at load; disabled, it is
     /// accepted (operator decision, 2026-11-25).
     #[test]
@@ -731,10 +731,10 @@ pub(in crate::server) mod tests {
             let yaml = format!("web: {{firecrawl: {{enabled: {enabled}, units_per_day: {units}}}}}");
             Ceilings::load(&AppConfig::from_str(&yaml, Path::new("config.yaml")).unwrap())
         };
-        for small in [1, 9] {
+        for small in [1, 9, 10] {
             let refused = load("true", small).unwrap_err().message;
             assert!(
-                refused.contains("web.firecrawl.units_per_day must be at least 10"),
+                refused.contains("web.firecrawl.units_per_day must be at least 11"),
                 "{small}: {refused}"
             );
             assert_eq!(
@@ -748,6 +748,6 @@ pub(in crate::server) mod tests {
                 "only literal true enables"
             );
         }
-        assert_eq!(load("true", 10).unwrap().firecrawl, 10, "one read's reservation fits");
+        assert_eq!(load("true", 11).unwrap().firecrawl, 11, "one read's reservation fits");
     }
 }

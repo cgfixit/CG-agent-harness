@@ -226,8 +226,9 @@ Local chat and loops summarize middle turns above the estimated trigger.
 The goal, first user message and recent whole exchanges survive.
 Opt-in `chat.compact_follow_window` scales the trigger for tuned larger
 windows; other `chat.compact_*` keys set the trigger, kept messages and tail.
-Briefs group repetitions and keep bounded, attributed assistant quotations
-as untrusted history. `compaction.summary_max_tokens` ships 2048 (768 if
+Briefs retain bounded assistant quotations as untrusted history. Spare room can preserve
+a preceding source paragraph when the quotation refers to its passages and the URL
+matches the pinned request. `compaction.summary_max_tokens` ships 2048 (768 if
 absent). Summary failures preserve history and calibration.
 Within-budget uncompacted fallback reports `compaction_skipped`.
 

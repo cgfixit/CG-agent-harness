@@ -75,8 +75,8 @@ workers stay local. An abort is over limit only with a worker heap-cap marker.
 A script shell is scripted HTML whose extracted text is under 200
 characters and 5% of the markup. Firecrawl sends one
 Markdown scrape with `maxAge: 0`, `storeInCache: false` and
-a 10-page PDF cap. Each fallback reserves 10 units (Firecrawl fetches the URL
-itself), so while enabled, startup refuses a daily ceiling under 10. The
+a 10-page PDF cap. Enabled configurations require at least 11 daily credits. Each fallback
+reserves one standard scrape credit plus ten for PDF parsing. The
 final URL must match. A failed fallback keeps the local result, with its code
 in `details.fallback`. Successful excerpts
 carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_RESEARCH.md#fetch-discovery-and-research).
@@ -87,7 +87,7 @@ carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_
 queries. Reads return at most three passages. Multi-page ranking keeps two per page.
 Receipts cover complete passages. Markdown headings end dated-revision continuations.
 Revision quotes may cross adjacent displayed passages of one snapshot in either selection order.
-Requested edition titles and URLs use source metadata. Issuers cite the notice. Affiliations require same-author evidence. Selections can include the corrected list and heading.
+Edition titles and URLs use source metadata. Volume and issue can cite the edition’s full publisher citation. Issuers cite the notice. Affiliation evidence can include the same author’s corrected list and heading.
 Omitted `refresh` favors fresh goal cache. Other reads refresh.
 `true` refreshes once per page per turn. `false` permits policy-checked reuse.
 [Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) labels cache-reused fetch results `cached-passages` and goal-context passages `restored-passages`.
@@ -105,7 +105,7 @@ Batches are validated before dispatch. Bounds fail per call; overflow returns
 `WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
 can retry an overlong fetch focus. Repeating that exact request next round shortens
 the focus, rechecks authority and spends another read.
-An empty answer gets one tools-off retry.
+Empty answers get one tools-off retry. Loops retain passages across inference failures.
 After a successful read, `WEB_FINAL_EMPTY` can count toward loop failure limits. Per-call failures stay visible. A counted loop uses its last turn for a complete answer with gaps.
 `GOAL_DONE` reports unverified completion. For opt-in publication revisions with retained passages,
 it requests one tools-off synthesis within the remaining turn and completion limits.
@@ -118,7 +118,7 @@ Budgets reserve room for offered tools (including opt-in `web_select`), a reply,
 restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
 Truncated digests keep passages. Discoverer gaps distinguish inspected passages from unread records.
-Signer rows select unique spans or quote separate attribution.
+Signer rows select unique spans or quote separate attribution. Notice salary needs the same author’s update and payer. Corrected quotations retain publisher framing.
 Chronology requests retain both publication-date rows; full inventories report
 missing dates without discarding facts. Before-and-after claims quote both records.
 Typed publication-correction loops admit three distinct whole passages per URL, six overall, including
