@@ -1,0 +1,254 @@
+//! Resolve structured fields only within the displayed edition and its matched correction.
+use super::affiliation_addition::{notice_role, requested_notice};
+use super::{contiguous, passage_index, verify, Citation, Passage};
+use std::fmt::Write;
+
+fn same_record(a: &Passage, b: &Passage) -> bool {
+    !a.content_hash.is_empty() && a.content_hash == b.content_hash && a.url == b.url && a.source_id == b.source_id
+}
+
+fn consecutive<'a>(first: &'a Passage, shown: &'a [Passage]) -> Vec<&'a Passage> {
+    let mut parts = vec![first];
+    let mut current = first;
+    while let Some(next) = shown.iter().find(|p| p.end > p.start && contiguous(current, p)) {
+        parts.push(next);
+        current = next;
+    }
+    parts
+}
+
+/// The archive article-history line can be in the next slice after its header.
+pub(super) fn issue_line(notice: bool, question: &str, shown: &[Passage]) -> Option<Citation> {
+    let header = shown
+        .iter()
+        .filter(|p| p.start == 0 && !p.content_hash.is_empty() && notice_role(p) == notice);
+    let mut matches = header.filter(|p| {
+        if notice {
+            requested_notice(p, question, shown)
+        } else {
+            shown.iter().any(|n| {
+                notice_role(n)
+                    && requested_notice(n, question, shown)
+                    && super::affiliation_addition::addition_notice_matches(p, n, shown)
+            })
+        }
+    });
+    let header = matches.next()?;
+    if matches.any(|p| !same_record(header, p)) {
+        return None;
+    }
+    let parts = consecutive(header, shown);
+    let text: String = parts.iter().map(|p| p.text.as_str()).collect();
+    let field = super::super::evidence::journal_issue_line(&text)?;
+    let index = shown
+        .iter()
+        .position(|p| same_record(header, p) && p.start <= field.start() && field.end() <= p.end)?;
+    let citation = Citation {
+        id: format!("S{}", index + 1),
+        quote: field.as_str().trim().into(),
+    };
+    verify(&citation, shown)?;
+    Some(citation)
+}
+
+// A model-selected list clause can end at a semicolon inside the reporting
+// sentence. Copy the verified full sentence, including the rest of the list.
+pub(super) fn reporting_sentence(selection: &Citation, question: &str, shown: &[Passage]) -> Option<Citation> {
+    let p = &shown[passage_index(&selection.id, shown)?];
+    if !requested_notice(p, question, shown)
+        || !selection.quote.starts_with("The authors contacted the editors ")
+        || !selection.quote.ends_with(';')
+        || !super::mentions_affiliation(&selection.quote)
+    {
+        return None;
+    }
+    let parts = consecutive(p, shown);
+    let text: String = parts.iter().map(|p| p.text.as_str()).collect();
+    let (prefix, tail) = text.split_once(&selection.quote)?;
+    if prefix.len() >= p.text.len() {
+        return None;
+    }
+    let end = tail.find(". ").or_else(|| tail.find(".\n"))?;
+    let citation = Citation {
+        id: selection.id.clone(),
+        quote: format!("{}{}", selection.quote, &tail[..=end]),
+    };
+    verify(&citation, shown)?;
+    Some(citation)
+}
+
+pub(super) fn write_numbered_addition(
+    reply: &mut String,
+    selections: &[Citation],
+    question: &str,
+    fact_label: &str,
+    shown: &[Passage],
+) -> Option<()> {
+    let source = &shown[passage_index(&selections.first()?.id, shown)?];
+    if !requested_notice(source, question, shown)
+        || !selections.iter().all(|s| {
+            passage_index(&s.id, shown).is_some_and(|i| same_record(source, &shown[i])) && verify(s, shown).is_some()
+        })
+    {
+        return None;
+    }
+    // Do not reinterpret a specific person's affiliation as a collective question.
+    let lower = question.to_lowercase();
+    if !["every author", "which authors", "all authors", "each author"]
+        .iter()
+        .any(|s| lower.contains(s))
+        || super::affiliation_comparison(question)
+    {
+        return None;
+    }
+    static ADDED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?im)^[ \t]*(?:[0-9]+\. )?Affiliation #([1-9][0-9]*) was added(?: as shown below)?[.:][ \t\r]*$",
+        )
+        .expect("added numbered affiliation")
+    });
+    static AUTHOR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^([\p{L}][\p{L}. '’\-]*) ([1-9][0-9]*(?:,[1-9][0-9]*)*)$").expect("numbered author byline")
+    });
+    static SEPARATOR: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r",\s+(?:and )?").expect("author boundary"));
+    let mut result = None;
+    for p in shown.iter().filter(|p| same_record(source, p)) {
+        let parts = consecutive(p, shown);
+        let text: String = parts.iter().map(|p| p.text.as_str()).collect();
+        for cap in ADDED
+            .captures_iter(&text)
+            .filter(|cap| cap.get(0).is_some_and(|m| m.start() < p.text.len()))
+        {
+            // Require the marker, complete following byline and its matching numbered
+            // affiliation in the same uninterrupted list. A later list cannot supply it.
+            let marker = cap.get(0)?;
+            let number = &cap[1];
+            let mut lines = text[marker.end()..].lines().map(str::trim).filter(|l| !l.is_empty());
+            let byline = lines.next()?;
+            let mut people = Vec::new();
+            for author in SEPARATOR.split(byline) {
+                let entry = AUTHOR.captures(author.trim())?;
+                if entry[2].split(',').any(|n| n == number) {
+                    people.push(entry.get(1)?.as_str().trim());
+                }
+            }
+            if people.is_empty() || !super::affiliation_addition::planned_people_match(fact_label, &people) {
+                return None;
+            }
+            let mut institutions = lines
+                .map_while(|line| {
+                    let (num, name) = line.split_once(' ')?;
+                    (num.bytes().all(|b| b.is_ascii_digit()) && !name.trim().is_empty()).then_some((num, line))
+                })
+                .filter(|(num, _)| *num == number);
+            let institution = institutions.next()?.1;
+            if institutions.next().is_some() || result.is_some() {
+                return None;
+            }
+            if !selections.iter().all(|s| s.quote == byline || s.quote == institution) {
+                return None;
+            }
+            let mut cites = Vec::new();
+            for line in [marker.as_str().trim(), byline, institution] {
+                let start = p.start + text.find(line)?;
+                let i = shown
+                    .iter()
+                    .position(|a| same_record(source, a) && a.start <= start && start < a.end)?;
+                let c = Citation {
+                    id: format!("S{}", i + 1),
+                    quote: line.to_owned(),
+                };
+                verify(&c, shown)?;
+                cites.push(c);
+            }
+            result = Some((people.join(", "), cites));
+        }
+    }
+    let (names, cites) = result?;
+    writeln!(reply, "Reported addition for {names}\n").expect("write to String");
+    for c in cites {
+        verify(&c, shown)?.write(reply, &c);
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::passage;
+    use super::*;
+
+    #[test]
+    fn numbered_addition_binds_every_author_to_the_added_institution_in_one_notice() {
+        let question = "From https://example.org/notice give every author who gained the added affiliation.";
+        let marker = "1. Affiliation #5 was added as shown below:";
+        let byline = "Ada Lee 1,5 , Bo Li 1,5 , Ray Wu 1 , June Ho 1,5 , Eva Park 3,4 , and Dee Cole 1,2,5";
+        let value = "5 Example Research Institute, College Park, MD";
+        let left = format!("{marker}\n{byline}\n1 Previous Institute\n");
+        let records = [passage(&left, 0), passage(&format!("{value}\n"), left.len())];
+        let picks = [
+            Citation {
+                id: "S1".into(),
+                quote: byline.into(),
+            },
+            Citation {
+                id: "S2".into(),
+                quote: value.into(),
+            },
+        ];
+        let render = |picks: &[Citation], shown: &[Passage]| {
+            let mut answer = String::new();
+            write_numbered_addition(
+                &mut answer,
+                picks,
+                question,
+                "authors who gained the added affiliation",
+                shown,
+            );
+            answer
+        };
+        let resolved = render(&picks, &records);
+        assert!(resolved.starts_with("Reported addition for Ada Lee, Bo Li, June Ho, Dee Cole\n"));
+        for field in [marker, byline, value, "Source [S1]", "Source [S2]"] {
+            assert!(resolved.contains(field));
+        }
+        let mut other = records.clone();
+        other[1].content_hash = "different snapshot".into();
+        assert!(render(&picks, &other).is_empty());
+        let mut other = records.clone();
+        other[1].url = "https://example.org/unrelated".into();
+        assert!(render(&picks, &other).is_empty());
+        assert!(render(
+            &[Citation {
+                id: "S1".into(),
+                quote: "Ray Wu 1".into()
+            }],
+            &records
+        )
+        .is_empty());
+        let wrong = records.map(|mut p| {
+            p.text = p.text.replace("Affiliation #5", "Affiliation #9");
+            p
+        });
+        assert!(render(&picks, &wrong).is_empty());
+    }
+
+    #[test]
+    fn reporting_clause_expands_only_to_the_bound_notices_full_sentence() {
+        let question = "Who reported the affiliation correction at https://example.org/notice?";
+        let clause = "The authors contacted the editors to request these changes: (1) add the missing affiliation;";
+        let full = format!("{clause} (2) amend acknowledgments.");
+        let p = passage(&format!("{full} The editor later amended the text."), 0);
+        let selected = Citation {
+            id: "S1".into(),
+            quote: clause.into(),
+        };
+        assert_eq!(
+            reporting_sentence(&selected, question, std::slice::from_ref(&p))
+                .unwrap()
+                .quote,
+            full
+        );
+        assert!(reporting_sentence(&selected, "Who reported https://example.org/unrelated?", &[p]).is_none());
+    }
+}

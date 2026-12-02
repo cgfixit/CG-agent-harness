@@ -1,4 +1,5 @@
 mod affiliation_addition;
+mod journal_notice;
 
 use affiliation_addition::{affiliation_comparison, reported_addition};
 use serde::{Deserialize, Serialize};
@@ -468,6 +469,23 @@ impl FactPlan {
                 }
                 continue;
             }
+            let label = fact.label.to_ascii_lowercase();
+            if evidence.is_some()
+                && fact.kind == FactKind::Fact
+                && label.contains("issue date")
+                && !label.contains(" and ")
+                && !label.contains(" or ")
+                && (label.contains("original") != (label.contains("correction") || label.contains("notice")))
+            {
+                if let Some(excerpt) = journal_notice::issue_line(!label.contains("original"), &self.question, shown) {
+                    verify(&excerpt, shown)
+                        .expect("issue field was verified")
+                        .write(&mut reply, &excerpt);
+                } else {
+                    reply.push_str("Unresolved in the retrieved evidence.\n\n");
+                }
+                continue;
+            }
             match (&fact.kind, evidence) {
                 (FactKind::Fact, Some(FactEvidence::Gap))
                     if !shown.is_empty() && first_discoverer_label(&fact.label, &self.question) =>
@@ -500,6 +518,17 @@ impl FactPlan {
                         .collect::<Option<Vec<_>>>();
                     if let Some(selections) = selections {
                         let selections: Vec<_> = selections.into_iter().flatten().collect();
+                        if journal_notice::write_numbered_addition(
+                            &mut reply,
+                            &selections,
+                            &self.question,
+                            &fact.label,
+                            shown,
+                        )
+                        .is_some()
+                        {
+                            continue;
+                        }
                         let subjects: Vec<_> = self
                             .prompt()
                             .as_array()
@@ -604,6 +633,14 @@ impl FactPlan {
                         attribution: None,
                     }),
                 ) => {
+                    if label.starts_with("who reported ") {
+                        if let Some(full) = journal_notice::reporting_sentence(&excerpt, &self.question, shown) {
+                            verify(&full, shown)
+                                .expect("reporting sentence was verified")
+                                .write(&mut reply, &full);
+                            continue;
+                        }
+                    }
                     if let Some(verified) = verify(&excerpt, shown) {
                         verified.write(&mut reply, &excerpt);
                         continue;

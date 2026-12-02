@@ -28,7 +28,7 @@ pub(super) fn affiliation_comparison(text: &str) -> bool {
     })
 }
 
-fn notice_role(passage: &Passage) -> bool {
+pub(super) fn notice_role(passage: &Passage) -> bool {
     let title = passage.title.trim().to_ascii_lowercase();
     [
         "correction",
@@ -46,7 +46,7 @@ fn notice_role(passage: &Passage) -> bool {
     })
 }
 
-fn addition_notice_matches(original: &Passage, notice: &Passage, shown: &[Passage]) -> bool {
+pub(super) fn addition_notice_matches(original: &Passage, notice: &Passage, shown: &[Passage]) -> bool {
     if original.url == notice.url {
         return false;
     }
@@ -91,7 +91,7 @@ fn addition_notice_matches(original: &Passage, notice: &Passage, shown: &[Passag
 static URL: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>\"]+"#).expect("question URL"));
 
-fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool {
+pub(super) fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool {
     if !notice_role(source) {
         return false;
     }
@@ -208,7 +208,7 @@ fn named_people(text: &str) -> Vec<&str> {
     PERSON.find_iter(text).map(|name| name.as_str()).collect()
 }
 
-fn planned_people_match(label: &str, people: &[&str]) -> bool {
+pub(super) fn planned_people_match(label: &str, people: &[&str]) -> bool {
     let requested = named_people(label);
     requested.is_empty()
         || requested.iter().all(|requested| {
