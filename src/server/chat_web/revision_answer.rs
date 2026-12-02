@@ -516,7 +516,9 @@ impl FactPlan {
                                 _ => None,
                             })
                             .collect();
-                        if let Some(excerpt) = reported_addition(&selections, &subjects, &self.question, shown) {
+                        if let Some(excerpt) =
+                            reported_addition(&selections, &subjects, &self.question, &fact.label, shown)
+                        {
                             if let Some(verified) = verify(&excerpt, shown) {
                                 reply.push_str("Reported addition in the correction notice\n\n");
                                 verified.write(&mut reply, &excerpt);

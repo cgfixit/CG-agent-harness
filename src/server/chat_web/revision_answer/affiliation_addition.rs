@@ -105,20 +105,45 @@ fn requested_notice(source: &Passage, question: &str, shown: &[Passage]) -> bool
             .filter(|p| urls.contains(&p.url.as_str()) && !notice_role(p))
             .all(|original| addition_notice_matches(original, source, shown));
     }
+    let significant = |text: &str| -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .map(str::to_lowercase)
+            .filter(|word| {
+                word.chars().count() >= 3
+                    && !crate::server::retrieval_ranking::is_stopword(word)
+                    && !matches!(
+                        word.as_str(),
+                        "article" | "correction" | "original" | "paper" | "publication" | "record"
+                    )
+            })
+            .collect()
+    };
     let lower = question.to_lowercase();
-    let mut candidates = shown.iter().filter(|p| {
-        let words: Vec<_> = p.title.split_whitespace().collect();
-        !notice_role(p)
-            && if urls.is_empty() {
-                words.len() >= 4 && lower.contains(&words[..words.len().min(5)].join(" ").to_lowercase())
-            } else {
-                urls.contains(&p.url.as_str())
-            }
-    });
-    let Some(original) = candidates.next() else {
+    let question_terms = significant(question);
+    let mut candidates = Vec::new();
+    for passage in shown.iter().filter(|passage| !notice_role(passage)) {
+        if candidates.iter().any(|(_, _, prior): &(_, _, &Passage)| {
+            prior.url == passage.url && prior.content_hash == passage.content_hash
+        }) {
+            continue;
+        }
+        let title_terms = significant(&passage.title);
+        let overlap = title_terms.intersection(&question_terms).count();
+        let words: Vec<_> = passage.title.split_whitespace().collect();
+        let prefix = words.len() >= 4 && lower.contains(&words[..words.len().min(5)].join(" ").to_lowercase());
+        let substantial = overlap >= 4 && overlap.saturating_mul(2) >= title_terms.len();
+        if prefix || substantial {
+            candidates.push((prefix, overlap, passage));
+        }
+    }
+    candidates.sort_by_key(|(prefix, overlap, _)| std::cmp::Reverse((*prefix, *overlap)));
+    let Some((prefix, score, original)) = candidates.first() else {
         return false;
     };
-    if candidates.any(|p| p.url != original.url || p.content_hash != original.content_hash) {
+    if candidates
+        .get(1)
+        .is_some_and(|(other_prefix, other_score, _)| other_prefix == prefix && other_score == score)
+    {
         return false;
     }
     addition_notice_matches(original, source, shown)
@@ -156,6 +181,7 @@ fn matches_requested_person(question: &str, person: &str) -> bool {
                             | "List"
                             | "Identify"
                             | "Please"
+                            | "Using"
                             | "The"
                     );
                 opening || person.split_whitespace().any(|part| part == name)
@@ -163,10 +189,28 @@ fn matches_requested_person(question: &str, person: &str) -> bool {
         })
 }
 
+fn named_people(text: &str) -> Vec<&str> {
+    static PERSON: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){1,4}").expect("person name")
+    });
+    PERSON.find_iter(text).map(|name| name.as_str()).collect()
+}
+
+fn planned_people_match(label: &str, people: &[&str]) -> bool {
+    let requested = named_people(label);
+    requested.is_empty()
+        || requested.iter().all(|requested| {
+            people
+                .iter()
+                .any(|person| person.to_lowercase() == requested.to_lowercase())
+        })
+}
+
 pub(super) fn reported_addition(
     selections: &[Citation],
     subjects: &[Citation],
     question: &str,
+    fact_label: &str,
     shown: &[Passage],
 ) -> Option<Citation> {
     let source = &shown[passage_index(&selections.first()?.id, shown)?];
@@ -181,7 +225,8 @@ pub(super) fn reported_addition(
     }
     static ADDITION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         let name = r"\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+){1,4}";
-        regex::Regex::new(&format!(r"(?:The authors note that an|An) additional affiliation should be listed for (?P<person>{name})\.\s+The new affiliation should appear as (?P<institution>[^.!?\n]+)\.|(?P<direct_person>{name}) (?:has an additional affiliation with|added an affiliation with) (?P<direct_institution>[^.!?\n]+)\.")).expect("reported affiliation addition")
+        let people = format!(r"{name}(?:(?:, |,? and ){name}){{0,11}}");
+        regex::Regex::new(&format!(r"(?:The authors note that an|An) additional affiliation should be listed for (?P<people>{people})\.\s+The new affiliation should appear as (?P<institution>[^.!?\n]+)\.|(?P<direct_people>{people}) (?:has an additional affiliation with|added an affiliation with) (?P<direct_institution>[^.!?\n]+)\.")).expect("reported affiliation addition")
     });
     let mut selected: Option<Citation> = None;
     for (index, passage) in shown
@@ -196,18 +241,21 @@ pub(super) fn reported_addition(
         for text in texts {
             for capture in ADDITION.captures_iter(&text) {
                 let quote = capture.get(0)?.as_str();
-                let person = capture
-                    .name("person")
-                    .or_else(|| capture.name("direct_person"))?
+                let people_text = capture
+                    .name("people")
+                    .or_else(|| capture.name("direct_people"))?
                     .as_str();
+                let people = named_people(people_text);
                 let institution = capture
                     .name("institution")
                     .or_else(|| capture.name("direct_institution"))?
                     .as_str();
-                if !matches_requested_person(question, person)
-                    || subjects
-                        .iter()
-                        .any(|subject| !subject.quote.contains(person) || verify(subject, shown).is_none())
+                if people.is_empty()
+                    || !matches_requested_person(question, people_text)
+                    || !planned_people_match(fact_label, &people)
+                    || subjects.iter().any(|subject| {
+                        verify(subject, shown).is_none() || !people.iter().any(|person| subject.quote.contains(person))
+                    })
                 {
                     continue;
                 }
@@ -245,7 +293,7 @@ pub(super) fn reported_addition(
 #[cfg(test)]
 mod tests {
     use super::super::{tests::passage, *};
-    use super::matches_requested_person;
+    use super::{matches_requested_person, named_people, planned_people_match, requested_notice};
 
     const ADDITION_QUESTION: &str = "Find the original Giguère-Croteau PNAS paper on North America’s oldest boreal trees and its correction. Give the online and issue dates for each. Who reported the change, whose record changed and how? Who first discovered the omission? Cite the records and identify anything they leave unresolved.";
     const ADDITION_TITLE: &str = "North America’s oldest boreal trees are more efficient water users due to increased [CO2], but do not grow faster - PMC";
@@ -520,6 +568,141 @@ mod tests {
         assert!(!addition_plan(ADDITION_QUESTION)
             .render(&input.to_string(), &shown)
             .contains("Reported addition"));
+    }
+
+    #[test]
+    fn captured_multi_person_addition_binds_each_planned_member() {
+        const TITLE: &str = "Sugar starvation-regulated MYBS2 and 14-3-3 protein interactions enhance plant growth, stress tolerance, and grain weight in rice";
+        const SUBJECT: &str =
+            "The authors note that an additional affiliation should be listed for Tuan-Hua David Ho and Su-May Yu.";
+        const VALUE: &str = "The new affiliation should appear as Biotechnology Center, National Chung Hsing University, Taichung, 402 Taiwan, Republic of China.";
+        let question = "I am reconstructing a correction to a PNAS plant-biology paper about sugar starvation, MYBS2, 14-3-3 protein interactions, plant growth, stress tolerance, and rice grain weight. Using public records, report the original article's dates, who reported the correction, every person whose affiliation changed and the complete affiliation that was added, and who first discovered the omission.";
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"label":"Tuan-Hua David Ho added affiliation","kind":"affiliation_change"},{"label":"Su-May Yu added affiliation","kind":"affiliation_change"}]}"#,
+            question,
+        )
+        .unwrap();
+        let original = Passage {
+            url: "https://example.org/original".into(),
+            title: TITLE.into(),
+            ..passage("doi: 10.1234/original\nOriginal article record.\n", 0)
+        };
+        let notice_text = format!("This corrects doi: 10.1234/original.\n{SUBJECT} {VALUE}\n");
+        let notice = Passage {
+            title: format!("Correction for Chen et al., {TITLE}"),
+            ..passage(&notice_text, 0)
+        };
+        let answer = serde_json::json!({"facts":[
+            {"id":1,"result":"cited","excerpt":{"id":"S2","quote":SUBJECT}},
+            {"id":2,"result":"cited","excerpt":{"id":"S2","quote":VALUE}},
+            {"id":3,"result":"cited","excerpt":{"id":"S2","quote":SUBJECT}},
+            {"id":4,"result":"cited","excerpt":{"id":"S2","quote":VALUE}}
+        ]});
+        let shown = [original.clone(), notice.clone()];
+        assert!(requested_notice(&notice, question, &shown));
+        assert_eq!(
+            named_people("Tuan-Hua David Ho and Su-May Yu"),
+            ["Tuan-Hua David Ho", "Su-May Yu"]
+        );
+        assert!(matches_requested_person(question, "Tuan-Hua David Ho and Su-May Yu"));
+        assert!(planned_people_match(
+            "Tuan-Hua David Ho added affiliation",
+            &["Tuan-Hua David Ho", "Su-May Yu"]
+        ));
+        let selections = [
+            Citation {
+                id: "S2".into(),
+                quote: SUBJECT.into(),
+            },
+            Citation {
+                id: "S2".into(),
+                quote: VALUE.into(),
+            },
+        ];
+        assert!(reported_addition(
+            &selections,
+            &[],
+            question,
+            "Tuan-Hua David Ho added affiliation",
+            &shown
+        )
+        .is_some());
+        let rendered = plan.render(&answer.to_string(), &shown);
+        for label in ["Tuan-Hua David Ho added affiliation", "Su-May Yu added affiliation"] {
+            let block = rendered
+                .split(&format!("{label}**"))
+                .nth(1)
+                .expect("planned member")
+                .split("**")
+                .next()
+                .unwrap();
+            assert!(block.contains(SUBJECT), "{rendered}");
+            assert!(block.contains(VALUE), "{rendered}");
+            assert!(!block.contains("Unresolved"), "{rendered}");
+        }
+
+        let wrong_plan = FactPlan::parse(
+            r#"{"facts":[{"label":"Tuan-Hua David Ho added affiliation","kind":"affiliation_change"},{"label":"Anne Martin added affiliation","kind":"affiliation_change"}]}"#,
+            question,
+        )
+        .unwrap();
+        let wrong = wrong_plan.render(&answer.to_string(), &[original, notice]);
+        assert!(wrong.contains("**1. Tuan-Hua David Ho added affiliation**\n\nReported addition"));
+        assert!(wrong.contains("**2. Anne Martin added affiliation**\n\nUnresolved"));
+    }
+
+    #[test]
+    fn person_specific_rows_reject_cross_assigned_additions() {
+        let question = "What affiliations were added in https://example.org/notice?";
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"label":"Ada Rowan added affiliation","kind":"affiliation_change"},{"label":"Anne Martin added affiliation","kind":"affiliation_change"}]}"#,
+            question,
+        )
+        .unwrap();
+        let ada = "Ada Rowan has an additional affiliation with North Coast University.";
+        let anne = "Anne Martin has an additional affiliation with South Coast University.";
+        let shown = [passage(&format!("{ada}\n{anne}"), 0)];
+        let crossed = serde_json::json!({"facts":[
+            {"id":1,"result":"cited","excerpt":{"id":"S1","quote":anne}},
+            {"id":2,"result":"gap"},
+            {"id":3,"result":"cited","excerpt":{"id":"S1","quote":ada}},
+            {"id":4,"result":"gap"}
+        ]});
+        let rendered = plan.render(&crossed.to_string(), &shown);
+        assert_eq!(rendered.matches("Unresolved in the retrieved evidence.").count(), 2);
+        assert!(!rendered.contains("Reported addition"));
+    }
+
+    #[test]
+    fn a_better_matching_competing_original_cannot_be_discarded_before_notice_pairing() {
+        let paired_title = "Coastal ecology kelp forest resilience report";
+        let original = Passage {
+            url: "https://example.org/original".into(),
+            title: paired_title.into(),
+            ..passage("doi: 10.1234/coastal\nOriginal record.\n", 0)
+        };
+        let sentence = "Ada Rowan has an additional affiliation with North Coast University.";
+        let notice = Passage {
+            title: format!("Correction for Rowan et al., {paired_title}"),
+            ..passage(&format!("This corrects doi: 10.1234/coastal.\n{sentence}\n"), 0)
+        };
+        let competing = Passage {
+            url: "https://example.org/competing".into(),
+            title: "Coastal ecology kelp forest resilience warming experiment".into(),
+            ..passage("doi: 10.1234/competing\nCompeting record.\n", 0)
+        };
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"label":"new affiliation added","kind":"affiliation_change"}]}"#,
+            "What affiliation was added in the coastal ecology kelp forest resilience warming experiment?",
+        )
+        .unwrap();
+        let answer = serde_json::json!({"facts":[
+            {"id":1,"result":"cited","excerpt":{"id":"S3","quote":sentence}},
+            {"id":2,"result":"gap"}
+        ]});
+        let rendered = plan.render(&answer.to_string(), &[competing, original, notice]);
+        assert!(rendered.contains("Unresolved in the retrieved evidence."));
+        assert!(!rendered.contains("Reported addition"));
     }
 
     #[test]
