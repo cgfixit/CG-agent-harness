@@ -23,6 +23,10 @@ pub(super) fn issue_record(label: &str) -> Option<bool> {
     edition_label(label, &["issue", "date"])
 }
 
+pub(super) fn volume_issue_record(label: &str) -> Option<bool> {
+    edition_label(&label.replace("volume and issue", "volume issue"), &["volume", "issue"])
+}
+
 pub(super) fn url_record(label: &str) -> Option<bool> {
     edition_label(label, &["url"])
 }
@@ -106,6 +110,142 @@ pub(super) fn public_reporter_label(label: &str) -> bool {
             | "public reporter of the correction"
             | "who issued the correction notice"
     )
+}
+
+/// A short journal-and-pagination selection belongs to the named edition only in its
+/// publisher's citation block. The complete source line still passes normal quotation verification.
+pub(super) fn volume_issue_citation(
+    notice: bool,
+    selection: &Citation,
+    question: &str,
+    shown: &[Passage],
+) -> Option<Citation> {
+    let (_, edition) = edition_source(notice, question, shown)?;
+    let selected_index = passage_index(&selection.id, shown)?;
+    let selected = &shown[selected_index];
+    if !same_record(selected, edition)
+        || selection.quote.is_empty()
+        || selected.text.match_indices(&selection.quote).count() != 1
+    {
+        return None;
+    }
+    let title = edition.title.split('|').next()?.trim().replace(['"', '’'], "'");
+    if title.is_empty() {
+        return None;
+    }
+    let mut candidate = None;
+    for (index, p) in shown.iter().enumerate().filter(|(_, p)| same_record(p, edition)) {
+        let mut lines = p.text.lines().map(str::trim).filter(|s| !s.is_empty());
+        while let Some(line) = lines.next() {
+            if line != "How to Cite" {
+                continue;
+            }
+            if index != selected_index || candidate.is_some() {
+                return None;
+            }
+            let first = lines.next()?;
+            let reference = if first == "[1]" { lines.next()? } else { first };
+            let (author, rest) = reference.split_once(", “")?;
+            let (subject, journal) = rest.rsplit_once("”, ")?;
+            let subject = subject.replace(['‘', '’'], "'");
+            let genre = if notice { ": Erratum" } else { ": Scientific paper" };
+            static VOLUME_ISSUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"(?i)^.+, (vol\. ([1-9][0-9]*), no\. ([1-9][0-9]*))(?:,|\.|$)")
+                    .expect("publisher citation volume and issue")
+            });
+            let values = VOLUME_ISSUE.captures(journal)?;
+            let quote = selection.quote.as_str();
+            if author.is_empty() || (subject != title && subject.strip_suffix(genre) != Some(title.as_str())) {
+                return None;
+            }
+            if quote != reference && quote != journal && quote != &values[1] {
+                // Some publishers also expose the same numbers under the Issue heading.
+                let field = format!("Vol. {} No. {} (", &values[2], &values[3]);
+                let year = quote.strip_prefix(&field)?.strip_suffix(')')?;
+                if year.len() != 4
+                    || !year.bytes().all(|c| c.is_ascii_digit())
+                    || p.text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .skip_while(|s| *s != "Issue")
+                        .nth(1)
+                        != Some(quote)
+                {
+                    return None;
+                }
+            }
+            candidate = Some(Citation {
+                id: selection.id.clone(),
+                quote: reference.into(),
+            });
+        }
+    }
+    candidate.or_else(|| numbered_issue_citation(selection, selected, shown, &title))
+}
+
+// A numbered issue next to a DOI can be the edition's citation or a reference.
+// Require one publication-history block for the record and its edition DOI when exposed in the URL.
+fn numbered_issue_citation(
+    selection: &Citation,
+    selected: &Passage,
+    shown: &[Passage],
+    title: &str,
+) -> Option<Citation> {
+    let mut found = None;
+    for p in shown.iter().filter(|p| same_record(p, selected)) {
+        let Some(date) = super::publication_line(p) else {
+            continue;
+        };
+        let mut lines = p.text.lines().map(str::trim).filter(|s| !s.is_empty()).peekable();
+        let mut line_index = 0;
+        while let Some(line) = lines.next() {
+            let first = line_index == 0;
+            line_index += 1;
+            let Some((citation, doi)) = line.rsplit_once(" https://doi.org/") else {
+                continue;
+            };
+            let work = if let Some(cited) = citation.strip_prefix("Citation: ") {
+                if p.start != 0 || lines.peek() != Some(&date) {
+                    continue;
+                }
+                cited.split_once(") ")?.1
+            } else {
+                if !first || p.start == 0 || !lines.peek().is_some_and(|s| s.starts_with("Editor:")) {
+                    continue;
+                }
+                citation
+            };
+            // publication_line binds the editor and history to the title-bearing citation on non-header slices.
+            if found.is_some() || !std::ptr::eq(p, selected) || citation != selection.quote {
+                return None;
+            }
+            let url = url::Url::parse(&p.url).ok()?;
+            let edition_doi = url.query_pairs().find(|(key, _)| key == "id").map(|(_, value)| value);
+            if edition_doi
+                .as_deref()
+                .is_some_and(|id| id.starts_with("10.") && !id.eq_ignore_ascii_case(doi))
+                || matches!(url.host_str(), Some("doi.org" | "dx.doi.org"))
+                    && !url.path().trim_start_matches('/').eq_ignore_ascii_case(doi)
+            {
+                return None;
+            }
+            static NUMBERED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"^(.+)\. [^:]+? [1-9][0-9]*\([1-9][0-9]*\): .+$").expect("numbered journal issue")
+            });
+            let subject = NUMBERED.captures(work)?.get(1)?.as_str();
+            let words = |c: char| !c.is_alphanumeric();
+            if !subject
+                .split(words)
+                .filter(|w| !w.is_empty())
+                .eq(title.split(words).filter(|w| !w.is_empty()))
+            {
+                return None;
+            }
+            found = Some(selection.clone());
+        }
+    }
+    found
 }
 
 // The publisher's own citation and the article-header byline must agree within one snapshot.
@@ -660,6 +800,105 @@ pub(super) fn write_numbered_addition(
 mod tests {
     use super::super::tests::passage;
     use super::*;
+
+    #[test]
+    fn volume_issue_recovers_only_the_requested_editions_publisher_citation() {
+        let original_suffix = "Journal, vol. 8, no. 2, pp. 1–9, Mar. 2024.";
+        let later_suffix = "Journal, vol. 8, no. 3, pp. 10–11, Apr. 2024.";
+        let original_line = format!("A. Author, “A map of the coast: Scientific paper”, {original_suffix}");
+        let notice_line = format!("The Editors, “Correction: A map of the coast: Erratum”, {later_suffix}");
+        let unrelated = "A. Author, “A map of the valley”, Journal, vol. 8, no. 9, pp. 55–60.";
+        let mut original = passage(
+            &format!("How to Cite\n[1]\n{original_line}\nIssue\nVol. 8 No. 2 (2024)\nReferences\n{unrelated}\n"),
+            1200,
+        );
+        original.title = "A map of the coast | Journal".into();
+        original.url = "https://example.org/original".into();
+        let mut notice = passage(&format!("How to Cite\n{notice_line}\n"), 2300);
+        notice.title = "Correction: A map of the coast | Journal".into();
+        let question =
+            "Compare the original https://example.org/original and the correction https://example.org/notice";
+        let shown = [original, notice];
+        let original_plan = super::super::FactPlan::parse(
+            r#"{"facts":[{"label":"original article volume and issue","kind":"fact"}]}"#,
+            question,
+        )
+        .unwrap();
+        let answer = |id: &str, quote: &str| {
+            serde_json::json!({"facts":[
+                {"id":1,"result":"cited","excerpt":{"id":id,"quote":quote}}
+            ]})
+            .to_string()
+        };
+        // The same suffix is still refused by the general quote verifier.
+        assert!(verify(
+            &Citation {
+                id: "S1".into(),
+                quote: original_suffix.into()
+            },
+            &shown
+        )
+        .is_none());
+        let result = original_plan.render(&answer("S1", original_suffix), &shown);
+        assert!(result.contains(&format!(
+            "> {original_line}\n\nSource [S1] https://example.org/original"
+        )));
+        for selection in ["vol. 8, no. 2", "Vol. 8 No. 2 (2024)"] {
+            assert_eq!(original_plan.render(&answer("S1", selection), &shown), result);
+        }
+        let gap = "Unresolved in the retrieved evidence.";
+        for (id, quote) in [
+            ("S2", later_suffix),
+            ("S2", notice_line.as_str()),
+            ("S1", unrelated),
+            ("S1", "vol. 8"),
+        ] {
+            assert!(original_plan.render(&answer(id, quote), &shown).ends_with(gap));
+        }
+        let mut wrong_title = shown.clone();
+        wrong_title[0].text = format!("How to Cite\n{}\n", original_line.replace("coast", "valley"));
+        assert!(original_plan
+            .render(&answer("S1", original_suffix), &wrong_title)
+            .ends_with(gap));
+        let mut ambiguous = shown.clone();
+        ambiguous[0].text.push_str(&format!("How to Cite\n{original_line}\n"));
+        assert!(original_plan
+            .render(&answer("S1", original_suffix), &ambiguous)
+            .ends_with(gap));
+    }
+
+    #[test]
+    fn numbered_issue_requires_the_editions_own_doi_and_publication_history() {
+        let quote = "Citation: Editorial Staff (2015) Correction: Coastal measurements. Journal 10(1): e12.";
+        let doi = "10.1234/e12";
+        let citation = format!("{quote} https://doi.org/{doi}");
+        let date = "Published: January 21, 2015";
+        let url = format!("https://example.org/article?id={doi}");
+        let question = format!("What is the correction volume and issue for {url}?");
+        let plan = super::super::FactPlan::parse(
+            r#"{"facts":[{"label":"correction volume and issue","kind":"fact"}]}"#,
+            &question,
+        )
+        .unwrap();
+        let render = |text: &str| {
+            let mut record = passage(text, 0);
+            record.title = "Correction: Coastal measurements | Journal".into();
+            record.url.clone_from(&url);
+            let answer = serde_json::json!({"facts":[{"id":1,"result":"cited","excerpt":{"id":"S1","quote":quote}}]});
+            plan.render(&answer.to_string(), &[record])
+        };
+        let metadata = format!("{citation}\n{date}\n");
+        assert!(render(&metadata).contains(&format!("> {quote}\n\nSource [S1] {url}")));
+        for text in [
+            metadata.replace(doi, "10.1234/other-edition"),
+            format!("{date}\nReferences\n{citation}\n"),
+            format!("{metadata}{metadata}"),
+            format!("{metadata}References\n{quote} https://doi.org/10.1234/different\n"),
+            format!("{metadata}References\n{citation}\n{date}\n"),
+        ] {
+            assert!(render(&text).ends_with("Unresolved in the retrieved evidence."));
+        }
+    }
 
     #[test]
     fn issue_field_requires_one_identified_record_and_a_date_in_its_own_history() {
