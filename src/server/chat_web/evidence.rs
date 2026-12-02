@@ -262,17 +262,41 @@ fn states_probability(passage: &Passage, event: &str) -> bool {
         .any(|measure| text[measure.end()..].starts_with(event))
 }
 
-// A journal's issue date is a separate field from its online publication date.
-fn issue_date_passage<'a>(text: &str, available: &'a [Passage]) -> Option<&'a Passage> {
+// Only PMC's numbered journal issue and article history establish a collection as
+// issue metadata. A collection date elsewhere may describe a sample or a deposit.
+pub(super) fn journal_issue_line(text: &str) -> Option<regex::Match<'_>> {
     static ISSUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         let year = r"[12][0-9]{3}";
-        regex::Regex::new(&format!(r"(?im)^[ \t]*issue date[ \t:]+(?:{year} +{MONTH} +{DAY}|{DAY} +{MONTH} +{year}|{MONTH} +{DAY},? +{year}|{year}-(?:0[1-9]|1[012])-(?:0[1-9]|[12][0-9]|3[01]))[. \t\r]*$")).expect("journal issue date")
+        regex::Regex::new(&format!(r"(?im)^[ \t]*issue date[ \t:]+(?:{year} +{MONTH} +{DAY}|{DAY} +{MONTH} +{year}|{MONTH} +{DAY},? +{year}|{year}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))[. \t\r]*$")).expect("journal issue date")
     });
-    let mut matches = ISSUE.find_iter(text);
-    let line = matches.next()?;
-    if matches.any(|other| other.as_str().trim() != line.as_str().trim()) {
+    static NUMBERED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^\. [^;\n]+;[0-9]+\([0-9]+\):[^\n]+doi: 10\.").expect("numbered journal citation")
+    });
+    static HISTORY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let date = format!(r"[12][0-9]{{3}} +{MONTH} +{DAY}");
+        regex::Regex::new(&format!(
+            r"(?im)^[ \t]*(?:(?:received|revised|accepted) +{date}; +)*collection date +{date}\.[ \t\r]*$"
+        ))
+        .expect("journal collection history")
+    });
+    let mut explicit = ISSUE.find_iter(text);
+    if let Some(line) = explicit.next() {
+        return explicit
+            .all(|m| m.as_str().trim() == line.as_str().trim())
+            .then_some(line);
+    }
+    let notes = text.find("\nArticle notes")?;
+    let identifier = text[notes..].find("\nPMCID: PMC")? + notes;
+    if !NUMBERED.is_match(&text[..notes]) {
         return None;
     }
+    let mut history = HISTORY.find_iter(&text[..identifier]).filter(|m| m.start() > notes);
+    let line = history.next()?;
+    history.next().is_none().then_some(line)
+}
+
+fn issue_date_passage<'a>(text: &str, available: &'a [Passage]) -> Option<&'a Passage> {
+    let line = journal_issue_line(text)?;
     available
         .iter()
         .find(|p| p.start <= line.start() && line.end() <= p.end)
@@ -653,6 +677,23 @@ mod tests {
     fn revision_chunk(body: &str, boundary: &str) -> String {
         let padding = " ".repeat(1200 - body.len() - boundary.len());
         format!("{body}{padding}{boundary}")
+    }
+
+    #[test]
+    fn archive_collection_must_belong_to_a_numbered_issue_history() {
+        let header = "J Cell Biol\n. 2021 Apr 23;220(5):e1. doi: 10.1083/example\nArticle notes\n";
+        let history = "Received 2020 Oct 1; Accepted 2021 Feb 17; Collection date 2021 May 3.";
+        let pmcid = "\nPMCID: PMC12345 PMID: 12345";
+        let article = format!("{header}{history}{pmcid}");
+        assert_eq!(journal_issue_line(&article).unwrap().as_str(), history);
+        for text in [
+            format!("{header}{history}\nCollection date 2021 May 4.{pmcid}"),
+            format!("{header}{pmcid}\n{history}"),
+            article.replace("220(5)", "220"),
+            format!("Journal sample collection\n{history}"),
+        ] {
+            assert!(journal_issue_line(&text).is_none());
+        }
     }
 
     #[tokio::test]
