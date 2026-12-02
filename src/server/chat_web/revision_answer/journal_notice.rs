@@ -162,6 +162,20 @@ fn notice_byline(notice: &Passage, shown: &[Passage]) -> Option<Citation> {
     found
 }
 
+fn direct_issuer_statement(text: &str) -> bool {
+    let folded = text.to_ascii_lowercase();
+    let Some((subject, target)) = folded
+        .split_once(" published ")
+        .or_else(|| folded.split_once(" issued "))
+    else {
+        return false;
+    };
+    matches!(
+        subject,
+        "the journal" | "the journal editors" | "the publisher" | "journal management"
+    ) && matches!(target, "this correction." | "this erratum." | "the correction notice.")
+}
+
 pub(super) fn public_reporter(
     selection: &Citation,
     unstated: bool,
@@ -177,10 +191,18 @@ pub(super) fn public_reporter(
         if !same_record(selected, notice) {
             return None;
         }
+        if !unstated && direct_issuer_statement(&selection.quote) {
+            return Some(selection.clone());
+        }
         let citation = notice_byline(notice, shown)?;
         let issuer = citation.quote.split_once(", “")?.0;
+        let byline_selection = selection.quote == issuer
+            || selection
+                .quote
+                .strip_prefix("# Main Article Content")
+                .is_some_and(|rest| rest.trim() == issuer);
         return (selection.quote == citation.quote
-            || selection.quote == issuer
+            || byline_selection
             || (unstated && selection.quote.starts_with("This corrects the article ")))
         .then_some(citation);
     }
@@ -238,6 +260,19 @@ pub(super) fn public_reporter(
     result
 }
 
+fn affected_author_label(label: &str) -> bool {
+    matches!(
+        label.to_ascii_lowercase().as_str(),
+        "affected author"
+            | "affected author's full name"
+            | "affected author’s full name"
+            | "full name of affected author"
+            | "full name of the affected author"
+            | "author whose record changed"
+            | "author with corrected affiliation"
+    )
+}
+
 /// An explicit old and corrected list on one notice can identify one newly added institution.
 fn listed_addition(
     selection: &Citation,
@@ -247,11 +282,10 @@ fn listed_addition(
     shown: &[Passage],
 ) -> Option<Citation> {
     let inventory = plan.prompt();
-    let mut authors = inventory.as_array()?.iter().filter(|row| {
-        row["label"]
-            .as_str()
-            .is_some_and(|label| label.eq_ignore_ascii_case("affected author's full name"))
-    });
+    let mut authors = inventory
+        .as_array()?
+        .iter()
+        .filter(|row| row["label"].as_str().is_some_and(affected_author_label));
     let id = authors.next()?["id"].as_u64()? as usize;
     if authors.next().is_some() {
         return None;
@@ -263,25 +297,28 @@ fn listed_addition(
     else {
         return None;
     };
-    let person = excerpt
-        .quote
-        .strip_prefix("For author ")?
-        .strip_suffix(", additional affiliation is added.")?;
-    if person.trim().is_empty()
-        || !same_record(&shown[verify(&excerpt, shown)?.first], source)
-        || !super::affiliation_addition::affiliation_subject_matches(&plan.question, person)
-    {
+    if !same_record(&shown[verify(&excerpt, shown)?.first], source) {
         return None;
     }
-    let heading = format!("Corrected affiliation for {person}:");
     let mut result = None;
-    for (offset, _) in source.text.match_indices(&excerpt.quote) {
+    for (offset, _) in source.text.match_indices("For author ") {
         let tail = &source.text[offset..];
         let mut block = tail.lines().map(str::trim).filter(|s| !s.is_empty());
-        if block.next() != Some(excerpt.quote.as_str()) {
+        let Some(statement) = block.next() else {
             continue;
-        }
-        if block.next() != Some("Previous affiliation was:") {
+        };
+        let Some(person) = statement
+            .strip_prefix("For author ")
+            .and_then(|text| text.strip_suffix(", additional affiliation is added."))
+        else {
+            continue;
+        };
+        let heading = format!("Corrected affiliation for {person}:");
+        if person.is_empty()
+            || ![person, statement, heading.as_str()].contains(&excerpt.quote.as_str())
+            || !super::affiliation_addition::affiliation_subject_matches(&plan.question, person)
+            || block.next() != Some("Previous affiliation was:")
+        {
             continue;
         }
         let previous = block.next()?;
@@ -292,19 +329,30 @@ fn listed_addition(
         let added = corrected.strip_prefix(previous)?.strip_prefix(", ")?;
         let (number, institution) = added.split_once(' ')?;
         let (old_number, _) = previous.split_once(' ')?;
-        if number.parse::<u32>().ok()? == old_number.parse::<u32>().ok()?
-            || institution.is_empty()
-            || ![corrected, added, institution].contains(&selection.quote.as_str())
-            || result.is_some()
-        {
-            return None;
+        if number.parse::<u32>().ok()? == old_number.parse::<u32>().ok()? || institution.is_empty() {
+            continue;
         }
-        result = Some(Citation {
+        let corrected_offset = tail.find(corrected)?;
+        let proof = &tail[..corrected_offset + corrected.len()];
+        let institution_offset = corrected_offset + corrected.len() - institution.len();
+        let selection_covers_addition = proof
+            .match_indices(&selection.quote)
+            .any(|(start, _)| start <= institution_offset && start + selection.quote.len() == proof.len());
+        if !selection_covers_addition {
+            continue;
+        }
+        let citation = Citation {
             id: selection.id.clone(),
-            quote: tail[..tail.find(corrected)? + corrected.len()].into(),
-        });
+            quote: proof.into(),
+        };
+        if verify(&citation, shown).is_some() {
+            if result.is_some() {
+                return None;
+            }
+            result = Some(citation);
+        }
     }
-    result.filter(|c| verify(c, shown).is_some())
+    result
 }
 
 /// A short selection can inherit only its own immediately preceding omission statement.
@@ -333,18 +381,10 @@ pub(super) fn missing_affiliation(
     let value = &selection.quote[before.len() - person.len()..];
 
     let inventory = plan.prompt();
-    let mut authors = inventory.as_array()?.iter().filter(|row| {
-        row["label"].as_str().is_some_and(|label| {
-            matches!(
-                label.to_ascii_lowercase().as_str(),
-                "affected author"
-                    | "affected author's full name"
-                    | "affected author’s full name"
-                    | "author whose record changed"
-                    | "author with corrected affiliation"
-            )
-        })
-    });
+    let mut authors = inventory
+        .as_array()?
+        .iter()
+        .filter(|row| row["label"].as_str().is_some_and(affected_author_label));
     if let Some(row) = authors.next() {
         let author = answer?.unique_row(row["id"].as_u64()? as usize)?;
         let super::FactEvidence::Cited {

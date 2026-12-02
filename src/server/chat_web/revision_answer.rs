@@ -427,7 +427,7 @@ impl FactPlan {
                 });
             }
         }
-        if revision && question.to_ascii_lowercase().contains("title and url of each record") {
+        if revision && requests_edition_titles_and_urls(question) {
             let mut missing = Vec::new();
             for (field, edition, label) in [
                 ("title", false, "Title of the original article record"),
@@ -820,6 +820,16 @@ pub(super) fn mentions_collaboration(lowercase: &str) -> bool {
         .any(|word| word.starts_with("collaborat"))
 }
 
+fn requests_edition_titles_and_urls(question: &str) -> bool {
+    static REQUEST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:titles? and (?:the )?urls?|urls? and (?:the )?titles?) (?:of|for) (?:each|both) records?\b",
+        )
+        .expect("explicit request for both editions' titles and URLs")
+    });
+    REQUEST.is_match(question)
+}
+
 fn mentions_affiliation(text: &str) -> bool {
     text.split(|c: char| !c.is_alphabetic())
         .any(|word| word.eq_ignore_ascii_case("affiliation") || word.eq_ignore_ascii_case("affiliations"))
@@ -1131,6 +1141,19 @@ mod tests {
             groups: vec![],
             score: 0.0,
         }
+    }
+
+    #[test]
+    fn requests_both_edition_titles_and_urls_as_a_pair() {
+        assert!(requests_edition_titles_and_urls(
+            "Give the title and URL of each record."
+        ));
+        assert!(requests_edition_titles_and_urls(
+            "Give titles and URLs of both records."
+        ));
+        assert!(!requests_edition_titles_and_urls(
+            "Give the title and URL of the correction record."
+        ));
     }
 
     #[test]
