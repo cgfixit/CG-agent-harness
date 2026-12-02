@@ -1179,8 +1179,7 @@ pub(crate) async fn chat_inner(
     let live = state.runtime_limits();
     let mut web = state.web.clone();
     web.limits = state.model_web_limits(&model, live.web.clone());
-    let mut loop_claimed = false;
-    if req.loop_turn {
+    let _loop_claim = if req.loop_turn {
         if session.goal.trim().is_empty() {
             return Err(loop_error("LOOP_REQUIRES_GOAL", "set a /goal before /loop"));
         }
@@ -1197,29 +1196,24 @@ pub(crate) async fn chat_inner(
                 "loop rate limit exceeded",
             ));
         }
-        if !state.claim_loop_inflight(&session.session_id) {
+        let Some(claim) = state.claim_loop_inflight(&session.session_id) else {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "LOOP_IN_FLIGHT",
                 "a loop turn is already in flight for this session",
             )
             .details(json!({"session_id": session.session_id})));
-        }
-        loop_claimed = true;
-        if let Err(e) = assert_allowed(
+        };
+        assert_allowed(
             HARNESS_LOOP_TOOL,
             std::slice::from_ref(&session.session_id),
             &state.loop_tool_allowlist(),
             &state.audit,
-        ) {
-            state.release_loop_inflight(&session.session_id);
-            return Err(ApiError::from_err(StatusCode::FORBIDDEN, &e));
-        }
-    }
-    let release = LoopRelease {
-        state: state.clone(),
-        session_id: session.session_id.clone(),
-        active: loop_claimed,
+        )
+        .map_err(|e| ApiError::from_err(StatusCode::FORBIDDEN, &e))?;
+        Some(claim)
+    } else {
+        None
     };
 
     let busy = |busy_owner: &str| {
@@ -1269,7 +1263,6 @@ pub(crate) async fn chat_inner(
     // it while a preempted suggestion is still letting go. The lease is held by
     // one turn at a time, like the generation gate.
     let Ok(chat_owner) = state.chat_owner.start(&owner) else {
-        drop(release);
         return Err(busy("chat"));
     };
     // What ends this turn early: `/api/chat/cancel` or an account change
@@ -1301,7 +1294,6 @@ pub(crate) async fn chat_inner(
     let gate = match claimed {
         Ok(gate) => gate,
         Err(busy_owner) => {
-            drop(release);
             return Err(busy(&busy_owner));
         }
     };
@@ -2013,7 +2005,6 @@ pub(crate) async fn chat_inner(
         .audit(&state);
         (result.map_err(local_failure)?, Vec::new())
     };
-    drop(release);
 
     // Ground against the tools the answering request offered: web chat withholds
     // them when no tool round fits, and withdraws them after a refused batch.
@@ -2434,21 +2425,6 @@ impl Drop for PendingLocalSpend<'_> {
         let pending = self.usage.lock().unwrap_or_else(|p| p.into_inner()).pending.take();
         if let Some(tokens) = pending {
             (self.record)(tokens, self.model);
-        }
-    }
-}
-
-/// Drops the per-session loop in-flight claim on every exit path.
-struct LoopRelease {
-    state: Arc<AppState>,
-    session_id: String,
-    active: bool,
-}
-
-impl Drop for LoopRelease {
-    fn drop(&mut self) {
-        if self.active {
-            self.state.release_loop_inflight(&self.session_id);
         }
     }
 }
