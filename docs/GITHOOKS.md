@@ -9,20 +9,20 @@ git config --get core.hooksPath
 
 Expect `.githooks` or inspect the existing hook manager. The installer
 preserves a configured manager and honors `GITHOOKS_SKIP_INSTALL=1`.
-Optional `gitleaks` and `exiftool` add checks. Read notices about skips.
+Optional `gitleaks` and `exiftool` add checks.
 
 ## What runs when
 
-Pre-commit scans the index. Pre-push scans each published commit, including
-intermediate commits that add then remove a secret. Blocked classes include
+Pre-commit scans the index; pre-push scans each published commit, including
+one that adds then removes a secret. Blocked classes include
 credential material and filenames, session residue, private identifiers,
 absolute user paths, ambiguous filenames, invisible control characters and
-removed ignore rules. New file-size and media-metadata checks are staged.
+removed ignore rules. Pre-commit also checks new files' size and media metadata.
 Pre-push also guards protected branches, existing tags and rewritten history.
 Quoted, colon-containing or control-character paths are refused because
 the scanner uses line-oriented Git records. Ordinary space and Unicode
-names are supported. The staged author-email check can enforce the user's
-private denylist independently from GitHub email privacy policy.
+names work. The author-email check enforces the private denylist
+independently of GitHub email privacy.
 
 The [gate](../.githooks/_security.sh) loads defaults, repository
 [policy](../.githooks/security.conf), user-private configuration at
@@ -33,13 +33,12 @@ in the policy.
 
 Staged Rust runs root formatting. Every commit runs `scripts/lint-diff.py
 --staged` when available. Agent instruction, dependency and core-path
-changes can print reminders for the PR. Coding-pipeline Git pins its hook
-path to the null device. GitHub gitleaks uses the immutable PR-base config
+changes print PR reminders. Coding-pipeline Git pins its hook path to the
+null device. GitHub gitleaks uses the immutable PR-base config
 and excludes candidate inline allowances. Hook and server-side coverage are
-independent. An uninstalled or explicitly skipped hook has no local
-coverage. Prefix checks alone miss some unprefixed credentials.
-Review the staged files and inspect any gitleaks or metadata skip before
-relying on the result.
+independent: an uninstalled or skipped hook has no local coverage, and
+prefix checks alone miss some unprefixed credentials. Inspect any gitleaks
+or metadata skip before relying on the result.
 
 ## Overrides: operator only
 
@@ -49,7 +48,7 @@ relying on the result.
 | `ALLOW_MAIN_PUSH=1` | Direct protected-branch push |
 | `ALLOW_FORCE_WITH_LEASE=true` | Existing tag update or ref rewrite |
 
-Protected-branch deletion always refuses. Agents surface the refusal and
-affected diff for the operator. Fix blocked secrets, identifiers, home
+Protected-branch deletion always refuses. Agents show the operator the
+refusal and diff. Fix blocked secrets, identifiers, home
 paths and invisible characters in the content. Synthetic fixture exceptions
 require review under the matching local and hosted policies.

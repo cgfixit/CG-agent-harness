@@ -7,7 +7,7 @@ Pinned notes are shared within a home (`memory/notes.json`) and controlled by
 account-private facts, pending proposals, episodes and runs. Uploaded notes
 have a separate [corpus](MEMORY_GUIDE.md#what-counts-as-memory). Only active,
 eligible facts enter model context from the structured store. Fact mutation
-requires a human decision. Retrieval uses lexical FTS5.
+requires a human decision.
 
 ## Gates
 
@@ -60,43 +60,41 @@ proposals. They leave the episode's human summary and consolidation state
 alone.
 
 Metadata receipts distinguish queued, running, done, failed and cancelled
-outcomes. Chat preempts active generation and requeues it. Clear,
-cancellation and expiry discard input. Restart marks lost input or interrupted
-inference without replay. Pending proposals persist. See
-[configuration](../assets/config.default.yaml) for queue, retention and
-proposal bounds. The queue bound counts waiting inputs plus at most one
-active generation. Accepting a queue entry produces a metadata-only
-`idle` receipt. Worker admission checks capacity before model calls.
-Generation requests local JSON-object format, temperature zero and a
-bounded output. A valid empty candidate list is a completed run. Model,
-schema and storage errors remain separate from the originating work.
+outcomes; accepting a queue entry records a metadata-only `idle` receipt.
+Chat preempts active generation and requeues it. Clear, cancellation and
+expiry discard input. Restart marks lost input or interrupted inference
+without replay; pending proposals persist. Queue, retention and proposal
+bounds are in [configuration](../assets/config.default.yaml); the queue
+bound counts waiting inputs plus at most one active generation. Capacity is
+checked before model calls. Generation uses temperature zero and bounded
+output. A valid empty candidate list is a completed run. Model, schema and
+storage errors stay separate from the originating work.
 
 ## Ownership
 
 Each operation uses the authenticated account ID, or `local` when accounts
 are disabled. Administrators have no cross-owner read or mutation grant.
-Episode IDs and session/turn references are opaque. Captured episodes contain
-bounded metadata. Human `semantic_summary` comes from `/memory remember`
+Episode IDs and session/turn references are opaque; episodes hold bounded
+metadata. Human `semantic_summary` comes from `/memory remember`
 or the summary route. TTL and quotas prune oldest first, preserving episodes
 referenced by pending proposals. Sessions Clear only prunes derived episodes
 with explicit `delete_derived_episodes`.
 `GET /api/structured-memory/episodes?latest_completed=true` selects the
-owner's latest completed episode before ordinary listing bounds. Adding
-a manual summary requires nonblank reason and enforces text bounds and
-scanning. It works with capture off if the completed row still exists.
+owner's latest completed episode before listing bounds. A manual summary
+needs a nonblank reason, passes bounds and scanning, and works with capture
+off while the completed row exists.
 
-## Proposal contract (persona semantics, SQLite store)
+## Proposal contract
 
 Propose creates pending state. Apply, reject, direct add and deactivate
 require confirmation and a reason. Apply checks owner, proposal revision
-and affected fact revision/digest in one immediate transaction, updates FTS
-and applies once. Fact content and category pass the core injection scanner
+and affected fact revision/digest in one immediate transaction and applies
+once. Fact content and category pass the core injection scanner
 on create, propose and apply. Refused apply leaves the proposal pending.
 Scanner coverage is limited to core patterns. Treat recalled content as
-untrusted even when it passes. Mutations deny unknown fields. Apply
-binds a pending proposal's revision and, for affected existing facts,
-their expected revision and digest. Direct confirmation supplies authority
-to write the fact, while confidence and source IDs only describe the draft.
+untrusted even when it passes. Mutations deny unknown fields. Direct
+confirmation supplies authority to write the fact; confidence and source
+IDs only describe the draft.
 
 ## Explicit recall
 
@@ -110,13 +108,12 @@ there. Cloud chat excludes memory.
 
 Contentless FTS5 indexes active facts and co-updates on mutation. Bounded,
 quoted tokens keep input out of MATCH syntax. Explicit searches match all
-selected terms. Automatic retrieval can match any meaningful bounded term.
-`/search` returns candidates only. `retrieve: true` or `/memory retrieve`
-force-includes rechecked candidates for one turn. `auto_retrieval` can include
-top hits without an explicit pick. Busy or corrupt retrieval fails soft for
-chat. Audit records status and counts. The bounded automatic path ignores
-common query words. `max_retrieval_results` governs the effective result
-limit. `/facts?q=…` is a separate literal substring lookup.
+selected terms. `/search` returns candidates only. `retrieve: true` or
+`/memory retrieve` force-includes rechecked candidates for one turn.
+`auto_retrieval` can include top hits without an explicit pick, matching
+any meaningful term and ignoring common query words. `max_retrieval_results`
+bounds both paths. Busy or corrupt retrieval fails soft for chat. Audit records status
+and counts. `/facts?q=…` is a separate literal substring lookup.
 Indexes are rebuilt from active facts when enabling retrieval.
 
 ## Consolidation
@@ -148,13 +145,12 @@ See [routes](../src/server/routes/mod.rs).
 
 ## Enable order
 
-Open the store, then enable capture, explicit recall, retrieval and
-consolidation as needed. Enable automatic retrieval, consolidation and
-completion suggestions after their respective prerequisites.
+Open the store, then enable sub-gates as needed, each after its
+prerequisite in the [gate table](#gates).
 
 ## Rollback
 
-Turn off individual gates to stop the associated path while preserving rows.
+Turning a gate off stops its path and keeps rows.
 `enabled: false` at restart keeps the database closed. Export or purge
 requires opening the store.
 
