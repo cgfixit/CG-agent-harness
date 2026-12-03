@@ -2349,9 +2349,9 @@ mod tests {
         // The shipped hot path end to end: no public search is recent, so the
         // reserve is exactly 1 s, SerpAPI gets 8 - 1 = 7 s and public Google the
         // ~1 s left. `budget_ms` is checked on every try: a wrong reserve fails
-        // the first one whatever the runner load. Only public Google running out
-        // of that 1 s of wall clock is retried, on a fresh chain, so a runner
-        // stall cannot fail the test but a public hop that never fits still does.
+        // the first one whatever the runner load. If the runner consumes that
+        // second before or during the public hop, retry on a fresh chain. The
+        // test still requires a successful public hop within three tries.
         const TRIES: usize = 3;
         let yaml = "web: {request_seconds: 8, search: {fallback_to_public_google: true}}";
         for attempt in 1..=TRIES {
@@ -2373,14 +2373,22 @@ mod tests {
                 (6500..=7000).contains(&serp_budget),
                 "SerpAPI gets the deadline less the 1 s reserve: {attempts:?}"
             );
-            assert_eq!(attempts[1]["provider"], "google-public");
-            assert!(attempts[1]["budget_ms"].as_u64().unwrap() > 0, "{attempts:?}");
+            let public = &attempts[1];
+            assert_eq!(public["provider"], "google-public");
             assert_eq!(serp.hits.load(std::sync::atomic::Ordering::SeqCst), 1);
-            if attempts[1]["code"] == "WEB_TIMEOUT" && attempt < TRIES {
+            let public_code = public["code"].as_str();
+            if public_code == Some("exhausted_before_attempt") {
+                assert!(public.get("budget_ms").is_none(), "{attempts:?}");
+                assert_eq!(google.hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+                assert_eq!(result.as_ref().err().map(|err| err.code.as_str()), Some("WEB_TIMEOUT"));
+            } else {
+                assert!(public["budget_ms"].as_u64().is_some_and(|ms| ms > 0), "{attempts:?}");
+            }
+            if attempt < TRIES && matches!(public_code, Some("WEB_TIMEOUT" | "exhausted_before_attempt")) {
                 eprintln!("try {attempt}: public Google ran out of its ~1 s of wall clock; retrying: {attempts:?}");
                 continue;
             }
-            let value = result.unwrap();
+            let value = result.expect("public Google must succeed within three tries");
             assert_eq!(value["provider"], "google-public");
             assert_eq!(value["fallback_from"], json!(["google-serpapi"]));
             assert_eq!(google.hits.load(std::sync::atomic::Ordering::SeqCst), 1);
