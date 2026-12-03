@@ -36,7 +36,7 @@ OWNERS = {
     "MODELS": ("src/llm/*", "src/server/generation_gate.rs", "src/server/model_limits.rs",
                "src/server/routes/ollama.rs", "scripts/*.Modelfile"),
     "PROCESS_LIFECYCLE": ("src/common/child_env.rs", "src/common/process*", "src/common/sandbox_wrap.rs",
-                          "src/common/windows_job.rs", "src/common/mcp_worker.rs"),
+                          "src/common/mcp_worker.rs"),
     "RELEASING": (".github/workflows/bundle.yml", ".github/workflows/desktop.yml",
                   ".github/workflows/release.yml", "scripts/package-release.sh", "scripts/release-plan.py"),
     "SECURE_RESEARCH": ("src/common/auth*", "src/common/local_tls.rs", "src/common/ratelimit.rs",

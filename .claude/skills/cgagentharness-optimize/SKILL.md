@@ -64,8 +64,7 @@ reportable**: quote both sides.
   SHA literals. An unpinned duplicate, or a shim budget shorter than the child's
   own bounds, is reportable.
 - Calls a signal a defect only because its name overstates it, where "Signals
-  weaker than their name" lists it and the code matches. Windows is weaker than
-  Unix only where a doc names the guarantee.
+  weaker than their name" lists it and the code matches.
 - Style, file size, a newer dependency, a speculative speedup.
 - CI hardening already done: SHA-pinned actions, permissions, concurrency,
   `timeout-minutes`, `persist-credentials: false`, zizmor/actionlint/shellcheck,
@@ -138,9 +137,8 @@ Then **run the changed code** against an owned temp `CGAGENTHARNESS_HOME` and a
 unique port. `desktop/` is a separate crate on its own toolchain: run the same
 from `desktop/`, and `cargo deny` as `desktop.yml` runs it. A Linux
 host cannot compile `desktop/` (objc2): verify the logic in a standalone repro
-and say the compile is `desktop-check.yml`'s. Windows-only behaviour: cross-check
-with `--target x86_64-pc-windows-gnu` and a `CARGO_TARGET_DIR` outside the repo;
-PR CI requires full Windows and the focused MCP and credential job. Workflow edits:
+and say the compile is `desktop-check.yml`'s. Windows is unsupported (#1222).
+Workflow edits:
 `scripts/lint-workflows.sh`. Script edits: the matching contract test in
 `scripts/verify-local.sh`.
 

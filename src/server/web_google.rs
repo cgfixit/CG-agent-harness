@@ -138,11 +138,6 @@ fn local_hhmm(unix: u64) -> String {
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
-#[cfg(not(unix))]
-fn local_hhmm(unix: u64) -> String {
-    format!("{:02}:{:02} UTC", unix / 3600 % 24, unix / 60 % 60)
-}
-
 pub(super) fn cooldown_error(provider: &str, pause: &Pause) -> crate::common::errors::HarnessError {
     let (label, hint) = match provider {
         "google-public" => ("Public Google", "; a SerpAPI key in API Keys searches sooner"),

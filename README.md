@@ -100,7 +100,7 @@ Open `https://127.0.0.1:8790/` and trust the [local certificate](docs/SECURE_RES
 
 ## Commands and docs
 
-CLI (`--help` each): `serve`, `account`, `web`, `tls`, `mcp-key`, `netconnect`; console: [slash reference](docs/CONSOLE.md#78-slash-command-quick-reference). First launch seeds `config.yaml` from [the defaults](assets/config.default.yaml); edit, then restart or **Reload limits** ([reloadable](docs/INSTALL.md#reload-limits-without-a-restart)). [docs/README.md](docs/README.md) indexes the guides; contributors read [AGENTS.md](AGENTS.md). Windows has CI, not a release.
+CLI (`--help` each): `serve`, `account`, `web`, `tls`, `mcp-key`, `netconnect`; console: [slash reference](docs/CONSOLE.md#78-slash-command-quick-reference). First launch seeds `config.yaml` from [the defaults](assets/config.default.yaml); edit, then restart or **Reload limits** ([reloadable](docs/INSTALL.md#reload-limits-without-a-restart)). [docs/README.md](docs/README.md) indexes the guides; contributors read [AGENTS.md](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
 
 ## License
 

@@ -687,15 +687,9 @@ async fn browser_tasks_refuse_without_accounts_even_when_enabled() {
         ServerOptions::default().with("browser.enabled", "true"),
     )
     .await;
-    // Browser jobs are macOS and Linux only: elsewhere every job start is refused first.
-    let jobs_code = if cfg!(unix) {
-        "BROWSER_AUTH_REQUIRED"
-    } else {
-        "BROWSER_JOBS_UNSUPPORTED"
-    };
     for (path, expected) in [
         ("/api/browser/run", "BROWSER_AUTH_REQUIRED"),
-        ("/api/browser/jobs", jobs_code),
+        ("/api/browser/jobs", "BROWSER_AUTH_REQUIRED"),
     ] {
         let (status, body) = s
             .post_json(

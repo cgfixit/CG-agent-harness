@@ -132,12 +132,6 @@ fn append(directory: &Path, line: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-// The pilot requires owner-only storage; Unix modes cannot establish Windows ACLs.
-#[cfg(not(unix))]
-fn append(_directory: &Path, _line: &[u8]) -> std::io::Result<()> {
-    Err(std::io::Error::other("private capture storage unsupported"))
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

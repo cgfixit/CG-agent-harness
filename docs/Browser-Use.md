@@ -23,7 +23,7 @@ returns `409 BROWSER_WINDOW` before launch. Shipped limits are 12 turns and
 300 seconds, with 20 seconds reserved to report. A deadline reached on a
 later model call returns the partial report with `finished: false` and
 `report.stopped`. Three consecutive failures end a task.
-macOS and Linux use detached jobs. Windows uses the synchronous endpoint.
+Tasks run as detached jobs.
 
 - Each task grants exact public origins independently of the web allowlist.
   An ungranted redirect from `navigate`, a link or Enter fails, naming its origin.

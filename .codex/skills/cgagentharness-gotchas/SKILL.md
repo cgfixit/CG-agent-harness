@@ -39,8 +39,7 @@ When changing a shared helper, recheck all callers.
 ## GitHub checks and reviews
 
 `docs impact` runs on the PR head and the merge-queue candidate.
-`ci.yml`'s required gate checks which jobs may skip per event. Check the
-Windows suite selection separately. Use `tests/ci_docs_only.rs` for the gates.
+`ci.yml`'s required gate checks which jobs may skip per event. Use `tests/ci_docs_only.rs` for the gates.
 
 `github.rest.issues.listComments` wraps results in `data`.
 `github.paginate(github.rest.issues.listComments, ...)` returns the array.

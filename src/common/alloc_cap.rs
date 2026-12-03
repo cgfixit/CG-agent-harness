@@ -9,8 +9,8 @@
 //! Unarmed cost: one relaxed atomic load per allocation and free. Bytes
 //! allocated before arming and freed after it are not counted, so the bound
 //! is "heap growth since arming", which in a worker is nearly all of it.
-//! `RLIMIT_AS` still applies on Linux; this covers macOS and Windows, where
-//! the kill deadline was the only bound.
+//! `RLIMIT_AS` still applies on Linux; this covers macOS, where the kill
+//! deadline was the only bound.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -27,8 +27,7 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 pub const REFUSAL_MARKER: &str = "cgagentharness: armed allocation refused";
 
 /// Notes a failed allocation. Armed only, once per process, and without
-/// allocating: a raw `write(2)` of a static line (Unix; Windows reports no
-/// signal, so its parent never reads an abort as a limit and needs no line).
+/// allocating: a raw `write(2)` of a static line.
 fn note_refusal() {
     let first = LIMIT.load(Ordering::Relaxed) != 0 && !REFUSED.swap(true, Ordering::Relaxed);
     // SAFETY: fd 2 and a static buffer of `MARKER_LINE.len()` bytes; a short or
@@ -37,8 +36,6 @@ fn note_refusal() {
     if first {
         let _ = unsafe { libc::write(2, MARKER_LINE.as_ptr().cast(), MARKER_LINE.len()) };
     }
-    #[cfg(not(unix))]
-    let _ = first;
 }
 
 /// [`REFUSAL_MARKER`] on a line of its own, whatever stderr held before it.

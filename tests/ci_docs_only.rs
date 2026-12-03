@@ -43,7 +43,7 @@ fn manual_inputs(generator: &str) -> Vec<String> {
 }
 
 fn classify(script_path: &Path, paths: &[&str]) -> Output {
-    let mut child = Command::new(std::env::var_os("CGAH_TEST_BASH").unwrap_or_else(|| "bash".into()))
+    let mut child = Command::new("bash")
         .arg(script_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -279,15 +279,18 @@ fn required_gate_needs_every_ci_job_and_always_runs() {
     assert_eq!(needs, others, "required-gate must need every other ci.yml job");
 
     let test = jobs.get("test").expect("test job");
-    let matrix = test["strategy"]["matrix"]["os"].as_str().expect("test matrix");
-    assert!(test.get("if").is_none(), "docs-only PRs still run the Windows suite");
-    let windows = jobs.get("windows-mcp-lifecycle").expect("Windows lifecycle job");
-    assert!(windows.get("if").is_none() && windows.get("needs").is_none());
-    assert_eq!(
-        matrix.split_whitespace().collect::<Vec<_>>().join(" "),
-        r#"${{ fromJSON(needs.changes.outputs.code == 'false' && '["windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}"#
-    );
-    for leg in ["ubuntu-latest", "macos-latest", "windows-latest"] {
+    let matrix: Vec<&str> = test["strategy"]["matrix"]["os"]
+        .as_sequence()
+        .expect("test matrix")
+        .iter()
+        .map(|os| os.as_str().expect("os"))
+        .collect();
+    // Windows is unsupported (#1222): no leg may build or test it.
+    assert_eq!(matrix, ["ubuntu-latest", "macos-latest"]);
+    // The classifier is candidate content: a rewritten one must not be able
+    // to skip the full suite, so no event skips the matrix.
+    assert!(test.get("if").is_none(), "every event runs the full test matrix");
+    for leg in ["ubuntu-latest", "macos-latest"] {
         let expected = format!("${{{{ steps.leg.outputs.{leg} }}}}");
         assert_eq!(
             test["outputs"][leg].as_str(),
@@ -361,13 +364,12 @@ fn gate_exit(event: &str, needs: &serde_json::Value) -> (i32, String) {
 fn required_gate_fails_every_result_its_event_does_not_allow() {
     const U: (&str, &str) = ("ubuntu-latest", "success");
     const M: (&str, &str) = ("macos-latest", "success");
-    const W: (&str, &str) = ("windows-latest", "success");
     let set = |mut needs: serde_json::Value, job: &str, result: &str| {
         needs[job]["result"] = result.into();
         needs
     };
     let docs_only_pr = || {
-        let mut needs = needs_with("false", &[W]);
+        let mut needs = needs_with("false", &[U, M]);
         for job in [
             "browser-guards",
             "clippy",
@@ -380,18 +382,12 @@ fn required_gate_fails_every_result_its_event_does_not_allow() {
         needs
     };
     let cases: Vec<(&str, &str, serde_json::Value, i32)> = vec![
-        ("PR missing Windows", "pull_request", needs_with("true", &[U, M]), 1),
-        ("PR with every leg", "pull_request", needs_with("true", &[U, M, W]), 0),
+        ("PR missing macOS", "pull_request", needs_with("true", &[U]), 1),
+        ("PR with every leg", "pull_request", needs_with("true", &[U, M]), 0),
         (
-            "PR with failed Windows tests",
+            "PR with failed macOS tests",
             "pull_request",
-            needs_with("true", &[U, M, ("windows-latest", "failure")]),
-            1,
-        ),
-        (
-            "docs-only PR missing Windows",
-            "pull_request",
-            needs_with("false", &[]),
+            needs_with("true", &[U, ("macos-latest", "failure")]),
             1,
         ),
         (
@@ -401,48 +397,44 @@ fn required_gate_fails_every_result_its_event_does_not_allow() {
             1,
         ),
         (
-            "docs-only PR skipped Windows lifecycle",
+            "docs-only PR missing the macOS leg",
             "pull_request",
-            set(docs_only_pr(), "windows-mcp-lifecycle", "skipped"),
+            needs_with("false", &[U]),
             1,
         ),
         (
-            "queue without the Windows leg",
-            "merge_group",
-            needs_with("true", &[U, M]),
+            "code PR skipped matrix",
+            "pull_request",
+            set(needs_with("true", &[]), "test", "skipped"),
             1,
         ),
-        ("queue with every leg", "merge_group", needs_with("true", &[U, M, W]), 0),
+        ("queue with every leg", "merge_group", needs_with("true", &[U, M]), 0),
         (
-            "queue, Windows advisory outcome",
+            "queue, Linux leg failed",
             "merge_group",
-            needs_with("true", &[U, M, ("windows-latest", "failure")]),
+            needs_with("true", &[("ubuntu-latest", "failure"), M]),
             1,
         ),
         (
             "queue, macOS leg never finished",
             "merge_group",
-            needs_with("true", &[U, W]),
+            needs_with("true", &[U]),
             1,
         ),
         (
-            "main push, Windows advisory outcome",
-            "push",
-            needs_with("true", &[U, M, ("windows-latest", "failure")]),
-            0,
-        ),
-        (
-            "main push without the Windows leg",
-            "push",
-            needs_with("true", &[U, M]),
+            "queue, skipped matrix",
+            "merge_group",
+            set(needs_with("false", &[]), "test", "skipped"),
             1,
         ),
         (
-            "docs-only PR passes with Windows and skips eligible jobs",
-            "pull_request",
-            docs_only_pr(),
-            0,
+            "main push, Linux leg failed",
+            "push",
+            needs_with("true", &[("ubuntu-latest", "failure"), M]),
+            1,
         ),
+        ("main push with every leg", "push", needs_with("true", &[U, M]), 0),
+        ("docs-only PR skips eligible jobs", "pull_request", docs_only_pr(), 0),
         (
             "docs-only PR, changes skipped",
             "pull_request",
@@ -458,19 +450,19 @@ fn required_gate_fails_every_result_its_event_does_not_allow() {
         (
             "code PR, skipped job",
             "pull_request",
-            set(needs_with("true", &[U, M, W]), "linux-bwrap", "skipped"),
+            set(needs_with("true", &[U, M]), "linux-bwrap", "skipped"),
             1,
         ),
         (
             "queue, code=false skip",
             "merge_group",
-            set(needs_with("false", &[U, M, W]), "clippy", "skipped"),
+            set(needs_with("false", &[U, M]), "clippy", "skipped"),
             1,
         ),
         (
             "queue, cancelled job",
             "merge_group",
-            set(needs_with("true", &[U, M, W]), "windows-mcp-lifecycle", "cancelled"),
+            set(needs_with("true", &[U, M]), "linux-mcp-lifecycle", "cancelled"),
             1,
         ),
         (
@@ -484,7 +476,7 @@ fn required_gate_fails_every_result_its_event_does_not_allow() {
         let (code, log) = gate_exit(event, &needs);
         assert_eq!(code, expected, "{name}\n{log}");
     }
-    let mut missing = needs_with("true", &[U, M, W]);
+    let mut missing = needs_with("true", &[U, M]);
     missing.as_object_mut().unwrap().remove("test");
     assert_eq!(gate_exit("merge_group", &missing).0, 1, "a gate without test in needs");
 }

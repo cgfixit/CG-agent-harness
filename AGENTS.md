@@ -101,8 +101,8 @@ Read the feature's guide and `INVARIANTS.md` section first
   changed code and focused tests; full suites are CI's. Docs:
   `cargo test --test invariant_guard markdown_stays_on_the_docs_budget`;
   workflows: `scripts/lint-workflows.sh`.
-- A green PR is not Windows or desktop evidence; `desktop-check.yml` runs
-  only on a path-regex match.
+- Windows is unsupported (#1222). A green PR is not desktop evidence;
+  `desktop-check.yml` runs only on a path-regex match.
 - Changed a shipped default, refusal order or exit code? `rg` the tests;
   run every match.
 - New routes: `routes/mod.rs::REGISTERED_PATHS`, `ROUTE_CAPS` (and

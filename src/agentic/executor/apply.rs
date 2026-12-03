@@ -18,14 +18,6 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
             let link = std::fs::read_link(entry.path())?;
             #[cfg(unix)]
             std::os::unix::fs::symlink(&link, &target)?;
-            #[cfg(windows)]
-            {
-                let _ = link;
-                // Symlinks need elevation on Windows; copy the content if resolvable, else skip.
-                if let Ok(bytes) = std::fs::read(entry.path()) {
-                    std::fs::write(&target, bytes)?;
-                }
-            }
         } else if ft.is_file() {
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;

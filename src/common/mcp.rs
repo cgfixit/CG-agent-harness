@@ -9,17 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-#[cfg(windows)]
-use super::windows_job::JobChild as Child;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-#[cfg(not(windows))]
 use tokio::process::{Child, ChildStdin, ChildStdout};
-#[cfg(windows)]
-type ChildStdin = tokio::fs::File;
-#[cfg(windows)]
-type ChildStdout = tokio::fs::File;
 
 use super::child_env;
 use super::errors::{HarnessError, Result};
@@ -166,17 +159,7 @@ impl StdioClient {
         for (key, value) in env {
             cmd.env(key, value);
         }
-        #[cfg(not(windows))]
         cmd.env("PATH", "/usr/bin:/bin");
-        #[cfg(windows)]
-        {
-            // Native executables use an absolute path. A fixed OS directory is
-            // sufficient for Windows DLL resolution; no operator PATH is inherited.
-            let system = super::windows_job::windows_directory()
-                .map_err(|_| mcp_err("MCP_STDIO", "Windows directory is unavailable"))?;
-            cmd.env("SystemRoot", &system);
-            cmd.env("PATH", system.join("System32"));
-        }
         cmd.env("LANG", "C");
         cmd.env("LC_ALL", "C");
         let scratch = wrap.scratch.display().to_string();
@@ -211,28 +194,9 @@ impl StdioClient {
                 cmd.pre_exec(super::process::setsid_in_child);
             }
         }
-        #[cfg(not(windows))]
         let mut child = cmd
             .spawn()
             .map_err(|_| mcp_err("MCP_STDIO", "cannot spawn stdio MCP child"))?;
-        #[cfg(windows)]
-        let mut child = {
-            if capabilities.containment != Containment::JobObject {
-                return Err(mcp_err(
-                    "MCP_CONTAINMENT_UNAVAILABLE",
-                    "Windows MCP requires the explicit job_object exception",
-                ));
-            }
-            let limits = capabilities
-                .limits
-                .ok_or_else(|| mcp_err("MCP_CONTAINMENT_UNAVAILABLE", "Job Object limits missing"))?;
-            Child::spawn(cmd.as_std(), limits.processes, Some(limits.memory_mb)).map_err(|_| {
-                mcp_err(
-                    "MCP_CONTAINMENT_UNAVAILABLE",
-                    "cannot atomically create MCP child in Job Object",
-                )
-            })?
-        };
         let pipe = child
             .stderr
             .take()
@@ -245,14 +209,7 @@ impl StdioClient {
             .stdout
             .take()
             .ok_or_else(|| mcp_err("MCP_STDIO", "stdio stdout missing"))?;
-        #[cfg(not(windows))]
         let mut stdin = stdin;
-        #[cfg(windows)]
-        let (mut stdin, stdout, pipe) = (
-            tokio::fs::File::from_std(stdin),
-            tokio::fs::File::from_std(stdout),
-            tokio::fs::File::from_std(pipe),
-        );
         #[cfg(target_os = "linux")]
         let owner = match supervisor {
             Some(supervisor) => Some(

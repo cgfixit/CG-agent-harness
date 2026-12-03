@@ -7,7 +7,7 @@ ship off. `/loop` receives no MCP tools.
 
 Calls require an authenticated operator or administrator, declared namespaced
 tool, broker grant, CSRF and `confirm: true`. Stdio with empty write roots,
-denied networking and containment other than `job_object` is read-only.
+and denied networking is read-only.
 Other servers, including all SSE, are privileged and admin-only unless that
 server has `operator_allowed: true`. `/tools mcp` and `GET /api/mcp` inspect
 authority without launching a server.
@@ -47,9 +47,8 @@ inherited environment with reserved secret and runtime names refused.
 |---|---|
 | `strict` | Linux, systemd 254+, cgroup v2 process/memory controllers and bubblewrap |
 | `process_group` | Linux bubblewrap or macOS Seatbelt, with weaker cleanup and no `limits` |
-| `job_object` | Windows only, trusted-server exception |
 
-Strict and Job Object limits are 8–128 processes and 64–4096 MiB.
+Strict limits are 8–128 processes and 64–4096 MiB.
 Missing protections fail closed. See [lifecycle](PROCESS_LIFECYCLE.md#explicit-mcp-lifecycle-policy).
 
 ### Read-only host files on macOS
@@ -57,13 +56,6 @@ Missing protections fail closed. See [lifecycle](PROCESS_LIFECYCLE.md#explicit-m
 Use `filesystem: confined`, `containment: process_group`, empty
 `write_roots`, `network: deny` and only the declared tool and needed read
 roots. Omit `limits`. Each call still needs explicit confirmation.
-
-## Explicit Windows trusted-server exception
-
-Use an absolute native `.exe`, `filesystem: unrestricted`,
-`network: unrestricted`, `containment: job_object` and explicit limits.
-Root lists must be empty. The Job Object owns the tree and aggregate
-resources. Host files and network remain accessible to this trusted server.
 
 ## Inspect and troubleshoot
 

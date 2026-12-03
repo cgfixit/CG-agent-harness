@@ -441,8 +441,7 @@ fn attach_requires_a_clone_output_under_workspace_root() {
 fn seatbelt_profile_is_byte_exact() {
     let cwd = tempfile::tempdir().unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    // JSON string quoting matches Seatbelt's backslash/quote literals, including
-    // native Windows paths when this pure profile-format check runs there.
+    // JSON string quoting matches Seatbelt's backslash/quote literals.
     let c = serde_json::to_string(&dunce::canonicalize(cwd.path()).unwrap()).unwrap();
     let t = serde_json::to_string(&dunce::canonicalize(tmp.path()).unwrap()).unwrap();
     let profile = seatbelt_profile(cwd.path(), Some(tmp.path()));
@@ -738,14 +737,6 @@ fn registry_propose_apply_gates_and_lock() {
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
     let mut lock_options = std::fs::OpenOptions::new();
     lock_options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
-        lock_options
-            .access_mode(FILE_WRITE_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-    }
     lock_options.open(&lock_dir).unwrap().set_modified(old).unwrap();
     acquire_registry_lock(&lock_dir).unwrap();
     release_registry_lock(&lock_dir);

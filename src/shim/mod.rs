@@ -271,7 +271,7 @@ fn write_temp(tmp_dir: &Path, prefix: &str, text: &str) -> Result<TempPath, Shim
         .map_err(|e| ShimError::Io(format!("cannot write temp file: {e}")))?;
     f.flush()
         .map_err(|e| ShimError::Io(format!("cannot flush temp file: {e}")))?;
-    // Close the handle so the child can open it on Windows.
+    // Close the handle; the child opens the file by path.
     Ok(f.into_temp_path())
 }
 
@@ -614,22 +614,6 @@ pub(crate) async fn run_argv_streaming(
     run_child(argv, cwd, timeout, env, Some(channel)).await
 }
 
-/// No streaming runner exists off unix; the caller refuses the request.
-#[cfg(not(unix))]
-pub(crate) async fn run_argv_streaming(
-    _argv: &[String],
-    _cwd: &Path,
-    _timeout: Duration,
-    _env: BTreeMap<String, String>,
-    channel: ChildChannel,
-) -> Result<(i32, String, String), ShimError> {
-    let ChildChannel { lines, input } = channel;
-    drop((lines, input));
-    Err(ShimError::Io(
-        "a streaming child is supported on macOS and Linux only".into(),
-    ))
-}
-
 #[cfg(unix)]
 async fn run_child(
     argv: &[String],
@@ -706,62 +690,6 @@ async fn run_child(
 #[cfg(unix)]
 fn signal_note(signal: i32) -> String {
     format!("\n[cgagentharness] agentic child terminated by signal {signal}\n")
-}
-
-#[cfg(not(unix))]
-pub(crate) async fn run_argv_with_env(
-    argv: &[String],
-    cwd: &Path,
-    timeout: Duration,
-    env: BTreeMap<String, String>,
-) -> Result<(i32, String, String), ShimError> {
-    let mut cmd = tokio::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .env_clear()
-        .envs(env)
-        .current_dir(cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ShimError::Io(format!("cannot spawn agentic child: {e}")))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_task = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        if let Some(mut s) = stdout {
-            let _ = s.read_to_end(&mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let err_task = tokio::spawn(async move {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        if let Some(mut s) = stderr {
-            let _ = s.read_to_end(&mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-    let status = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(e)) => return Err(ShimError::Io(format!("agentic child wait failed: {e}"))),
-        Err(_) => {
-            let _ = child.kill().await;
-            out_task.abort();
-            err_task.abort();
-            return Err(ShimError::Timeout {
-                action: String::new(),
-                timeout_sec: timeout.as_secs(),
-            });
-        }
-    };
-    let stdout = out_task.await.unwrap_or_default();
-    let stderr = err_task.await.unwrap_or_default();
-    let code = status.code().unwrap_or(-1);
-    Ok((code, stdout, stderr))
 }
 
 /// `build_argv` stages the checks, plan and body temp files (directory create,

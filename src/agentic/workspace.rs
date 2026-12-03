@@ -78,80 +78,9 @@ pub fn fs_equiv_path(path: &str) -> String {
 }
 
 /// Delete without following directory links. Unix unlink needs no file-mode
-/// repair; Windows read-only files are repaired only through confined handles.
+/// repair.
 pub fn rmtree_best_effort(path: &Path) {
-    #[cfg(not(windows))]
     let _ = std::fs::remove_dir_all(path);
-    #[cfg(windows)]
-    {
-        if std::fs::remove_dir_all(path).is_ok() {
-            return;
-        }
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        };
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path);
-        if let Ok(root) = opened {
-            if root
-                .metadata()
-                .is_ok_and(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
-            {
-                clear_readonly_files(&cap_std::fs::Dir::from_std_file(root));
-                let _ = std::fs::remove_dir_all(path);
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn clear_readonly_files(dir: &cap_std::fs::Dir) {
-    use cap_std::fs::OpenOptionsExt;
-    use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES,
-    };
-    let Ok(entries) = dir.entries() else { return };
-    for entry in entries.flatten() {
-        let mut options = cap_std::fs::OpenOptions::new();
-        options
-            .read(true)
-            .access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-        let Ok(file) = dir.open_with(entry.file_name(), &options) else {
-            continue;
-        };
-        let file = file.into_std();
-        let Ok(meta) = file.metadata() else { continue };
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            continue;
-        }
-        if meta.is_dir() {
-            clear_readonly_files(&cap_std::fs::Dir::from_std_file(file));
-        } else if meta.is_file() && meta.permissions().readonly() {
-            // A hard link may share attributes with an object outside the clone.
-            let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-            // SAFETY: the file handle remains live and info is a valid out pointer.
-            if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) } == 0 {
-                continue;
-            }
-            // SAFETY: the successful call initialized the structure.
-            if unsafe { info.assume_init() }.nNumberOfLinks != 1 {
-                continue;
-            }
-            let mut perms = meta.permissions();
-            #[expect(
-                clippy::permissions_set_readonly_false,
-                reason = "Windows-only: clears FILE_ATTRIBUTE_READONLY without changing ACLs"
-            )]
-            perms.set_readonly(false);
-            let _ = file.set_permissions(perms);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -176,7 +105,6 @@ mod cleanup_tests {
         assert!(!repo.exists());
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn cleanup_preserves_external_link_targets_and_permissions() {
         let temporary = tempfile::tempdir().unwrap();
@@ -195,10 +123,7 @@ mod cleanup_tests {
                 std::fs::create_dir(&root).unwrap();
                 root.join("directory-link")
             };
-            #[cfg(unix)]
             std::os::unix::fs::symlink(&outside, &link).unwrap();
-            #[cfg(windows)]
-            std::os::windows::fs::symlink_dir(&outside, &link).unwrap();
             rmtree_best_effort(&root);
             assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "external fixture");
             assert_eq!(std::fs::metadata(&sentinel).unwrap().permissions(), before);
@@ -523,20 +448,6 @@ impl<'a> RepoWorkspace<'a> {
                         .into_std(),
                 );
             }
-            #[cfg(not(unix))]
-            {
-                if parent
-                    .symlink_metadata(part)
-                    .map_err(|_| self.read_denied(target, "escape or missing"))?
-                    .file_type()
-                    .is_symlink()
-                {
-                    return Err(self.read_denied(target, "symlink parent refused"));
-                }
-                parent = parent
-                    .open_dir(part)
-                    .map_err(|_| self.read_denied(target, "escape or missing"))?;
-            }
         }
         let meta = parent
             .symlink_metadata(leaf)
@@ -669,13 +580,6 @@ impl<'a> RepoWorkspace<'a> {
                 options.read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
                 parent = cap_std::fs::Dir::from_std_file(parent.open_with(part, &options)?.into_std());
             }
-            #[cfg(not(unix))]
-            {
-                if parent.symlink_metadata(part)?.file_type().is_symlink() {
-                    return Err(self.deny("apply_proposal", "symlink parent refused", Some(path)));
-                }
-                parent = parent.open_dir(part)?;
-            }
         }
         Ok((parent, leaf.to_string()))
     }
@@ -735,9 +639,6 @@ impl<'a> RepoWorkspace<'a> {
             Some(commit)
         };
         super::git::require_raw_paths(&self.dest, f.changed_files)?;
-        if !cfg!(unix) {
-            super::git::require_plain_base_entries(&self.dest, base, f.changed_files)?;
-        }
         let (accepted, captured_digest) = manifest::build_manifest(&self.dest, f.changed_files, f.run_id, base)?;
         if captured_digest != expected {
             return Err(self.deny("approve", "accepted snapshot changed", None));
@@ -1131,7 +1032,6 @@ impl<'a> RepoWorkspace<'a> {
 
     /// Delete the clone (its parent temp directory) from disk.
     pub fn close(self) {
-        // Windows capability handles deny deletion to protect jailed lookups.
         // Release the capability only after consuming the workspace, before cleanup.
         drop(self.dir);
         if let Some(parent) = self.dest.parent() {
@@ -1300,18 +1200,6 @@ fn open_nofollow(dir: &cap_std::fs::Dir, rel: &str, limit: u64) -> std::io::Resu
     let mut opts = cap_std::fs::OpenOptions::new();
     opts.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     let f = dir.open_with(rel, &opts)?;
-    if !f.metadata()?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
-    let mut buf = Vec::new();
-    f.take(limit).read_to_end(&mut buf)?;
-    Ok(buf)
-}
-
-#[cfg(not(unix))]
-fn open_nofollow(dir: &cap_std::fs::Dir, rel: &str, limit: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let f = dir.open(rel)?;
     if !f.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }

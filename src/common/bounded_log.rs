@@ -1,4 +1,4 @@
-//! Two-generation JSONL retention, serialized between cooperating Unix and Windows writers.
+//! Two-generation JSONL retention, serialized between cooperating writers.
 use super::{config::AppConfig, file_lease::FileLease};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -96,8 +96,8 @@ pub fn append_until(
     if file.metadata()?.len().saturating_add(line.len() as u64 + 1) > max_bytes {
         drop(file);
         let previous = adjacent(path, ".1");
-        // Windows rename does not replace. Only this documented retention file
-        // is removed; the current log remains intact if the rename fails.
+        // Only this documented retention file is removed; the current log
+        // remains intact if the rename fails.
         match std::fs::remove_file(&previous) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -136,7 +136,6 @@ mod tests {
         assert!(!dir.path().join("audit.jsonl").exists());
     }
 
-    #[cfg(any(unix, windows))]
     #[test]
     fn a_briefly_busy_lease_is_awaited_and_a_stuck_one_is_refused_in_bounded_time() {
         let dir = tempfile::tempdir().unwrap();

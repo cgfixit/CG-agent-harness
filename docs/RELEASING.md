@@ -4,8 +4,7 @@ A successful [Bundle](../.github/workflows/bundle.yml) on a `main`
 push triggers [release](../.github/workflows/release.yml).
 `release-plan.py` skips superseded tips and trees identical to the latest
 regular release. A changed tree, docs included, plans the next patch.
-Backend CI gates packaging. The full Windows suite is advisory here;
-Windows MCP lifecycle stays required. Extracted CLI smoke tests and
+Backend CI gates packaging. Extracted CLI smoke tests and
 checksums gate publication. Existing tags and releases cannot be overwritten. The planner needs the
 latest regular stable release. The planned version sets the app's About
 and bundle version. `CGAH_RELEASE_VERSION=vMAJOR.MINOR.PATCH` builds

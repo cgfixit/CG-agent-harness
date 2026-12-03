@@ -692,11 +692,6 @@ fn make_records_owner_only(dir: &std::path::Path) -> usize {
         }
         tightened
     }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        0
-    }
 }
 
 fn persist_blocking(dir: &std::path::Path, run: &LoopRun) {

@@ -166,8 +166,7 @@ not source shell profiles). Confirm the actual home in Setup or the footer.
 | `data/agentic/`, `logs/` | Workspaces, jobs, run evidence and bounded logs |
 
 Startup, reload and policy checks require private `config.yaml` (1 MiB
-UTF-8 limit) with owner/link/mode checks, macOS ACL checks and Windows
-owner/DACL checks. See [config invariant](../INVARIANTS.md#reload-changes-limits-not-authority).
+UTF-8 limit) with owner/link/mode checks and macOS ACL checks. See [config invariant](../INVARIANTS.md#reload-changes-limits-not-authority).
 Only supported whole-value `env:NAME` fields resolve at startup (local model
 keys and specified MCP fields). Inherit arbitrary names from the launcher.
 
@@ -269,7 +268,9 @@ desktop behavior changes.
 [Workflow index](../.github/workflows/README.md) owns the matrix.
 Backend CI exercises process, policy, fixture and platform checks.
 Bundle packages Linux and macOS CLI targets and the universal app on main.
-Every PR requires the full Windows suite and the Windows MCP lifecycle check,
-including docs-only changes. See [release controls](RELEASING.md). Release packaging,
+Every PR runs the Linux and macOS test suites; docs-only PRs skip only the
+narrower code jobs. Windows is
+unsupported and untested
+([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). See [release controls](RELEASING.md). Release packaging,
 browser fixtures, native GUI interaction and live providers have separate
 evidence.

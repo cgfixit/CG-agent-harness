@@ -28,11 +28,7 @@ pub struct CheckProfile {
 }
 
 fn python() -> &'static str {
-    if cfg!(windows) {
-        "python"
-    } else {
-        "python3"
-    }
+    "python3"
 }
 
 fn profiles() -> &'static BTreeMap<&'static str, CheckProfile> {

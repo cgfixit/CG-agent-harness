@@ -276,22 +276,6 @@ fn open_log_at(logs_dir: &Path, name: &str, offset: Option<u64>, max_bytes: u64)
     Ok((bytes, start))
 }
 
-#[cfg(not(unix))]
-fn open_log(_logs_dir: &Path, _name: &str, _max_bytes: u64) -> Result<(Vec<u8>, bool)> {
-    Err(HarnessError::new(
-        "DIAG_UNSUPPORTED",
-        "/diag log reads need owner and no-follow checks this platform build does not provide",
-    ))
-}
-
-#[cfg(not(unix))]
-fn open_log_at(_logs_dir: &Path, _name: &str, _offset: Option<u64>, _max_bytes: u64) -> Result<(Vec<u8>, u64)> {
-    Err(HarnessError::new(
-        "DIAG_UNSUPPORTED",
-        "/diag log reads need owner and no-follow checks this platform build does not provide",
-    ))
-}
-
 /// Read, filter, redact and scan. `name` must already be an allowlist entry.
 /// A scanner hit refuses the whole result (`DIAG_SCANNER_REFUSED`) for display
 /// and for prompt staging alike.

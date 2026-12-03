@@ -1,6 +1,6 @@
 //! The pinned client must not follow the platform verifier's root file.
 //! This binary is its own process, so `SSL_CERT_FILE` cannot change roots
-//! loaded by any other test. macOS and Windows do not consult that variable.
+//! loaded by any other test. macOS does not consult that variable.
 //! UNVERIFIED there, and this test does not observe OCSP.
 #![cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
 

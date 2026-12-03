@@ -125,7 +125,6 @@ fn assert_file_does_not_cross(path: &str, text: &str, forbidden: &[&str]) {
             matches!(
                 (relative.as_str(), target.as_str()),
                 ("common/auth_store.rs", "auth_sqlite.rs")
-                    | ("common/credential_store.rs", "credential_file_writer.rs")
             ),
             "{path}: unregistered module path {target:?} bypasses the source boundary scan"
         );
@@ -795,7 +794,6 @@ fn only_registered_process_owners_construct_commands() {
         "common/browser_host.rs",
         "common/mcp.rs",
         "common/mcp_worker.rs",
-        "common/windows_job.rs",
     ];
     for sub in SERVER_SIDE {
         for (path, text) in read_tree_raw(&root().join(sub)) {
@@ -821,7 +819,10 @@ fn only_registered_process_owners_construct_commands() {
         shim.contains("\"agentic\""),
         "the shim must invoke the hidden agentic subcommand"
     );
-    assert!(shim.contains("kill_on_drop(true)"));
+    assert!(
+        shim.contains("struct CancelOnDrop") && shim.contains("run_cancellable"),
+        "a dropped shim future must cancel its child"
+    );
 }
 
 #[test]
@@ -3178,7 +3179,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-11 trim-and-refresh pass cut 776 words net of the post-#834 additions; measured 5117, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 5120, within a few words of the file.
     // why: operator-requested (2026-11-14) /browse row in the slash quick reference; +30 over 5320.
-    ("docs/CONSOLE.md", Guide, 2120),
+    // why: operator decision (2026-12-03): raise to 2400 after #1285 left the file at 2129, over 2120.
+    ("docs/CONSOLE.md", Guide, 2400),
     // why: dependency refresh removed 72 words of retired Tantivy and Reqwest constraints; keep the cut with prior headroom.
     // why: the 2026-10-20 dep-sync folded the dated 2026-09 audit notes into Retained constraints; 944 words, keep the cut.
     // why: operator-approved +200 (2026-10-22) so dated advisory notes such as RUSTSEC-2026-0384 fit without trimming history.
@@ -3828,8 +3830,7 @@ fn docs_budget_rejects_unlisted_oversized_and_misplaced_files() {
 
 /// No test server reaches the operator's real OS credential store unless the
 /// test opts in and cleans up. `AppOptions::new` leaves the store unset, and
-/// an unset store is the OS store (macOS Keychain, Windows Credential
-/// Manager, Linux Secret Service), so every `/api/keys` save once left an
+/// an unset store is the OS store (macOS Keychain or Linux Secret Service), so every `/api/keys` save once left an
 /// entry named after a deleted temp home.
 #[test]
 fn test_servers_use_the_os_credential_store_only_when_they_opt_in() {

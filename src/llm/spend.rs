@@ -392,8 +392,8 @@ pub fn spend_path(home: &Path, cfg: &AppConfig) -> PathBuf {
         tracing::warn!("logging.spend_file refused an absolute path; using default");
         return home.join(DEFAULT_SPEND_FILE);
     }
-    // Windows `\x` and `C:x` are not absolute, yet `join` lets their root or
-    // prefix replace the home; only plain names may remain, as for audit_file.
+    // `join` lets a root or prefix component replace the home; only plain
+    // names may remain, as for audit_file.
     if Path::new(&raw)
         .components()
         .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
@@ -969,26 +969,16 @@ mod tests {
         let traversal =
             AppConfig::from_str("logging:\n  spend_file: \"../escape.jsonl\"", Path::new("config.yaml")).unwrap();
         assert_eq!(spend_path(home, &traversal), default);
-        let abs_value = if cfg!(windows) {
-            r"C:\Windows\win.ini"
-        } else {
-            "/etc/passwd"
-        };
-        let abs_yaml = format!("logging:\n  spend_file: {}", serde_json::to_string(abs_value).unwrap());
-        let absolute = AppConfig::from_str(&abs_yaml, Path::new("config.yaml")).unwrap();
+        let abs_yaml = "logging:\n  spend_file: \"/etc/passwd\"";
+        let absolute = AppConfig::from_str(abs_yaml, Path::new("config.yaml")).unwrap();
         assert_eq!(spend_path(home, &absolute), default);
-        // Root- and drive-relative values are not absolute on Windows, but
-        // joining them would leave the home (the audit_file rule refuses them);
-        // elsewhere they are ordinary names. Either way the ledger stays home.
-        // No cfg gate: pull-request CI has no Windows test leg to build one.
+        // Backslash- and drive-shaped values are ordinary names here; the
+        // ledger stays home.
         for configured in [r"\escape\spend.jsonl", "C:escape.jsonl"] {
             let yaml = format!("logging:\n  spend_file: {}", serde_json::to_string(configured).unwrap());
             let cfg = AppConfig::from_str(&yaml, Path::new("config.yaml")).unwrap();
             let resolved = spend_path(home, &cfg);
             assert!(resolved.starts_with(home), "{configured}");
-            if cfg!(windows) {
-                assert_eq!(resolved, default, "{configured}");
-            }
         }
     }
 

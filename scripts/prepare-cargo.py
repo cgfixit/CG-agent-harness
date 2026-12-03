@@ -50,11 +50,10 @@ def main():
     # rust-toolchain path must never choose code to run before confinement.
     # PATH and RUSTUP_TOOLCHAIN remain explicit operator-controlled selections.
     tool_cwd = os.path.abspath(os.sep)
-    executable = lambda name: name + (".exe" if os.name == "nt" else "")
     # Toolchain preparation is explicit: this probe cannot auto-install rustup tools.
     sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], cwd=tool_cwd, env=env, text=True).strip()).resolve(strict=True)
     for tool in ("cargo", "rustc", "rustdoc"):
-        if not (sysroot / "bin" / executable(tool)).is_file():
+        if not (sysroot / "bin" / tool).is_file():
             raise SystemExit(f"missing {tool} in selected toolchain; provision it before preparation")
     sdk_root = linker = None
     if shutil.which("xcrun"):
@@ -81,7 +80,7 @@ def main():
         # TemporaryDirectory to remove on every Python 3 version.
         stage = Path(temporary) / "snapshot"
         stage.mkdir(mode=0o700)
-        cmd = [str(sysroot / "bin" / executable("cargo")), "vendor", "--locked", "--versioned-dirs",
+        cmd = [str(sysroot / "bin" / "cargo"), "vendor", "--locked", "--versioned-dirs",
                "--manifest-path", str(repo / "Cargo.toml")]
         if not args.online:
             cmd.append("--offline")
@@ -90,7 +89,7 @@ def main():
         # MSRV fallback). Run it from tool_cwd, so no candidate .cargo/config
         # or rust-toolchain file is read, and pin the selected compiler with no
         # wrapper: the candidate cannot choose what that query executes.
-        vendor_env = dict(env, RUSTC=str(sysroot / "bin" / executable("rustc")),
+        vendor_env = dict(env, RUSTC=str(sysroot / "bin" / "rustc"),
                           RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="")
         config = subprocess.check_output(cmd, cwd=tool_cwd, env=vendor_env, text=True)
         if (repo / "Cargo.lock").read_bytes() != lock:
@@ -109,7 +108,7 @@ def main():
         (stage / "prepared.json").write_text(json.dumps({
             "lock_sha256": digest, "toolchain_root": str(sysroot),
             "runtime_roots": sorted(runtime_roots), "sdk_root": sdk_root, "linker": linker,
-            "rustc_version": subprocess.check_output([str(sysroot / "bin" / executable("rustc")), "--version"], cwd=tool_cwd, env=env, text=True).strip(),
+            "rustc_version": subprocess.check_output([str(sysroot / "bin" / "rustc"), "--version"], cwd=tool_cwd, env=env, text=True).strip(),
         }, indent=2) + "\n")
         # Destination is new and remains outside the candidate clone. stage and
         # dest share root, so publishing is one atomic rename: a killed run

@@ -118,7 +118,7 @@ fn stage(store: &StructuredMemoryStore, owner: &str) -> String {
 
 /// Hang guard for every wait below, never the property under test. The worker
 /// reaches each awaited state through several `synchronous=FULL` SQLite commits
-/// on the test's single runtime thread, which a Windows runner can stretch past
+/// on the test's single runtime thread, which a slow runner can stretch past
 /// a second. A regression shows up as a wrong order or state, not a slow wait.
 const WAIT: Duration = Duration::from_secs(30);
 

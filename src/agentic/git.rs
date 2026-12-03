@@ -41,7 +41,7 @@ pub(super) fn environment(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
     .iter()
     .filter_map(|key| std::env::var(key).ok().map(|v| (key.to_string(), v)))
     .collect();
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let null = "/dev/null";
     for (key, value) in [
         ("GIT_CONFIG_GLOBAL", null),
         ("GIT_CONFIG_SYSTEM", null),
@@ -70,7 +70,7 @@ fn raw(
     stdin: Option<&[u8]>,
 ) -> Result<Output> {
     let binary = process::which("git").ok_or_else(|| HarnessError::agentic("git executable not found on PATH"))?;
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let null = "/dev/null";
     let mut argv = vec![binary.display().to_string(), "--literal-pathspecs".into()];
     for setting in [
         format!("core.hooksPath={null}"),
@@ -258,34 +258,6 @@ pub fn require_raw_paths(worktree: &Path, paths: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Off Unix, `manifest::file_mode` reads every file as 100644, so committing over
-/// an executable or symbolic-link base entry would change its mode where the
-/// mode-blind review diff cannot show it. Refuse such paths there instead.
-pub fn require_plain_base_entries(worktree: &Path, base: &str, paths: &[String]) -> Result<()> {
-    let mut args = vec!["ls-tree", "-z", base, "--"];
-    args.extend(paths.iter().map(String::as_str));
-    let listing = checked(worktree, &args, Duration::from_secs(DEFAULT_OP_TIMEOUT_SEC), &[], None)?;
-    if !base_entries_are_plain(&listing)? {
-        return Err(HarnessError::write_refused(
-            "selected path is executable or a symbolic link in the base; this host cannot preserve its mode",
-        ));
-    }
-    Ok(())
-}
-
-/// `ls-tree -z` records are `<mode> SP <type> SP <object> TAB <path>`; a path
-/// absent from the base (a new file) has no record.
-fn base_entries_are_plain(listing: &str) -> Result<bool> {
-    let mut plain = true;
-    for record in listing.split_terminator('\0') {
-        let (mode, _) = record
-            .split_once(' ')
-            .ok_or_else(|| HarnessError::agentic("invalid Git tree listing"))?;
-        plain &= mode == "100644";
-    }
-    Ok(plain)
-}
-
 /// gh's authenticated clone still invokes Git. Drop ambient Git control variables
 /// and use an empty template with hooks disabled before any checkout occurs.
 pub fn isolate_clone_environment(env: &mut BTreeMap<String, String>, template: &Path) {
@@ -298,17 +270,14 @@ pub fn isolate_clone_environment(env: &mut BTreeMap<String, String>, template: &
     env.insert("GIT_TEMPLATE_DIR".into(), template.display().to_string());
     env.insert("GIT_CONFIG_COUNT".into(), "1".into());
     env.insert("GIT_CONFIG_KEY_0".into(), "core.hooksPath".into());
-    env.insert(
-        "GIT_CONFIG_VALUE_0".into(),
-        if cfg!(windows) { "NUL" } else { "/dev/null" }.into(),
-    );
+    env.insert("GIT_CONFIG_VALUE_0".into(), "/dev/null".into());
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn pinned_helper_requires_an_absolute_quotable_path() {
-        // temp_dir() is absolute on every platform (a drive path on Windows).
+        // temp_dir() is absolute.
         let gh = std::env::temp_dir().join("gh dir").join("gh");
         let args = super::pinned_credential_helper(&gh).unwrap();
         assert_eq!(args[..3], ["-c", "credential.helper=", "-c"]);
@@ -328,70 +297,6 @@ mod tests {
                 refused.display()
             );
         }
-    }
-
-    #[test]
-    fn base_entries_are_plain_only_for_ordinary_files() {
-        let record = |mode: &str| format!("{mode} blob 0123abcd\tpath\0");
-        assert!(
-            super::base_entries_are_plain("").unwrap(),
-            "a new path has no base entry"
-        );
-        assert!(super::base_entries_are_plain(&record("100644")).unwrap());
-        for mode in ["100755", "120000", "160000", "040000"] {
-            let listing = record("100644") + &record(mode);
-            assert!(!super::base_entries_are_plain(&listing).unwrap(), "{mode}");
-        }
-        assert!(super::base_entries_are_plain("garbage\0").is_err());
-    }
-
-    /// Real `ls-tree` over literal pathspecs: an executable or a link in the
-    /// base refuses; an ordinary file, a new path, and a glob-like name whose
-    /// pattern would match an executable neighbor do not.
-    #[test]
-    fn plain_base_entries_refuse_executables_and_links() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| -> String {
-            let out = super::raw(dir.path(), args, std::time::Duration::from_secs(30), &[], None).unwrap();
-            assert_eq!(out.status, Some(0), "git {args:?}: {}", out.stderr);
-            out.stdout.trim().to_string()
-        };
-        git(&["init", "-q", "."]);
-        std::fs::create_dir(dir.path().join("bin")).unwrap();
-        for (name, body) in [
-            ("bin/run.sh", "x\n"),
-            ("plain.txt", "y\n"),
-            ("g[x].txt", "z\n"),
-            ("gx.txt", "w\n"),
-        ] {
-            std::fs::write(dir.path().join(name), body).unwrap();
-        }
-        git(&["add", "--", "bin/run.sh", "plain.txt", "g[x].txt", "gx.txt"]);
-        git(&["update-index", "--chmod=+x", "--", "bin/run.sh", "gx.txt"]);
-        // A symbolic-link entry, whatever this host's core.symlinks says.
-        let target = git(&["hash-object", "-w", "--stdin"]);
-        git(&["update-index", "--add", "--cacheinfo", &format!("120000,{target},link")]);
-        git(&[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "commit",
-            "-qm",
-            "base",
-        ]);
-        let check = |paths: &[&str]| {
-            let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
-            super::require_plain_base_entries(dir.path(), "HEAD", &paths)
-        };
-        for refused in ["bin/run.sh", "link"] {
-            assert_eq!(
-                check(&[refused]).unwrap_err().code,
-                "AGENTIC_WRITE_REFUSED",
-                "{refused}"
-            );
-        }
-        check(&["plain.txt", "g[x].txt", "new.txt"]).unwrap();
     }
 
     /// Real `git credential fill`: without the pinned arguments Git asks the

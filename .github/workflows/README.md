@@ -6,7 +6,7 @@ Lint workflow edits with actionlint and zizmor. See [CI expectations](../../docs
 
 | File | Purpose and trigger |
 |---|---|
-| [`ci.yml`](ci.yml) | Every PR gates full Windows and MCP/credential tests through `required gate`. Code PRs also test Linux and macOS. Main pushes and releases tolerate Windows Test failures. |
+| [`ci.yml`](ci.yml) | Every PR and release tests Linux and macOS through `required gate`; docs-only PRs skip narrower code jobs. Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). |
 | [`pr-template-check.yml`](pr-template-check.yml) | PR body and base branch checks; PR open/edit/sync/reopen/ready. |
 | [`docs-impact.yml`](docs-impact.yml) | Required `docs impact` checks owning guides against the candidate diff. |
 | [`docs-impact-repair.yml`](docs-impact-repair.yml) | Repair missing guide updates on same-repository maintainer PRs (`pull_request_target`, base scripts only). |

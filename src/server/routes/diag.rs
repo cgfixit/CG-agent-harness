@@ -21,7 +21,7 @@ use crate::server::state::AppState;
 fn status_for(code: &str) -> StatusCode {
     match code {
         "DIAG_REFUSED" => StatusCode::FORBIDDEN,
-        "DIAG_DISABLED" | "DIAG_UNSUPPORTED" | "DIAG_NOTHING_TO_STAGE" => StatusCode::CONFLICT,
+        "DIAG_DISABLED" | "DIAG_NOTHING_TO_STAGE" => StatusCode::CONFLICT,
         "DIAG_NOT_FOUND" => StatusCode::NOT_FOUND,
         "DIAG_SCANNER_REFUSED" => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::BAD_REQUEST,
