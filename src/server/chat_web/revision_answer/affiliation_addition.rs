@@ -28,7 +28,7 @@ pub(super) fn affiliation_comparison(text: &str) -> bool {
     })
 }
 
-pub(super) fn notice_role(passage: &Passage) -> bool {
+pub(in crate::server::chat_web) fn notice_role(passage: &Passage) -> bool {
     let title = passage.title.trim().to_ascii_lowercase();
     [
         "correction",
