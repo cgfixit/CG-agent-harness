@@ -897,7 +897,7 @@ impl WebTool {
             .ok_or_else(|| {
                 error(
                     "WEB_GOOGLE_PERMISSION",
-                    "Public Google needs a URL rule that matches the exact search URL.",
+                    "Public Google needs a URL rule for the exact search URL or a pattern such as https://www.google.com/*.",
                 )
             })?;
         let provider = if key.trim().is_empty() {
