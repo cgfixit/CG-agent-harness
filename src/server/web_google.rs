@@ -44,10 +44,7 @@ pub(crate) const SEARCH_NOTICE: &str =
     "Search-provider listings only. Linked pages have not been fetched and require their own URL permission.";
 
 fn blocked() -> crate::common::errors::HarnessError {
-    error(
-        "WEB_GOOGLE_BLOCKED",
-        "Public Google refused or redirected the request; save a Tavily or SerpAPI key in API Keys",
-    )
+    error("WEB_GOOGLE_BLOCKED", "Public Google refused or redirected the request.")
 }
 
 /// A provider paused after it refused us, and why.
@@ -139,15 +136,15 @@ fn local_hhmm(unix: u64) -> String {
 }
 
 pub(super) fn cooldown_error(provider: &str, pause: &Pause) -> crate::common::errors::HarnessError {
-    let (label, hint) = match provider {
-        "google-public" => ("Public Google", "; a SerpAPI key in API Keys searches sooner"),
-        "tavily" => ("Tavily", ""),
-        _ => ("SerpAPI", ""),
+    let label = match provider {
+        "google-public" => "Public Google",
+        "tavily" => "Tavily",
+        _ => "SerpAPI",
     };
     error(
         "WEB_SEARCH_COOLDOWN",
         &format!(
-            "{label} search is cooling down until {} after {}; do not retry web_search before then{hint}",
+            "{label} search is cooling down until {} after {}; do not retry web_search before then.",
             local_hhmm(pause.until_unix),
             pause.code
         ),
@@ -416,13 +413,13 @@ fn public_results(
         {
             return Err(error(
                 "WEB_GOOGLE_CHALLENGE",
-                "Google requires browser interaction; save a Tavily or SerpAPI key in API Keys",
+                "Public Google requires JavaScript or CAPTCHA.",
             ));
         }
         if !lower.contains("did not match any documents") {
             return Err(error(
                 "WEB_GOOGLE_UNREADABLE",
-                "Google returned no recognizable listing; save a Tavily or SerpAPI key in API Keys",
+                "Public Google returned no recognizable result listing.",
             ));
         }
     }
@@ -726,6 +723,7 @@ impl WebTool {
         self.gate_tool("web_search", &[query.into()], enabled, audit)?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(self.limits.request_seconds);
         let mut fallback_from: Vec<&str> = Vec::new();
+        let mut capped_providers = Vec::new();
         for (index, hop) in hops.iter().copied().enumerate() {
             self.check_enabled()?;
             let next = hops.get(index + 1).copied();
@@ -812,8 +810,35 @@ impl WebTool {
                             "to":next.name(),"code":failure.code,
                             "dns_block":failure.details["dns_block"] == true}));
                         fallback_from.push(hop.name());
+                        if failure.is(super::web_units::SEARCH_DAILY_CAP) {
+                            capped_providers.push(if hop == Hop::Tavily { "Tavily" } else { "SerpAPI" });
+                        }
                     }
-                    _ => return Err(failure),
+                    _ => {
+                        let mut failure = failure;
+                        if hop == Hop::GooglePublic
+                            && matches!(
+                                failure.code.as_str(),
+                                "WEB_GOOGLE_BLOCKED"
+                                    | "WEB_GOOGLE_CHALLENGE"
+                                    | "WEB_GOOGLE_UNREADABLE"
+                                    | "WEB_GOOGLE_PERMISSION"
+                                    | "WEB_SEARCH_COOLDOWN"
+                            )
+                        {
+                            if !capped_providers.is_empty() {
+                                failure.message.push_str(&format!(
+                                    " The Harness daily search limit was reached for {}. It resets at 00:00 UTC.",
+                                    capped_providers.join(" and ")
+                                ));
+                            } else if self.search_provider == SearchProvider::Auto && !keyed && !tavily_keyed {
+                                failure
+                                    .message
+                                    .push_str(" You can save a Tavily or SerpAPI key in API Keys.");
+                            }
+                        }
+                        return Err(failure);
+                    }
                 },
             }
         }
@@ -872,7 +897,7 @@ impl WebTool {
             .ok_or_else(|| {
                 error(
                     "WEB_GOOGLE_PERMISSION",
-                    "allow https://www.google.com/* or the exact Google search URL first",
+                    "Public Google needs a URL rule for the exact search URL or a pattern such as https://www.google.com/*.",
                 )
             })?;
         let provider = if key.trim().is_empty() {
@@ -1609,6 +1634,10 @@ mod tests {
         }
 
         pub(super) async fn google() -> Fixture {
+            google_html("<a href='/url?q=https%3A%2F%2Fveeam.com%2Fpublic'><h3>Public row</h3></a>").await
+        }
+
+        pub(super) async fn google_html(body: &'static str) -> Fixture {
             let hits = Arc::new(AtomicUsize::new(0));
             let h = hits.clone();
             let router = Router::new().route(
@@ -1617,7 +1646,7 @@ mod tests {
                     let h = h.clone();
                     async move {
                         h.fetch_add(1, Ordering::SeqCst);
-                        "<a href='/url?q=https%3A%2F%2Fveeam.com%2Fpublic'><h3>Public row</h3></a>"
+                        body
                     }
                 }),
             );
@@ -1804,6 +1833,39 @@ mod tests {
             alone.search("veeam five").await.unwrap_err().code,
             "WEB_SEARCH_DAILY_CAP"
         );
+    }
+
+    #[tokio::test]
+    async fn public_google_failure_explains_which_daily_caps_preceded_it() {
+        let tv = chain::tavily().await;
+        let serp = chain::serpapi().await;
+        let google = chain::google_html("<html>Enable JavaScript to continue</html>").await;
+        let yaml = "web: {request_seconds: 10, search_cooldown_public_sec: 600, search: {provider: auto, \
+                    fallback_to_serpapi: true, fallback_to_public_google: true, \
+                    tavily_units_per_day: 1, serpapi_units_per_day: 1}}";
+        let chain = chain::Chain::new(yaml, "good", &serp, Some(&google))
+            .await
+            .with_tavily("good", &tv);
+        assert_eq!(chain.search("one").await.unwrap()["provider"], "tavily");
+        assert_eq!(chain.search("two").await.unwrap()["provider"], "google-serpapi");
+        for (query, code) in [("three", "WEB_GOOGLE_CHALLENGE"), ("four", "WEB_SEARCH_COOLDOWN")] {
+            let failure = chain.search(query).await.unwrap_err();
+            assert_eq!(failure.code, code);
+            assert!(failure
+                .message
+                .contains("daily search limit was reached for Tavily and SerpAPI."));
+            assert!(failure.message.contains("00:00 UTC"));
+            assert!(!failure.message.contains("API Keys"));
+        }
+        let hits = |fixture: &chain::Fixture| fixture.hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!((hits(&tv), hits(&serp), hits(&google)), (1, 1, 1));
+
+        let keyless = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, Some(&google)).await;
+        let failure = keyless.search("five").await.unwrap_err();
+        assert_eq!(failure.code, "WEB_GOOGLE_CHALLENGE");
+        assert!(failure.message.contains("save a Tavily or SerpAPI key in API Keys."));
+        assert!(!failure.message.contains("daily search limit"));
+        assert_eq!((hits(&tv), hits(&serp), hits(&google)), (1, 1, 2));
     }
 
     #[tokio::test]

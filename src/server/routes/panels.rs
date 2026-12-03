@@ -136,17 +136,14 @@ fn web_err(e: &HarnessError) -> ApiError {
         "WEB_POLICY_INVALID" => "Invalid URL rule, group or seed, or a saved policy over web.max_rules. Each seed must be inside a requested rule; the entire grant was refused. After lowering web.max_rules, raise it again and restart, then /web deny extra rules.",
         "WEB_ALLOWLIST_FULL" => "The shared allowlist is at its rule cap (web.max_rules, restart-only); the entire grant was refused. Remove unused rules with /web deny, or raise web.max_rules in config.yaml and restart.",
         "WEB_DISABLED" => "Web access is disabled for this home. An administrator can enable it with /web on; URL permission is still required.",
-        "WEB_GOOGLE_PERMISSION" => "Configure a Google results (SerpAPI) key in API Keys; it needs no URL grant. Otherwise an administrator can allow https://www.google.com/* for public Google, which may answer with a challenge. Exact homepage grants do not permit search URLs.",
-        "WEB_GOOGLE_BLOCKED" => "Public Google refused or redirected the request. Save a Tavily or SerpAPI key in API Keys, then retry.",
-        "WEB_GOOGLE_CHALLENGE" => "Public Google requires JavaScript or CAPTCHA. Save a Tavily or Google results (SerpAPI) key in API Keys, then retry.",
-        "WEB_GOOGLE_UNREADABLE" => "Google returned no recognizable result listing. Save a Tavily or SerpAPI key in API Keys, then retry.",
+        // These messages are constructed by the search router from fixed text, hop names and the local cooldown.
+        "WEB_GOOGLE_PERMISSION" | "WEB_GOOGLE_BLOCKED" | "WEB_GOOGLE_CHALLENGE" | "WEB_GOOGLE_UNREADABLE"
+        | "WEB_SEARCH_COOLDOWN" => &e.message,
         "WEB_SEARCH_KEY_REJECTED" => "The configured SerpAPI or Tavily key was rejected. Check API Keys; no fallback was attempted.",
         "WEB_SEARCH_QUOTA" => "SerpAPI or Tavily quota or rate limit reached, and no enabled fallback hop answered.",
         "WEB_SEARCH_PROVIDER" => "The search provider could not be reached or returned an error, and no enabled fallback hop answered (web.search.fallback_*). Nothing was fabricated; retry in a moment.",
         "WEB_SEARCH_PACED" => "Public Google searches stay at least 3 seconds apart, and the next one could not start within web.request_seconds. Wait a moment, then retry.",
         "WEB_SEARCH_KEY_MISSING" => "web.search.provider names a keyed provider (serpapi or tavily) whose key is not active. Add it in API Keys, or set web.search.provider to auto and restart.",
-        // Harness-built text naming the provider and the local end time; never upstream content.
-        "WEB_SEARCH_COOLDOWN" => &e.message,
         "WEB_RULE_UNKNOWN" => "No rule has that ID or pattern, so nothing was removed. /web status lists rule IDs and patterns; www and apex hosts, and patterns with and without /*, are different rules.",
         "WEB_NO_LAST" => "No saved extract yet. Run /web fetch URL or /web pages <query> first, then /web inject.",
         "WEB_DNS" => "The host did not resolve to a usable public address. Check the exact host (www and apex are distinct).",
