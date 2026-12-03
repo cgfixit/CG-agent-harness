@@ -755,7 +755,10 @@ fn charge_attempt(
     use super::web_run_budget::Attempt;
     let (attempt, limits) = (Attempt::of(name), web.limits.run_limits);
     let charged = match run_id {
-        Some(id) => state.loops.charge_web_attempt(owner, id, goal, attempt, limits),
+        Some(id) => state
+            .loops
+            .charge_web_attempt(owner, id, goal, attempt, limits)
+            .map(|spend| *turn_spend = spend),
         None => turn_spend.charge(attempt, limits),
     };
     if let Err(refused) = &charged {
@@ -879,7 +882,7 @@ async fn run_inner(
     let mut searches = std::collections::BTreeMap::new();
     let mut fetch_retries = web.limits.typed_selection.then(fetch_retry::RefusedQueries::default);
     let mut used_calls = 0;
-    // `web.run_limits` spent by this turn when it is not a server-run loop's.
+    // Current turn spend, or the last authoritative snapshot charged to this loop run.
     let mut turn_spend = super::web_run_budget::RunSpend::default();
     // Set by a `web_select` `insufficient_signal`; ends web use after the batch.
     let mut insufficient_signal = false;
@@ -1652,7 +1655,7 @@ async fn run_inner(
                 "refused":calls.len() - affordable,"loop_turn":loop_turn}));
         }
         let mut batch_ok = 0usize;
-        let mut review_listing = false;
+        let mut review_listing = None;
         for (index, call) in calls.iter().enumerate() {
             let id = call["id"]
                 .as_str()
@@ -1685,9 +1688,8 @@ async fn run_inner(
             authorize_turn(state, owner, sign_in)?;
             // A sibling formulated before this listing arrives is deferred
             // before dispatch. It still uses its slot in the model's tool batch.
-            if review_listing && name == "web_search" {
+            if let Some(message) = review_listing.filter(|_| name == "web_search") {
                 let code = "WEB_SEARCH_REVIEW_LISTING";
-                let message = super::web_select::REVIEW_LISTING;
                 events.push(json!({"tool":name,"ok":false,"target":tool_argv(name, args).first(),
                     "args":tool_args_record(name, args),"code":code,"message":message}));
                 messages.push(tool_message(id, &json!({"error":code,"message":message}))?);
@@ -1970,7 +1972,20 @@ async fn run_inner(
                         // needs the URL policy or a grant. Only the rows the
                         // model was handed, after sizing.
                         given.extend(listed_urls(&result));
-                        review_listing |= run_evidence.candidates.remember(&result);
+                        if web.limits.typed_selection && run_evidence.candidates.remember(&result) {
+                            use super::web_run_budget::Attempt;
+                            let limits = web.limits.run_limits;
+                            let guidance = if turn_spend.is_spent(Attempt::Search, limits)
+                                && !turn_spend.is_spent(Attempt::Read, limits)
+                            {
+                                // This shorter cue preserves the fitted rows and their IDs.
+                                result["next_step"] = json!(super::web_select::SEARCHES_SPENT);
+                                super::web_select::SEARCHES_SPENT
+                            } else {
+                                super::web_select::REVIEW_LISTING
+                            };
+                            review_listing = Some(guidance);
+                        }
                     }
                     if name == "web_search" && web.grants_search_results() {
                         // Only the rows the model was handed, after sizing.
