@@ -232,6 +232,8 @@ matches the pinned request. `compaction.summary_max_tokens` ships 2048 (768 if
 absent). Summary failures preserve history and calibration.
 Within-budget uncompacted fallback reports `compaction_skipped`.
 
+Historical source notes display earlier assistant wording. Removing the ledger entry or blocking its URL suppresses display. Viewing grants no read authority.
+
 The hard limit reserves one reply for resolved Ollama with explicit
 `reasoning_effort: none` and two otherwise. Counting includes dynamic turn
 context and restored web evidence. An unfit prompt returns 422

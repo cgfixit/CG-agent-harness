@@ -498,20 +498,34 @@ pub async fn get_session(
     let read_state = Arc::clone(&state);
     // The session read and the attachment lookup both block (the store mutex
     // is held across an upload's fsyncs): one hop off the async workers.
-    let (session, live_attachment_pins) = super::structured_memory::off_worker(move || {
+    let (session, live_attachment_pins, messages) = super::structured_memory::off_worker(move || {
         let session = read_state.store.for_owner(&read_owner).get(&session_id)?;
         let pinned = session.pinned_ids_for(&read_owner);
         let live_blobs = read_state.attachments.owned_blobs(&read_owner, &pinned);
         let live = pinned.iter().filter(|id| live_blobs.contains_key(*id)).count();
-        Ok::<_, crate::common::errors::HarnessError>((session, live))
+        let historical =
+            crate::server::compaction::historical_note::HistoricalNote::from_session(&session, &read_owner, || {
+                read_state.web.policy().ok()
+            });
+        let mut messages = Vec::with_capacity(session.messages.len());
+        let slot = crate::server::compaction::summary_slot(&session.messages);
+        let mut previous = None;
+        for (index, message) in session.messages.iter().enumerate() {
+            let mut item = json!({"role": message.role, "content": message.text, "ts": message.ts});
+            if slot.is_some_and(|i| index > i) && message.role == "assistant" {
+                if let Some(excerpt) =
+                    previous.and_then(|q| historical.as_ref()?.for_reply(q, &message.text, &session.goal))
+                {
+                    item["historical_source_note"] = json!(excerpt);
+                }
+            }
+            previous = (message.role == "user").then_some(message.text.as_str());
+            messages.push(item);
+        }
+        Ok::<_, crate::common::errors::HarnessError>((session, live, messages))
     })
     .await
     .map_err(|e| ApiError::from_err(session_status(&e), &e))?;
-    let messages: Vec<Value> = session
-        .messages
-        .iter()
-        .map(|m| json!({"role": m.role, "content": m.text, "ts": m.ts}))
-        .collect();
     let mut out = session.summary();
     out["messages"] = json!(messages);
     out["prompt_history"] = json!(session.prompt_history);
@@ -2246,7 +2260,13 @@ pub(crate) async fn chat_inner(
                             "reason": "account_revoked",
                         }));
                     }
-                    (updated, owner_live)
+                    let historical_source_note = if owner_live {
+                        crate::server::compaction::historical_note::HistoricalNote::from_session(&updated, &owner, || state.web.policy().ok())
+                            .and_then(|note| note.for_reply(&user_text, &assistant_text, &updated.goal).map(str::to_owned))
+                    } else {
+                        None
+                    };
+                    (updated, owner_live, historical_source_note)
                 });
             (gate, written)
         }
@@ -2263,7 +2283,7 @@ pub(crate) async fn chat_inner(
     if let Some(spend) = cloud_spend {
         spend.landed().await;
     }
-    let (updated, owner_live) = written.map_err(|e| ApiError::from_err(StatusCode::BAD_GATEWAY, &e))?;
+    let (updated, owner_live, historical_source_note) = written.map_err(|e| ApiError::from_err(StatusCode::BAD_GATEWAY, &e))?;
     if !owner_live {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -2317,6 +2337,7 @@ pub(crate) async fn chat_inner(
     Ok(Json(json!({
         "session_id": session.session_id,
         "reply": reply.body_text,
+        "historical_source_note": historical_source_note,
         "web_tools": web_tools,
         "model": reply.model,
         "usage": {"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens},
