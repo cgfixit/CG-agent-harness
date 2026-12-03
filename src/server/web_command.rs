@@ -199,7 +199,7 @@ pub fn parse(sub: Option<&str>, raw: &str) -> Result<WebCommand, String> {
                 "--group" => matches!(action, "allow" | "check" | "fetch" | "search" | "pages" | "research"),
                 "--seed" => action == "allow",
                 "--url" => action == "research",
-                "--count" | "--engine" => action == "search",
+                "--count" | "--engine" => matches!(action, "search" | "research"),
                 "--crawl" => action == "fetch",
                 _ => false,
             };
@@ -212,7 +212,7 @@ pub fn parse(sub: Option<&str>, raw: &str) -> Result<WebCommand, String> {
                         "it accepts --count, --engine and --group; put -- before query words that start with --"
                     }
                     "pages" => "it accepts --group; put -- before query words that start with --",
-                    "research" => "it accepts --group and --url; put -- before question words that start with --",
+                    "research" => "it accepts --group, --url and --engine provider; put -- before question words that start with --",
                     "deny" => "deny takes one rule ID or pattern, with no flags",
                     "block" => "block takes 1–32 URL patterns or hosts, with no flags",
                     "unblock" => "unblock takes one blocked rule ID, pattern or host, with no flags",
@@ -254,10 +254,22 @@ pub fn parse(sub: Option<&str>, raw: &str) -> Result<WebCommand, String> {
                             .ok_or("--count must be 1–10.")?,
                     )
                 }
-                "--engine" if engine.is_none() && matches!(value.to_ascii_lowercase().as_str(), "google" | "pages") => {
-                    engine = Some(value.to_ascii_lowercase())
+                "--engine" => {
+                    let value = value.to_ascii_lowercase();
+                    let allowed = if action == "research" {
+                        matches!(value.as_str(), "pages" | "provider")
+                    } else {
+                        matches!(value.as_str(), "google" | "pages")
+                    };
+                    if !allowed || engine.replace(value).is_some() {
+                        return Err(if action == "research" {
+                            "Invalid or duplicate --engine; use pages or provider."
+                        } else {
+                            "Invalid or duplicate --engine; use google or pages."
+                        }
+                        .into());
+                    }
                 }
-                "--engine" => return Err("Invalid or duplicate --engine; use google or pages.".into()),
                 _ => return Err(format!("Invalid or duplicate {flag}.")),
             }
         } else {
@@ -427,6 +439,12 @@ pub fn parse(sub: Option<&str>, raw: &str) -> Result<WebCommand, String> {
                 return Err(
                     "A source group selects permitted pages; it cannot be combined with --engine google.".into(),
                 );
+            }
+            if engine == "provider" && (!urls.is_empty() || query.chars().count() > super::schemas::MAX_WEB_QUERY_LEN) {
+                return Err("Provider research needs a short query and uses no --url seeds.".into());
+            }
+            if action == "research" && engine != "provider" && count.is_some() {
+                return Err("--count for research requires --engine provider.".into());
             }
             let mut body = json!({"query":query,"group":group,"engine":engine,"count":count.unwrap_or(5)});
             if action == "research" {

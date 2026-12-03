@@ -10,9 +10,12 @@ use tokio::sync::OwnedSemaphorePermit;
 use tokio_util::sync::CancellationToken;
 
 use super::compaction::estimate_tokens;
+use super::schemas::{ResearchEngine, WebResearchRequest};
 use super::state::AppState;
-use super::web_index::{Coverage, Passage};
+use super::web_index::{Coverage, ExactReadScope, Passage};
 use super::web_policy::{error, valid_group};
+use super::web_run_budget::{Attempt, RunLimits, RunSpend};
+use super::web_search::WebTool;
 use crate::common::authz::Capability;
 use crate::common::errors::Result;
 use crate::llm::openai_chat::ChatMessage;
@@ -180,13 +183,7 @@ impl ResearchJobs {
 /// this returns, so they still refuse synchronously; once the run holds its
 /// lease and gates, the job is recorded and its id returned. A supervising task
 /// records the outcome even if the run's own task panics.
-pub async fn start_job(
-    state: Arc<AppState>,
-    owner: String,
-    question: String,
-    group: Option<String>,
-    starts: Vec<String>,
-) -> Result<Value> {
+pub async fn start_job(state: Arc<AppState>, owner: String, input: WebResearchRequest) -> Result<Value> {
     let jobs = state.web.research_jobs.clone();
     let job_id = crate::common::random_hex(16);
     let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
@@ -199,7 +196,7 @@ pub async fn start_job(
             ResearchJob {
                 job_id: job_id.clone(),
                 owner: owner.clone(),
-                question: question.clone(),
+                question: input.query.clone(),
                 status: JOB_RUNNING,
                 created_at: crate::common::now_ts(),
                 finished_at: None,
@@ -215,8 +212,7 @@ pub async fn start_job(
     };
     let id = job_id.clone();
     tokio::spawn(async move {
-        let run =
-            tokio::spawn(async move { run_with(state, &owner, &question, group.as_deref(), &starts, on_start).await });
+        let run = tokio::spawn(async move { run_with(state, &owner, &input, on_start).await });
         let outcome = run
             .await
             .unwrap_or_else(|_| Err(error("WEB_RESEARCH_FAILED", "the research task ended unexpectedly")));
@@ -674,7 +670,86 @@ pub async fn run_from(
     group: Option<&str>,
     starts: &[String],
 ) -> Result<Value> {
-    run_with(state, owner, question, group, starts, || {}).await
+    let input = WebResearchRequest {
+        query: question.into(),
+        group: group.map(str::to_owned),
+        urls: starts.to_vec(),
+        engine: None,
+        count: 5,
+    };
+    run_request(state, owner, &input).await
+}
+
+pub async fn run_request(state: Arc<AppState>, owner: &str, input: &WebResearchRequest) -> Result<Value> {
+    run_with(state, owner, input, || {}).await
+}
+
+async fn discover_provider(
+    state: &AppState,
+    web: &WebTool,
+    owner: &str,
+    guard: &OwnedSemaphorePermit,
+    input: &WebResearchRequest,
+    deadline: tokio::time::Instant,
+) -> Result<Coverage> {
+    // The explicit request sends one query. The listing count is
+    // never permission, and the read ceiling also applies to failed reads.
+    let start = tokio::time::Instant::now();
+    let local_cap = web.limits.pages as u64;
+    let read_cap = match web.limits.run_limits.reads {
+        0 => local_cap,
+        configured => configured.min(local_cap),
+    };
+    let limits = RunLimits {
+        searches: 1,
+        reads: read_cap,
+    };
+    let mut spend = RunSpend::default();
+    authorize_owner(state, owner)?;
+    spend.charge(Attempt::Search, limits)?;
+    state
+        .audit
+        .log(json!({"event":"web_research_attempt","owner_id":owner,"kind":"search","count":spend.searches}));
+    let listing = web
+        .research_provider_search(guard, &input.query, input.count, &state.audit)
+        .await?;
+    let group = input.group.as_deref();
+    let current = web.policy_off_worker().await?;
+    authorize_owner(state, owner)?;
+    let mut seen = BTreeSet::new();
+    let urls: Vec<_> = listing["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| current.authorize(row["url"].as_str()?, group).ok())
+        .map(|url| url.to_string())
+        .filter(|url| seen.insert(url.clone()))
+        .take(read_cap as usize)
+        .collect();
+    if !urls.is_empty() {
+        web.gate_tool("web_fetch", &urls, true, &state.audit)?;
+    }
+    let scope = ExactReadScope {
+        urls: &urls,
+        group,
+        deadline,
+        audit: &state.audit,
+    };
+    let (_, mut coverage) = web
+        .read_exact_pages(guard, scope, || {
+            authorize_owner(state, owner)?;
+            spend.charge(Attempt::Read, limits)?;
+            state
+                .audit
+                .log(json!({"event":"web_research_attempt","owner_id":owner,"kind":"read","count":spend.reads}));
+            Ok(())
+        })
+        .await?;
+    if urls.is_empty() {
+        coverage.skipped.push(json!({"code":"WEB_NO_PERMITTED_SEARCH_RESULTS"}));
+    }
+    coverage.elapsed_ms = start.elapsed().as_millis();
+    Ok(coverage)
 }
 
 /// The research run. `on_start` fires once it holds the lease and both gates,
@@ -682,11 +757,11 @@ pub async fn run_from(
 async fn run_with(
     state: Arc<AppState>,
     owner: &str,
-    question: &str,
-    group: Option<&str>,
-    starts: &[String],
+    input: &WebResearchRequest,
     on_start: impl FnOnce(),
 ) -> Result<Value> {
+    let (question, group, starts) = (input.query.as_str(), input.group.as_deref(), &input.urls);
+    let provider = input.engine == Some(ResearchEngine::Provider);
     if question.trim().is_empty()
         || question.chars().count() > super::schemas::MAX_WEB_RESEARCH_QUESTION_LEN
         || group.is_some_and(|g| !valid_group(g))
@@ -780,8 +855,13 @@ async fn run_with(
         // An explicit research request refreshes discovery even if two cached
         // passages happen to match. Cached snippets do not prove site coverage.
         authorize_owner(&state, owner)?;
-        coverage = web.discover_from(group, starts).await?;
-        let selected_urls = (!starts.is_empty()).then(|| coverage.searched.clone());
+        coverage = if provider {
+            let deadline = discovery_deadline.min(start + Duration::from_secs(web.limits.run_seconds));
+            discover_provider(&state, &web, owner, &guard, input, deadline).await?
+        } else {
+            web.discover_from(group, starts).await?
+        };
+        let selected_urls = (provider || !starts.is_empty()).then(|| coverage.searched.clone());
         evidence = lookup(
             web.clone(),
             guard.clone(),

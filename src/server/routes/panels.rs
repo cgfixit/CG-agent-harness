@@ -522,14 +522,7 @@ pub async fn web_forget(
 pub async fn web_research(State(state): State<Arc<AppState>>, req: Request<Body>) -> ApiResult<Json<Value>> {
     let owner = super::auth::web_owner(&state, &req)?;
     let ValidJson(body) = ValidJson::<WebResearchRequest>::from_request(req, &()).await?;
-    if body.engine.as_deref().is_some_and(|v| v != "pages") {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "WEB_BAD_QUERY",
-            "Dedicated research uses permitted pages",
-        ));
-    }
-    crate::server::web_research::run_from(state, &owner, &body.query, body.group.as_deref(), &body.urls)
+    crate::server::web_research::run_request(state, &owner, &body)
         .await
         .map(Json)
         .map_err(|e| web_err(&e))
@@ -544,14 +537,7 @@ pub async fn web_research_job_start(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let owner = super::auth::web_owner(&state, &req)?;
     let ValidJson(body) = ValidJson::<WebResearchRequest>::from_request(req, &()).await?;
-    if body.engine.as_deref().is_some_and(|v| v != "pages") {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "WEB_BAD_QUERY",
-            "Dedicated research uses permitted pages",
-        ));
-    }
-    crate::server::web_research::start_job(state, owner, body.query, body.group, body.urls)
+    crate::server::web_research::start_job(state, owner, body)
         .await
         .map(|job| (StatusCode::ACCEPTED, Json(job)))
         .map_err(|e| web_err(&e))

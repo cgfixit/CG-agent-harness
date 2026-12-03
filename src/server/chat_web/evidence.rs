@@ -171,6 +171,7 @@ pub(super) struct Comparison<'a> {
     publication_notice: bool,
     disclosure: bool,
     issue_date: bool,
+    original_funder_role: bool,
 }
 
 impl<'a> Comparison<'a> {
@@ -201,6 +202,15 @@ impl<'a> Comparison<'a> {
             publication_notice,
             disclosure: super::revision_answer::requests_disclosure(goal),
             issue_date: publication_notice && event.is_none() && ISSUE_DATE_REQUEST.is_match(&lower),
+            original_funder_role: publication_notice
+                && event.is_none()
+                && lower.contains("original")
+                && lower
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .any(|word| matches!(word, "funder" | "funders"))
+                && lower
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .any(|word| matches!(word, "role" | "roles")),
         })
     }
 }
@@ -483,6 +493,48 @@ fn include_disclosure_sentence(selected: &mut Vec<Passage>, text: &str, availabl
     }
 }
 
+// Journal disclosures sometimes state the funding source and its exact role
+// in one paragraph far from the front-matter competing-interests declaration.
+fn retain_original_funder_role(selected: &mut Vec<Passage>, text: &str, available: &[Passage], reserved: usize) {
+    if available.first().is_none_or(super::revision_answer::notice_role) {
+        return;
+    }
+    static DECLARATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?im)^[ \t]*(?:Funding:[ \t]*)?Funding for (?:this|the) (?:study|research|work) [^\r\n]+?\.[ \t]+(?:The )?funders? had no role in [^\r\n]+\.",
+        )
+        .expect("original journal funding declaration")
+    });
+    let mut matches = DECLARATION.find_iter(text);
+    let Some(declaration) = matches.next().filter(|_| matches.next().is_none()) else {
+        return;
+    };
+    let start = declaration.start();
+    let end = declaration.end();
+    let covers = |p: &Passage| p.start <= start && end <= p.end;
+    if selected.iter().any(covers) {
+        return;
+    }
+    let Some(passage) = available
+        .iter()
+        .find(|p| covers(p))
+        .cloned()
+        .or_else(|| sentence_passage(text, available, start, end))
+    else {
+        return;
+    };
+    if selected.len() < 3 {
+        selected.push(passage);
+    } else if let Some(slot) = selected
+        .iter_mut()
+        .skip(reserved.max(1))
+        .rev()
+        .find(|p| !p.text.to_ascii_lowercase().contains("competing interests"))
+    {
+        *slot = passage;
+    }
+}
+
 pub(super) async fn read<'a>(
     web: &WebTool,
     url: &str,
@@ -531,6 +583,7 @@ pub(super) async fn read<'a>(
     let question = query.focus.to_owned();
     let comparison = query.comparison.is_some();
     let wants_issue_date = query.comparison.is_some_and(|c| c.issue_date);
+    let wants_funder_role = query.comparison.is_some_and(|c| c.original_funder_role);
     let disclosure = query
         .comparison
         .is_some_and(|c| c.publication_notice && c.disclosure && c.event.is_none());
@@ -593,6 +646,14 @@ pub(super) async fn read<'a>(
                         reserved,
                     );
                 }
+            }
+            if wants_funder_role {
+                retain_original_funder_role(
+                    &mut selected,
+                    &selected_page.text,
+                    available.as_deref().unwrap_or_default(),
+                    reserved,
+                );
             }
             checkpoint()?;
             Ok(selected)
@@ -728,6 +789,61 @@ mod tests {
         ] {
             assert!(journal_issue_line(&text).is_none());
         }
+    }
+
+    #[test]
+    fn requested_original_funder_role_uses_one_slot_and_preserves_competing_interests() {
+        let declaration = "Funding for this study was awarded by the city's research fund. The funders had no role in study design or publication.";
+        let text = [
+            revision_chunk("Published online June 2, 2020.", "\n"),
+            revision_chunk("Methods and equipment appear in this section.", "\n"),
+            revision_chunk("The authors declared that no competing interests exist.", "\n"),
+            revision_chunk("The reference list includes a separate paper's funder role.", "\n"),
+            revision_chunk(declaration, "\n"),
+        ]
+        .concat();
+        let policy = crate::server::web_policy::Policy::empty();
+        let mut page = revision_page("https://example.com/original", text.clone());
+        page.title = "A journal article".into();
+        let all = passages(&page, &policy);
+        let mut selected = all[..3].to_vec();
+        let old = selected.clone();
+        retain_original_funder_role(&mut selected, &text, &all, 1);
+        assert_eq!(selected.len(), 3);
+        assert_eq!(selected[0].id, old[0].id);
+        assert_eq!(selected[2].id, old[2].id);
+        assert!(selected[1].text.contains(declaration));
+        assert_eq!(&text[selected[1].start..selected[1].end], selected[1].text);
+        assert_eq!(selected[1].url, page.url);
+        assert_eq!(selected[1].content_hash, page.content_hash);
+
+        page.title = "Correction: a different journal article".into();
+        let notice = passages(&page, &policy);
+        let mut selected = notice[..3].to_vec();
+        retain_original_funder_role(&mut selected, &text, &notice, 1);
+        assert_eq!(
+            selected[1].id, notice[1].id,
+            "quoted old wording in a notice stays outside this rule"
+        );
+
+        page.title = "A journal article".into();
+        let ambiguous = format!("{text}\n{declaration}");
+        let mut selected = old.clone();
+        retain_original_funder_role(&mut selected, &ambiguous, &all, 1);
+        assert_eq!(selected[1].id, old[1].id, "multiple declarations remain ambiguous");
+
+        assert!(
+            Comparison::for_goal(
+                "What did the original say about the funder and its role, and what did the correction say?"
+            )
+            .unwrap()
+            .original_funder_role
+        );
+        assert!(
+            !Comparison::for_goal("How did the correction describe the role of its funder?")
+                .unwrap()
+                .original_funder_role
+        );
     }
 
     #[tokio::test]

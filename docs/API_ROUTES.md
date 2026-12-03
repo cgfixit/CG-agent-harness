@@ -88,8 +88,8 @@ See [memory confirmations](STRUCTURED_MEMORY.md#http-surfaces).
 | GET, POST | `/api/web` | Status/toggle |
 | POST | `/api/web/allow`, `/api/web/deny`, `/api/web/mode`, `/api/web/block`, `/api/web/unblock` | URL policy |
 | POST | `/api/web/check`, `/api/web/fetch`, `/api/web/search` | Check, read, search |
-| POST | `/api/web/research`, `/api/web/research/cancel` | Research/cancel |
-| GET, POST | `/api/web/research/jobs` | List/start detached work |
+| POST | `/api/web/research`, `/api/web/research/cancel` | Research/cancel. `engine: "provider"` opts into provider discovery. |
+| GET, POST | `/api/web/research/jobs` | List/start detached research with the same request fields |
 | GET | `/api/web/research/jobs/{job_id}` | Owned job |
 | POST | `/api/web/inject`, `/api/web/forget` | Stage/drop extract |
 

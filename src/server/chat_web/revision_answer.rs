@@ -2,6 +2,7 @@ mod affiliation_addition;
 mod disclosure;
 mod journal_notice;
 
+pub(super) use affiliation_addition::notice_role;
 use affiliation_addition::{affiliation_comparison, reported_addition};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;

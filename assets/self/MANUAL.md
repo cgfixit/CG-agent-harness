@@ -184,7 +184,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
 - `/web cancel`, `/web fetch <URL> [URL ...] [--group name] [--crawl]`, `/web forget`, `/web inject`: Cancel research, fetch, drop or select extract.
 - `/web job [id]`, `/web jobs`: Inspect owned detached research.
-- `/web pages [--group name] <query>`, `/web research [--group name] [--url URL ...] <question>`: Search or research permitted pages.
+- `/web pages [--group name] <query>`, `/web research [--group name] [--url URL ...] <question>`: Search or research permitted pages. `--engine provider` uses a provider query instead of URL seeds.
 - `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group selects permitted-page search
 
 ## api: registered routes
@@ -249,13 +249,13 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - GET, POST `/api/web`: Status/toggle
 - POST `/api/web/allow`, `/api/web/deny`, `/api/web/mode`, `/api/web/block`, `/api/web/unblock`: URL policy
 - POST `/api/web/check`, `/api/web/fetch`, `/api/web/search`: Check, read, search
-- POST `/api/web/research`, `/api/web/research/cancel`: Research/cancel
-- GET, POST `/api/web/research/jobs`: List/start detached work
+- POST `/api/web/research`, `/api/web/research/cancel`: Research/cancel. `engine: "provider"` opts into provider discovery.
+- GET, POST `/api/web/research/jobs`: List/start detached research with the same request fields
 - GET `/api/web/research/jobs/{job_id}`: Owned job
-- POST `/api/web/inject`, `/api/web/forget`: Stage/drop extract
 
 ## api: registered routes (part 5)
 
+- POST `/api/web/inject`, `/api/web/forget`: Stage/drop extract
 - POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins}`, sync/detached
 - GET `/api/browser/jobs/{job_id}`: Report or pending request
 - POST `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny`: Stop/deny
@@ -268,11 +268,11 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - GET `/api/agent/jobs/{job_id}`, `/api/agent/schedules/{schedule_id}`: Owned status
 - POST `/api/agent/jobs/{job_id}/cancel`, `/api/agent/schedules/{schedule_id}/cancel`, `/api/agent/schedules/preview`: Cancel job/schedule, preview schedule
 - GET `/api/agent/runs`, `/api/agent/runs/{run_id}`: Retained runs, diff
-- POST `/api/agent/runs/{run_id}/decision`, `/api/agent/runs/{run_id}/push`, `/api/agent/runs/{run_id}/publish`, `/api/agent/runs/{run_id}/discard`: Decide, push, draft, discard
-- GET `/api/notifications`: Owned delivery metadata
 
 ## api: registered routes (part 6)
 
+- POST `/api/agent/runs/{run_id}/decision`, `/api/agent/runs/{run_id}/push`, `/api/agent/runs/{run_id}/publish`, `/api/agent/runs/{run_id}/discard`: Decide, push, draft, discard
+- GET `/api/notifications`: Owned delivery metadata
 - POST `/api/notifications/{delivery_id}/replay`: Admin replay only
 
 ## troubleshooting: symptom to fix

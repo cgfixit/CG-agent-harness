@@ -633,6 +633,9 @@ dialog p { margin-bottom:12px; }
   @media (prefers-reduced-motion: reduce) {
     * { transition-duration: 0.01ms !important; }
   }
+.historical-source-note { margin-top: .75rem; padding-inline-start: .75rem; border-inline-start: 2px solid currentColor; }
+.historical-source-note small { display: block; margin: .2rem 0 .45rem; }
+.historical-source-note div { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -1287,7 +1290,22 @@ function errorCopy(e, raw) {
   return { title: "That didn't work", action: '' };
 }
 const user  = t      => addMsg('user',  'you', t);
-const agent = (t, m) => addMsg('agent', 'CG Agent Harness', t, m);
+const agent = (text, meta, historicalNote) => {
+  const row = addMsg('agent', 'CG Agent Harness', text, meta);
+  if (typeof historicalNote === 'string' && historicalNote) {
+    const note = document.createElement('aside');
+    note.className = 'historical-source-note';
+    const label = document.createElement('strong');
+    label.textContent = 'Historical source note';
+    const origin = document.createElement('small');
+    origin.textContent = 'Unverified excerpt from this session’s earlier assistant reply. Viewing this note grants no source access.';
+    const excerpt = document.createElement('div');
+    excerpt.textContent = historicalNote;
+    note.append(label, origin, excerpt);
+    row.appendChild(note);
+  }
+  return row;
+};
 
 function table(rows, headers) {
   const t = document.createElement('table');
@@ -2458,7 +2476,7 @@ const COMMANDS = [
   ['/web off', 'administrator: disable web for this home; preserve rules and stored context'],
   ['/web on', 'administrator: enable web for this home; URL permission remains required'],
   ['/web pages [--group name] <query>', 'discover permitted links and search page passages'],
-  ['/web research [--group name] [--url URL ...] <question>', 'multi-page local research with checked citations, run as a server job that survives closing the tab; repeat --url for each starting URL'],
+  ['/web research [--group name] [--url URL ...] <question>', 'research with checked citations, saved as a server job; repeat --url for seeds, or opt in to --engine provider'],
   ['/web search [--count 1..10] [--engine google|pages] [--group name] <query>', 'Google listings by default; a group selects permitted-page search'],
   ['/web unblock <id-or-pattern>', 'administrator: remove a block-list entry'],
 ];
@@ -2559,7 +2577,7 @@ const FLAG_MEANINGS = {
   '--seed': 'a starting URL for the group; repeat the flag for each one',
   '--url': 'a starting URL for research; repeat the flag for each one',
   '--count': 'how many Google results to return, 1 to 10',
-  '--engine': 'google for web listings, pages for search inside permitted pages',
+  '--engine': 'google for search listings, pages for permitted pages, provider for opt-in research with exact permitted reads',
   '--web': 'the goal’s chat web tools: off, fetch (permitted URLs only) or all (adds Google search); persists on the goal',
 };
 /* Keyed by the exact COMMANDS syntax. detail: what the command does when it
@@ -2657,7 +2675,7 @@ const COMMAND_MAN = {
   '/web off': {detail:'Disables web for this home; rules and stored context are kept. Administrator only.'},
   '/web on': {detail:'Enables web for this home; URLs still need permission rules. Administrator only.'},
   '/web pages [--group name] <query>': {detail:'Finds permitted links and searches passages inside permitted pages. This is not Google; /web search gives listings.'},
-  '/web research [--group name] [--url URL ...] <question>': {detail:'Bounded multi-page research over permitted pages with checked citations, starting from the group or the --url seeds. Shows supported claims, conflicts, inferences, gaps and the sources. Not an exhaustive crawl. It runs as a server job, so closing or reloading the tab does not stop it; /web job shows it again and /web cancel stops it.'},
+  '/web research [--group name] [--url URL ...] <question>': {detail:'Research starts from permitted pages or --url seeds. --engine provider sends one short query to the configured provider and reads permitted returned URLs. Results include checked citations, gaps and sources. /web job shows the retained job and /web cancel stops it.'},
   '/web unblock <id-or-pattern>': {detail:'Removes a block-list entry by ID or pattern; a host removes the pair /web block added for it. Administrator only.'},
   '/web search [--count 1..10] [--engine google|pages] [--group name] <query>': {detail:'Google result listings by default; --engine pages or a group searches permitted pages instead. Listings grant no permission to read a page. Words starting with a single dash (-tokio) are query text; put -- before query words that start with --.'},
 };
@@ -2920,12 +2938,15 @@ const RESEARCH_POLL_MS = 5000;
 let researchWatchGeneration = 0;
 function renderResearch(result) {
   const answer = result.answer || {};
-  if (result.model) sys('research answered by ' + result.model);
+  if (result.model && result.usage?.calls?.some(call => call.phase === 'synthesis')) {
+    sys('Research synthesis model ' + result.model);
+  }
   for (const kind of ['supported', 'conflicts', 'inferences']) {
     const claims = answer[kind] || [];
     if (claims.length) sys(kind + '\n' + claims.map(c => c.text + '\n' + c.citations.map(x => '[' + x.id + '] “' + x.quote + '”').join('\n')).join('\n\n'));
   }
-  if ((answer.missing||[]).length || (result.warnings||[]).length) sys('Missing: ' + (answer.missing || []).join('; ') + '\nWarnings: ' + (result.warnings || []).join(', '));
+  if (answer.missing?.length) sys('Missing: ' + answer.missing.join('; '));
+  if (result.warnings?.length) sys('Warnings: ' + result.warnings.join(', '));
   const sources=document.createElement('details'), summary=document.createElement('summary'); summary.textContent='Sources and original extracts ('+(result.passages||[]).length+')'; sources.appendChild(summary);
   sources.appendChild(table((result.passages || []).map(p => [p.id, p.url, p.text]), ['citation', 'source', 'original extract'])); sys(sources);
   sys(renderWebCoverage(result.coverage),'Bounded research; not an exhaustive site summary.');
@@ -3436,7 +3457,7 @@ async function runSlash(line, webCommand) {
             msgTarget = history;
             try {
               (s.messages || []).forEach(m => {
-                if (m.role === 'user') user(m.content); else if (m.role === 'assistant') agent(m.content);
+                if (m.role === 'user') user(m.content); else if (m.role === 'assistant') agent(m.content, null, m.historical_source_note);
               });
             } finally { msgTarget = null; }
             stream.appendChild(history);
@@ -5136,7 +5157,7 @@ function onServerLoopEvent(event, activeLoop) {
       user(event.prompt || '');
       renderChatWebTools(event.web_tools);
       agent(event.reply || '', (event.model || 'model') + ' · +' + (usage.prompt_tokens || 0) + '/' + (usage.completion_tokens || 0) +
-            ' tok · session total ' + (tally.total || 0));
+            ' tok · session total ' + (tally.total || 0), event.historical_source_note);
       paintSessionTokens(tally);
       stream.scrollTop = stream.scrollHeight;
     }
@@ -5301,7 +5322,7 @@ async function finishChat(r, asLoop) {
     } else loopState.toolFailures = 0;
   }
   agent((r && r.reply) || '', ((r && r.model) || 'model') + ' · +' + (usage.prompt_tokens || 0) + '/' + (usage.completion_tokens || 0) +
-        ' tok · session total ' + (tally.total || 0));
+        ' tok · session total ' + (tally.total || 0), r && r.historical_source_note);
   /* Compaction on a normal turn means the work outgrew the window: continue
      toward the goal as /loop auto would, instead of stopping at one reply. */
   if (!asLoop && LOOP_AUTO_ON_COMPACT && r && r.compaction && r.reply && !loopState) {

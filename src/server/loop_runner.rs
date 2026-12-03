@@ -436,7 +436,7 @@ impl LoopManager {
         goal: &str,
         attempt: super::web_run_budget::Attempt,
         limits: super::web_run_budget::RunLimits,
-    ) -> Result<()> {
+    ) -> Result<super::web_run_budget::RunSpend> {
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         let entry = runs
             .get_mut(run_id)
@@ -446,7 +446,7 @@ impl LoopManager {
         if entry.web_spend.is_spent(attempt, limits) {
             entry.web_synthesis.get_or_insert(WebSynthesis::Budget(attempt));
         }
-        charged
+        charged.map(|()| entry.web_spend)
     }
 
     fn pending_web_synthesis(&self, run_id: &str) -> Option<WebSynthesis> {
@@ -896,6 +896,7 @@ async fn run_turns(
                     "type": "exchange",
                     "prompt": framed,
                     "reply": reply,
+                    "historical_source_note": value["historical_source_note"],
                     "model": value["model"],
                     "usage": value["usage"],
                     "tally": value["tally"],
