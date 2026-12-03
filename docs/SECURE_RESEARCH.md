@@ -132,8 +132,8 @@ See [offline replay](https://github.com/cgfixit/yara-gate/issues/294).
 `web.search.provider` is restart-only; key changes apply to the next
 search. Keyed providers receive query, count and their own credential.
 Public Google needs its generated search URL permitted (fresh homes seed
-`https://www.google.com/*`). Order, cooldowns, fallback and daily units:
-[provider rules](WEB_DECISION_ROUTER.md#provider-selection). The API defaults
+`https://www.google.com/*`). See [provider rules](WEB_DECISION_ROUTER.md#provider-selection)
+for fallback and cap notices. The API defaults
 to permitted page search; `engine: "google"` requests listings. In console
 and CLI a group selects page search.
 
