@@ -3179,7 +3179,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-11 trim-and-refresh pass cut 776 words net of the post-#834 additions; measured 5117, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 5120, within a few words of the file.
     // why: operator-requested (2026-11-14) /browse row in the slash quick reference; +30 over 5320.
-    ("docs/CONSOLE.md", Guide, 2120),
+    // why: operator decision (2026-12-03): raise to 2400 after #1285 left the file at 2129, over 2120.
+    ("docs/CONSOLE.md", Guide, 2400),
     // why: dependency refresh removed 72 words of retired Tantivy and Reqwest constraints; keep the cut with prior headroom.
     // why: the 2026-10-20 dep-sync folded the dated 2026-09 audit notes into Retained constraints; 944 words, keep the cut.
     // why: operator-approved +200 (2026-10-22) so dated advisory notes such as RUSTSEC-2026-0384 fit without trimming history.
