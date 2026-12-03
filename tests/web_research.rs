@@ -682,3 +682,135 @@ async fn a_detached_research_job_outlives_its_request_and_refuses_like_the_route
     let (status, _) = s.get_json("/api/web/research/jobs/not-a-job").await;
     assert_eq!(status, 400);
 }
+
+// The listing order tempts the controller to read an unpermitted URL and a
+// second permitted URL. Only one permitted exact read may reach the origin.
+#[tokio::test]
+async fn provider_research_owns_one_gate_and_reads_only_permitted_ranked_results() {
+    use std::time::Duration;
+
+    let model = start_mock_model().await;
+    let claim = "The manual specifies three retry attempts.";
+    model.set_reply(json!([
+        ok_reply(r#"{"queries":[],"gaps":[]}"#, 20, 10),
+        ok_reply(
+            &json!({"supported":[{"text":claim,"citations":[{"id":"S1","quote":claim}]}]}).to_string(),
+            20,
+            10,
+        ),
+    ]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://research.invalid:{}", address.port()); // DevSkim: ignore DS137138 because this fixture resolves only to loopback.
+    let one = format!("{origin}/one");
+    let second = format!("{origin}/second");
+    let forbidden = format!("{origin}/forbidden");
+    let answer = json!({"results":[
+        {"url":forbidden,"title":"First forbidden result","content":"Retry manual"},
+        {"url":one,"title":"Retry manual","content":"Connection retries"},
+        {"url":second,"title":"Second permitted result","content":"Retry manual"},
+    ]});
+    let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let fixture = Router::new()
+        .route(
+            "/provider",
+            post({
+                let (entered, release, requested) = (entered.clone(), release.clone(), requested.clone());
+                move |Json(body): Json<Value>| {
+                    let (entered, release, requested, answer) =
+                        (entered.clone(), release.clone(), requested.clone(), answer.clone());
+                    async move {
+                        assert_eq!(body["query"], "retry attempts");
+                        requested.lock().unwrap().push("search".into());
+                        entered.notify_one();
+                        release.notified().await;
+                        Json(answer)
+                    }
+                }
+            }),
+        )
+        .fallback(get({
+            let requested = requested.clone();
+            move |uri: axum::http::Uri| {
+                let requested = requested.clone();
+                async move {
+                    requested.lock().unwrap().push(uri.path().into());
+                    ([(axum::http::header::CONTENT_TYPE, "text/plain")], claim)
+                }
+            }
+        }));
+    let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let options = ServerOptions {
+        web_resolve: Some(("research.invalid".into(), address)),
+        tavily_search: Some(format!("{origin}/provider").parse().unwrap()),
+        ..ServerOptions::default()
+            .with("security.allow_plaintext_key_file", "true")
+            .with("web.search.provider", "tavily")
+            .with("web.search.fallback_to_serpapi", "false")
+            .with("web.search.fallback_to_public_google", "false")
+            .with("web.run_limits.reads", "1")
+            .with("web.rounds", "1")
+    };
+    let s = spawn_server(&model.base_url(), options).await;
+    cgagentharness::server::env_keys::write_keys(
+        &s.home.join(".env"),
+        &std::collections::BTreeMap::from([("TAVILY_API_KEY".into(), "synthetic-research-provider".into())]),
+    )
+    .unwrap();
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"urls":[one,second],"group":"manuals"}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(s.post_json("/api/web", json!({"enabled":true})).await.0, 200);
+    let (code, job) = s
+        .post_json(
+            "/api/web/research/jobs",
+            json!({"query":"retry attempts","engine":"provider","group":"manuals","count":5}),
+        )
+        .await;
+    assert_eq!(code, 202, "{job}");
+    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .expect("the existing research gate must admit its own provider search");
+    let (code, busy) = s
+        .post_json(
+            "/api/web/search",
+            json!({"query":"competing request","engine":"google"}),
+        )
+        .await;
+    assert_eq!(code, 409, "{busy}");
+    assert_eq!(busy["detail"]["code"], "WEB_BUSY", "{busy}");
+    release.notify_one();
+
+    let job_url = format!("/api/web/research/jobs/{}", job["job_id"].as_str().unwrap());
+    let finished = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let (_, status) = s.get_json(&job_url).await;
+            if status["status"] != "running" {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("research completed");
+    assert_eq!(finished["status"], "finished", "{finished}");
+    let result = &finished["result"];
+    assert_eq!(result["answer"]["supported"][0]["text"], claim, "{result}");
+    assert_eq!(result["answer"]["supported"][0]["citations"][0]["quote"], claim);
+    assert_eq!(result["coverage"]["searched"], json!([one]));
+    assert_eq!(result["coverage"]["requests"], 1);
+    assert_eq!(requested.lock().unwrap().as_slice(), ["search", "/one"]);
+    assert!(!s
+        .home
+        .join(format!(
+            "tools/web_{}_last.json",
+            cgagentharness::common::sha256_hex("local")
+        ))
+        .exists());
+    task.abort();
+}

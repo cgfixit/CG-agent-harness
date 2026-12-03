@@ -43,16 +43,17 @@ return only for a request never sent; a timeout or crash after sending keeps
 them. Provider dashboards may count other clients separately.
 
 Listings carry rank, title, URL, snippet and bounded optional metadata.
-SerpAPI spelling and related queries grant no reads. Provider answer boxes,
-AI overviews, knowledge graphs and Tavily answers are excluded. Recognized
-`site:` and `-site:` operators constrain results. A provider key anywhere in
-a listing refuses it. Search sends only query and count, Firecrawl only a
-qualifying URL; neither receives the conversation.
+SerpAPI spelling and related queries grant no reads. Listings exclude answer
+boxes, AI overviews, knowledge graphs and Tavily answers and honor
+`site:` and `-site:`. A leaked provider key refuses the listing. Search sends
+query and count; Firecrawl receives an eligible URL. Neither receives chat.
 Opt-in typed selection (`web.typed_selection`) defers sibling searches after
 delivering candidate IDs. Deferred calls consume tool slots; remaining searches
 can refine ambiguous listings. Once searches run out, listings offer selection or abstention
 when reads remain. Loops keep `result_reads.max_urls` recent IDs across turns;
 chat IDs expire each turn. Reads recheck authority.
+
+Standalone research supports [provider discovery](SECURE_RESEARCH.md#fetch-discovery-and-research).
 
 ### Read authority and fallback
 

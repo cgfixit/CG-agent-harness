@@ -680,6 +680,13 @@ impl WebFetchRequest {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchEngine {
+    Pages,
+    Provider,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebResearchRequest {
@@ -689,7 +696,7 @@ pub struct WebResearchRequest {
     #[serde(default)]
     pub urls: Vec<String>,
     #[serde(default)]
-    pub engine: Option<String>,
+    pub engine: Option<ResearchEngine>,
     #[serde(default = "search_count")]
     pub count: usize,
 }
@@ -699,7 +706,8 @@ impl Validate for WebResearchRequest {
             && self.group.as_deref().is_none_or(super::web_policy::valid_group)
             && self.urls.len() <= super::web_policy::MAX_BATCH_URLS
             && self.urls.iter().all(|u| len_ok(u, 1, MAX_WEB_URL_LEN))
-            && self.engine.as_deref().is_none_or(|v| v == "pages")
+            && (self.engine != Some(ResearchEngine::Provider)
+                || self.urls.is_empty() && self.query.chars().count() <= MAX_WEB_QUERY_LEN)
             && (1..=10).contains(&self.count)
         {
             vec![]

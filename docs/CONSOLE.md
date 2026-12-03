@@ -155,7 +155,7 @@ at the last `::`. For web queries, `--` ends flag parsing.
 | `/web check <URL> [URL ...] [--group name]` | Exact permission diagnostic, with no network request or grant |
 | `/web cancel`, `/web fetch <URL> [URL ...] [--group name] [--crawl]`, `/web forget`, `/web inject` | Cancel research, fetch, drop or select extract. |
 | `/web job [id]`, `/web jobs` | Inspect owned detached research. |
-| `/web pages [--group name] <query>`, `/web research [--group name] [--url URL ...] <question>` | Search or research permitted pages. |
+| `/web pages [--group name] <query>`, `/web research [--group name] [--url URL ...] <question>` | Search or research permitted pages. `--engine provider` uses a provider query instead of URL seeds. |
 | `/web search [--count 1..10] [--engine google\|pages] [--group name] <query>` | Google listings by default; a group selects permitted-page search |
 
 Coding subcommands and the approval workflow are in
