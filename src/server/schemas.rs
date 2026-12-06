@@ -90,6 +90,13 @@ fn len_ok(s: &str, min: usize, max: usize) -> bool {
     n >= min && n <= max
 }
 
+/// Text the shim sends as one argv element and refuses when it is visibly
+/// blank or holds a NUL byte (`shim::validate`). Refusing it here keeps a
+/// coding job, goal-stage claim or schedule from being created for it.
+fn argv_text_ok(s: &str, max: usize) -> bool {
+    !s.contains('\0') && !crate::common::is_visibly_blank(s) && len_ok(s, 1, max)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StructuredFactSelection {
@@ -907,7 +914,7 @@ impl Validate for AgentRunRequest {
         }) {
             bad.push("goal_stage".into());
         }
-        if !len_ok(&self.instruction, 1, MAX_INSTRUCTION_LEN) {
+        if !argv_text_ok(&self.instruction, MAX_INSTRUCTION_LEN) {
             bad.push("instruction".into());
         }
         let branch_ok = len_ok(&self.branch, 1, MAX_BRANCH_LEN)
@@ -917,10 +924,10 @@ impl Validate for AgentRunRequest {
         if !branch_ok {
             bad.push("branch".into());
         }
-        if !len_ok(&self.commit_message, 1, MAX_COMMIT_MESSAGE_LEN) {
+        if !argv_text_ok(&self.commit_message, MAX_COMMIT_MESSAGE_LEN) {
             bad.push("commit_message".into());
         }
-        if !len_ok(&self.reason, 1, MAX_REASON_LEN) {
+        if !argv_text_ok(&self.reason, MAX_REASON_LEN) {
             bad.push("reason".into());
         }
         if let Some(checks) = &self.checks {
@@ -1315,5 +1322,37 @@ mod tests {
         }))
         .unwrap();
         assert!(on.confirm);
+    }
+
+    /// `shim::validate` refuses a visibly blank or NUL-bearing instruction,
+    /// commit message or reason, but only after `start_job` has saved a
+    /// running job and claimed the goal stage. The schema must refuse exactly
+    /// those values first, so the two validators cannot drift apart again.
+    #[test]
+    fn agent_run_text_matches_the_shim_refusal() {
+        let base = json!({
+            "instruction": "x",
+            "branch": "claude/x",
+            "commit_message": "m",
+            "reason": "r"
+        });
+        let baseline: AgentRunRequest = serde_json::from_value(base.clone()).unwrap();
+        for field in ["instruction", "commit_message", "reason"] {
+            assert!(!baseline.validate().contains(&field.to_string()), "baseline {field}");
+            for value in ["", "   ", "\t\n", "\u{200b}", "\u{feff} \u{ad}", "a\0b", "x", "  x  "] {
+                let mut body = base.clone();
+                body[field] = json!(value);
+                let req: AgentRunRequest = serde_json::from_value(body).unwrap();
+                let mut ops = crate::shim::OpsRequest::new("real-repo-run");
+                ops.instruction = Some(req.instruction.clone());
+                ops.checks = Some(vec![json!({"name": "c", "argv": ["true"]})]);
+                ops.branch = Some(req.branch.clone());
+                ops.commit_message = Some(req.commit_message.clone());
+                ops.reason = Some(req.reason.clone());
+                let shim_refuses = crate::shim::validate(&ops).is_err();
+                let schema_refuses = req.validate().contains(&field.to_string());
+                assert_eq!(schema_refuses, shim_refuses, "{field}={value:?}");
+            }
+        }
     }
 }
