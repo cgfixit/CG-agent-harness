@@ -555,6 +555,7 @@ fn known_subs(cmd: &str) -> &'static [&'static str] {
         "agent" => &[
             "run",
             "plan",
+            "planner",
             "read",
             "checks",
             "iterations",
@@ -741,6 +742,7 @@ fn mutation_argument_refusal(cmd: &str, sub: Option<&str>, args: &[&str]) -> Opt
         | ("model", Some("use"))
         | ("web", Some("job")) => Some(1),
         ("skill", None) if args.first().is_some_and(|arg| arg.starts_with("check:")) => Some(1),
+        ("agent", Some("planner")) => Some(2),
         ("web", Some("allow")) => Some(3),
         _ => None,
     };
@@ -1511,6 +1513,68 @@ mod tests {
         let p = parse_line("/agent please run this for me");
         assert!(!p.dispatch);
         assert_eq!(p.kind, SlashKind::Suggest);
+    }
+
+    #[test]
+    fn agent_planner_dispatches_only_with_its_documented_operands() {
+        for line in [
+            "/agent planner local",
+            "/agent planner grok confirm-online",
+            "/agent planner claude confirm-online",
+        ] {
+            let p = parse_line(line);
+            assert!(p.dispatch, "{line}: {:?}", p.notice);
+            assert_eq!(p.sub.as_deref(), Some("planner"), "{line}");
+            assert_eq!(p.canonical.as_deref(), Some(line));
+        }
+        // `confirm-online` approves sending repository content to a cloud
+        // provider, so text after it must not ride along.
+        for line in [
+            "/agent planner grok confirm-online and push",
+            "/agent planner grok --yes",
+            "/agent planner local --dry-run",
+        ] {
+            assert!(!parse_line(line).dispatch, "{line}");
+        }
+        assert_eq!(
+            parse_line("/agent planner --help").canonical.as_deref(),
+            Some("/help agent")
+        );
+    }
+
+    /// The browser acceptance scripts answer `/api/slash/parse` from a mock, so
+    /// a console handler this parser refuses passes them (`/agent planner` did).
+    #[test]
+    fn the_console_help_lists_no_subcommand_the_parser_calls_unknown() {
+        let html = include_str!("../../assets/static/harness.html");
+        let mut probes = std::collections::BTreeSet::new();
+        for row in html.lines().filter_map(|line| line.trim_start().strip_prefix("['/")) {
+            let usage = row.split('\'').next().unwrap_or_default();
+            let mut words = usage.split_whitespace();
+            let cmd = words.next().unwrap_or_default();
+            for alt in words.next().unwrap_or_default().split('|') {
+                let alt = alt.trim_matches(['[', ']']);
+                if alt.starts_with(|c: char| c.is_ascii_lowercase())
+                    && alt.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                {
+                    probes.insert(format!("/{cmd} {alt}"));
+                }
+            }
+        }
+        // A reformatted help table must fail here, not pass with nothing checked.
+        assert!(
+            probes.len() >= 60,
+            "read only {} subcommands from the help table",
+            probes.len()
+        );
+        let unknown: Vec<&String> = probes
+            .iter()
+            .filter(|line| parse_line(line).notice.is_some_and(|notice| notice.contains("unknown")))
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "the console lists subcommands the parser refuses: {unknown:?}"
+        );
     }
 
     #[test]
