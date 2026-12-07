@@ -816,6 +816,14 @@ impl WebTool {
                     }
                     _ => {
                         let mut failure = failure;
+                        // `google_hop` words an empty policy for a keyless search;
+                        // with a SerpAPI key saved this hop is a keyed search's fallback.
+                        let empty_policy = failure.code == "WEB_ALLOWLIST_EMPTY";
+                        if hop == Hop::GooglePublic && empty_policy && keyed {
+                            failure.message = "no URL rule permits public Google, where this keyed search \
+                                               fell back; /web allow https://www.google.com/* permits it"
+                                .into();
+                        }
                         if hop == Hop::GooglePublic
                             && matches!(
                                 failure.code.as_str(),
@@ -824,6 +832,7 @@ impl WebTool {
                                     | "WEB_GOOGLE_UNREADABLE"
                                     | "WEB_GOOGLE_PERMISSION"
                                     | "WEB_SEARCH_COOLDOWN"
+                                    | "WEB_ALLOWLIST_EMPTY"
                             )
                         {
                             if !capped_providers.is_empty() {
@@ -831,7 +840,12 @@ impl WebTool {
                                     " The Harness daily search limit was reached for {}. It resets at 00:00 UTC.",
                                     capped_providers.join(" and ")
                                 ));
-                            } else if self.search_provider == SearchProvider::Auto && !keyed && !tavily_keyed {
+                            } else if self.search_provider == SearchProvider::Auto
+                                && !keyed
+                                && !tavily_keyed
+                                && !empty_policy
+                            {
+                                // An empty policy's own text already names the key.
                                 failure
                                     .message
                                     .push_str(" You can save a Tavily or SerpAPI key in API Keys.");
@@ -1866,6 +1880,58 @@ mod tests {
         assert!(failure.message.contains("save a Tavily or SerpAPI key in API Keys."));
         assert!(!failure.message.contains("daily search limit"));
         assert_eq!((hits(&tv), hits(&serp), hits(&google)), (1, 1, 2));
+    }
+
+    /// A keyed search whose fallback reaches public Google after the operator
+    /// removed every URL rule: the refusal names the real cause (a spent SerpAPI
+    /// day), never "no SerpAPI key is configured". The empty policy refuses the
+    /// public hop before any request, so this test sends nothing to Google.
+    #[tokio::test]
+    async fn a_keyed_fallback_refused_by_an_empty_policy_names_the_daily_cap() {
+        let serp = chain::serpapi().await;
+        let yaml = "web: {request_seconds: 10, search: {provider: auto, fallback_to_public_google: true, \
+                    serpapi_units_per_day: 1}}";
+        let chain = chain::Chain::new(yaml, "good", &serp, None).await;
+        // The operator removed the seeded Google rule: no URL rule is left.
+        chain.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        assert_eq!(chain.search("one").await.unwrap()["provider"], "google-serpapi");
+        let failure = chain.search("two").await.unwrap_err();
+        assert_eq!(failure.code, "WEB_ALLOWLIST_EMPTY");
+        assert!(
+            !failure.message.contains("no SerpAPI key is configured"),
+            "a saved key was reported missing: {}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains("https://www.google.com/*"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure
+                .message
+                .contains("daily search limit was reached for SerpAPI. It resets at 00:00 UTC."),
+            "{}",
+            failure.message
+        );
+        assert_eq!(serp.hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Keyless, the original wording stays: there really is no SerpAPI key.
+        let keyless = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, None).await;
+        keyless.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        let failure = keyless.search("three").await.unwrap_err();
+        assert_eq!(failure.code, "WEB_ALLOWLIST_EMPTY");
+        assert!(
+            failure.message.contains("no SerpAPI key is configured"),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.message.contains("daily search limit"), "{}", failure.message);
+        assert!(
+            !failure.message.contains("save a Tavily"),
+            "one key hint is enough: {}",
+            failure.message
+        );
     }
 
     #[tokio::test]
