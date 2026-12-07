@@ -485,14 +485,24 @@ async fn unbounded_startup_status_and_run_audit_use_effective_limits() {
             .await;
         assert_eq!(status, 200, "{body}");
         let run_id = body["run"]["run_id"].as_str().unwrap();
-        let row: Value = s
+        // The audit redacts every value it writes. Its payment-card rule also
+        // matches a UUID whose first sixteen characters are digits that pass
+        // the Luhn check (about 1 run id in 8000), so the row is looked up by
+        // the form the log holds, not by the id the route returned.
+        let logged_id = s.state.audit.redact(run_id);
+        let started: Vec<Value> = s
             .audit_log()
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|row| row["event"] == "loop_run_started" && row["run_id"] == run_id)
+            .filter(|row| row["event"] == "loop_run_started")
+            .collect();
+        let row = started
+            .iter()
+            .find(|row| row["run_id"] == logged_id.as_str())
             .unwrap_or_else(|| {
                 panic!(
-                    "no loop_run_started row for the run; audit gaps: {}",
+                    "no loop_run_started row for the run among {} such rows; audit gaps: {}",
+                    started.len(),
                     s.state.audit.gap_status()
                 )
             });
