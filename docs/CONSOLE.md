@@ -35,7 +35,8 @@ See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist run state under `loops/` and recheck the owner per turn.
 Loops wait out a bounded rate-limit delay; a server run's failed turn
-retries after a doubling pause.
+retries after a doubling pause, past `loop.max_failures` for up to two
+minutes while the model server is down.
 Attachment and manual loops run in the browser. Each turn has its own `web.run_limits` counters.
 Server loops wait up to
 two hours for a busy model. A browser loop turn waits up to five minutes for

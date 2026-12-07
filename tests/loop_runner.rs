@@ -397,6 +397,111 @@ async fn successful_loop_turn_counts_compaction_in_the_run_budget() {
     mock.abort();
 }
 
+/// #1225: a model server that answers 503 while it restarts outlasts
+/// `loop.max_failures`, yet the run waits it out with its doubling backoff and
+/// finishes the turn once the server is back. That holds whether the 503 comes
+/// from the chat request or from the Ollama `/api/show` read that precedes it
+/// (`ollama::refuse_remote_model`), which fails first when Ollama is down. A
+/// failure the server's state does not explain (HTTP 400 on chat, a missing tag
+/// on show) still ends the run at `max_failures`, at once.
+#[tokio::test]
+async fn a_model_server_outage_outlasting_max_failures_does_not_end_the_run() {
+    use axum::response::IntoResponse;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    for (target, refusal, refused, state, turns) in [
+        ("chat", 503u16, 3usize, "done", 1),
+        ("show", 503, 3, "done", 1),
+        ("chat", 400, 2, "failed", 0),
+        ("show", 404, 2, "failed", 0),
+    ] {
+        // Armed once the run's session exists: startup reads of /api/show pass.
+        let armed = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicUsize::new(0));
+        // The first three armed calls to `target` are refused; later ones answer.
+        let fail = {
+            let (armed, failed) = (armed.clone(), failed.clone());
+            move |route: &str| {
+                route == target
+                    && armed.load(Ordering::SeqCst)
+                    && failed
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < 3).then_some(n + 1))
+                        .is_ok()
+            }
+        };
+        let refused_reply = move || {
+            let status = axum::http::StatusCode::from_u16(refusal).unwrap();
+            (status, axum::Json(json!({"error": "restarting"}))).into_response()
+        };
+        let (show_fail, chat_fail) = (fail.clone(), fail);
+        let app = axum::Router::new()
+            .route(
+                "/api/show",
+                axum::routing::post(move || {
+                    let refuse = show_fail("show");
+                    async move {
+                        if refuse {
+                            refused_reply()
+                        } else {
+                            common::local_show().await.into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(move || {
+                    let refuse = chat_fail("chat");
+                    async move {
+                        if refuse {
+                            refused_reply()
+                        } else {
+                            axum::Json(ok_reply("progress", 10, 5)).into_response()
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+        let addr = listener.local_addr().unwrap();
+        let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let s = spawn_server(
+            &format!("http://{addr}/v1"), // DevSkim: ignore DS137138 because this synthetic model uses no credentials and binds only to loopback.
+            ServerOptions::default().with("api.harness_loop_rate_limit.max_tokens", "256"),
+        )
+        .await;
+        assert_eq!(s.post_json("/api/web", json!({"enabled":false})).await.0, 200);
+        let sid = session_with_goal(&s).await;
+        armed.store(true, Ordering::SeqCst);
+        let (status, body) = s
+            .post_json(
+                "/api/loop/start",
+                json!({"session_id":sid,"max_turns":1,"max_failures":2,"cooldown_ms":250}),
+            )
+            .await;
+        assert_eq!(status, 200, "the loop start was refused");
+        let run_id = body["run"]["run_id"].as_str().unwrap();
+        let run = wait_for(&s, run_id, "the run's end", |run| {
+            run["state"] == "done" || run["state"] == "failed"
+        })
+        .await;
+        let case = format!("{target} HTTP {refusal}");
+        assert_eq!(run["state"], state, "{case}: {run}");
+        assert_eq!(run["stats"]["turns_completed"], turns, "{case}: {run}");
+        assert_eq!(failed.load(Ordering::SeqCst), refused, "{case}: {run}");
+        if state == "failed" {
+            assert!(
+                run["reason"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("loop aborted — 2 consecutive chat failures"),
+                "{case}: {run}"
+            );
+        }
+        mock.abort();
+    }
+}
+
 #[tokio::test]
 async fn loop_budget_counts_failed_inference_without_successful_exchanges() {
     use std::sync::atomic::{AtomicUsize, Ordering};
