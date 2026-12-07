@@ -2341,6 +2341,9 @@ pub(crate) async fn chat_inner(
         "web_tools": web_tools,
         "model": reply.model,
         "usage": {"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens},
+        // What a loop budget charges: the reply plus this turn's compaction
+        // summary, as the tally and the error path's field of the same name count.
+        "known_completion_tokens": reply.completion_tokens.saturating_add(summary_completion_tokens),
         "tally": updated.tally.to_json(),
         "episode": episode,
         "memory_suggestion": memory_suggestion,

@@ -330,6 +330,73 @@ async fn failed_loop_turn_counts_compaction_before_the_rejected_reply() {
     }
 }
 
+/// The success twin of the test above: a turn whose reply is accepted charges
+/// its compaction summary to the run budget too, as the session tally does.
+#[tokio::test]
+async fn successful_loop_turn_counts_compaction_in_the_run_budget() {
+    let app = common::ollama_router().route(
+        "/v1/chat/completions",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            let summary = body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("Summarize this chat history");
+            axum::Json(if summary {
+                ok_reply("Earlier steps were reviewed.", 100, 20)
+            } else {
+                ok_reply("progress", 100, 220)
+            })
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let addr = listener.local_addr().unwrap();
+    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = spawn_server(
+        &format!("http://{addr}/v1"), // DevSkim: ignore DS137138 because this synthetic model uses no credentials and binds only to loopback.
+        ServerOptions::default()
+            .with("chat.compact_prompt_tokens", "4096")
+            .with("chat.compact_keep_messages", "2")
+            .with("api.harness_loop_rate_limit.max_tokens", "256"),
+    )
+    .await;
+    assert_eq!(s.post_json("/api/web", json!({"enabled":false})).await.0, 200);
+    let sid = session_with_goal(&s).await;
+    for i in 0..6 {
+        s.state
+            .store
+            .for_owner("local")
+            .record_exchange(
+                &sid,
+                &format!("u{i} {}", "u".repeat(2000)),
+                &format!("a{i} {}", "a".repeat(2000)),
+                "fixture",
+                &cgagentharness::server::sessions::TokenTally::default(),
+                &[],
+            )
+            .unwrap();
+    }
+    let (status, body) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":1,"max_total_completion_tokens":100000,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "the loop start was refused");
+    let run_id = body["run"]["run_id"].as_str().unwrap();
+    let run = wait_for(&s, run_id, "the one compacted turn", |run| run["state"] == "done").await;
+    assert_eq!(run["stats"]["turns_completed"], 1, "{run}");
+    let tally = s.state.store.for_owner("local").get(&sid).unwrap().tally;
+    assert_eq!(
+        tally.completion_tokens, 240,
+        "the session tally counts the summary and the reply"
+    );
+    assert_eq!(
+        run["stats"]["total_completion_tokens"], 240,
+        "the run budget counts what the tally counts: {run}"
+    );
+    mock.abort();
+}
+
 #[tokio::test]
 async fn loop_budget_counts_failed_inference_without_successful_exchanges() {
     use std::sync::atomic::{AtomicUsize, Ordering};

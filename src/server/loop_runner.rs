@@ -902,7 +902,8 @@ async fn run_turns(
                     "tally": value["tally"],
                     "web_tools": value["web_tools"],
                 }));
-                let completion = value["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+                // The reply and its compaction summary, as a failed turn is charged.
+                let completion = value["known_completion_tokens"].as_u64().unwrap_or(0);
                 let web_events: Vec<Value> = value["web_tools"].as_array().cloned().unwrap_or_default();
                 busy_retries = 0;
                 run.stats.turns_completed += 1;
