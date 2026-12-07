@@ -370,8 +370,14 @@ async fn a_schedule_refuses_a_cloud_planner() {
 #[tokio::test]
 async fn a_scheduled_job_stopped_mid_run_still_audits_its_end() {
     let model = start_mock_model().await;
-    model.set_delay_ms(30_000);
-    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    // The shipped child exits at once, so only a slow one is running when the
+    // stop arrives: a delayed model held nothing and lost the race under load.
+    let dir = tempfile::tempdir().unwrap();
+    let options = ServerOptions {
+        shim_exe: Some(slow_shim(dir.path(), 30)),
+        ..Default::default()
+    };
+    let s = spawn_server(&model.base_url(), options).await;
     let req = staged_request(&s).await;
     let (status, created) = s.post_json("/api/agent/schedules", preview_body(&s, req).await).await;
     assert_eq!(status, 201, "{created}");

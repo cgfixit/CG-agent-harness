@@ -290,7 +290,9 @@ async fn destination_removal_revokes_pending_delivery_and_replay_without_restart
         .unwrap()
         .replace("enabled: true", "enabled: false");
     std::fs::write(&cfg.path, text).unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // One worker pass rechecks authority. Sleeping 1.5 s for the worker's own
+    // one-second tick left half a second of slack on a loaded runner.
+    notifier.poll_once().await;
     assert_eq!(records.lock().unwrap().len(), 0);
     assert_eq!(notifier.status("local")["deliveries"][0]["state"], "revoked");
     assert_eq!(
@@ -327,7 +329,9 @@ async fn current_account_revocation_stops_an_owned_destination() {
     store.finish(&id, Ok(json!({"ok":true})));
     assert_eq!(notifier.status(&owner)["deliveries"].as_array().unwrap().len(), 1);
     auth.disable_user("delivery-owner").unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // One worker pass rechecks authority. Sleeping 1.5 s for the worker's own
+    // one-second tick left half a second of slack on a loaded runner.
+    notifier.poll_once().await;
     assert_eq!(records.lock().unwrap().len(), 0);
     assert_eq!(notifier.status(&owner)["deliveries"][0]["state"], "revoked");
     notifier.stop();

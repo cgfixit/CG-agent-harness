@@ -329,7 +329,7 @@ async fn an_overflowing_loop_turn_counts_and_the_paced_turn_after_it_sends_nothi
     // The window is three seconds, so the paced state stays visible while polled.
     let paced = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            let run = s.loop_run(&run_id).await;
             if run["reason"]
                 .as_str()
                 .is_some_and(|r| r.starts_with("turn 2 is paced by the loop rate limit"))
@@ -364,7 +364,7 @@ async fn an_overflowing_loop_turn_counts_and_the_paced_turn_after_it_sends_nothi
     );
     let run = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            let run = s.loop_run(&run_id).await;
             if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
                 break run;
             }
@@ -503,7 +503,7 @@ async fn check_overflow_on_the_last_counted_turn(spend_run_budget: bool) {
         let (run, reads_when_paced, chats_when_paced, syntheses_when_paced) =
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
-                    let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+                    let run = s.loop_run(&run_id).await;
                     if run["reason"]
                         .as_str()
                         .is_some_and(|r| r.starts_with("turn 2 is paced by the loop rate limit"))
@@ -535,7 +535,7 @@ async fn check_overflow_on_the_last_counted_turn(spend_run_budget: bool) {
     }
     let run = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+            let run = s.loop_run(&run_id).await;
             if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
                 break run;
             }
@@ -2832,9 +2832,9 @@ async fn restored_evidence_does_not_inflate_token_calibration() {
     let run_id = started["run"]["run_id"].as_str().unwrap();
     let run = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let (_, value) = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
-            if matches!(value["run"]["state"].as_str(), Some("done" | "failed" | "stopped")) {
-                break value["run"].clone();
+            let run = s.loop_run(&run_id).await;
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run.clone();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -3011,9 +3011,9 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
     let run_id = started["run"]["run_id"].as_str().unwrap();
     let run = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let (_, value) = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
-            if matches!(value["run"]["state"].as_str(), Some("done" | "failed" | "stopped")) {
-                break value["run"].clone();
+            let run = s.loop_run(&run_id).await;
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run.clone();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -3133,9 +3133,9 @@ async fn non_length_goal_digest_failure_counts_reported_usage() {
     let run_id = started["run"]["run_id"].as_str().unwrap();
     let run = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let (_, value) = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
-            if value["run"]["state"] == "failed" {
-                break value["run"].clone();
+            let run = s.loop_run(&run_id).await;
+            if run["state"] == "failed" {
+                break run.clone();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -3311,9 +3311,9 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
         let run_id = started["run"]["run_id"].as_str().unwrap();
         let run = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                let (_, value) = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
-                if value["run"]["state"] != "running" {
-                    break value["run"].clone();
+                let run = s.loop_run(&run_id).await;
+                if run["state"] != "running" {
+                    break run.clone();
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -3516,9 +3516,9 @@ async fn refreshed_goal_digest_excludes_superseded_passages() {
     let run_id = started["run"]["run_id"].as_str().unwrap();
     let run = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let (_, value) = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
-            if matches!(value["run"]["state"].as_str(), Some("done" | "failed" | "stopped")) {
-                break value["run"].clone();
+            let run = s.loop_run(&run_id).await;
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run.clone();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -3606,9 +3606,9 @@ async fn restored_goal_evidence_fits_the_remaining_turn_budget() {
     let run_id = started["run"]["run_id"].as_str().unwrap();
     let run = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let (_, value) = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
-            if matches!(value["run"]["state"].as_str(), Some("done" | "failed" | "stopped")) {
-                break value["run"].clone();
+            let run = s.loop_run(&run_id).await;
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run.clone();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -4347,7 +4347,7 @@ async fn a_search_budget_retry_restores_the_read_before_a_truncated_answer() {
     let id = started["run"]["run_id"].as_str().unwrap();
     let run = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let run = s.get_json(&format!("/api/loop/status?run_id={id}")).await.1["run"].clone();
+            let run = s.loop_run(&id).await;
             if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
                 break run;
             }
@@ -4444,7 +4444,7 @@ async fn search_only_loop_final(revision: bool) {
     let run_id = started["run"]["run_id"].as_str().unwrap().to_string();
     let mut run = Value::Null;
     for _ in 0..400 {
-        run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+        run = s.loop_run(&run_id).await;
         if run["state"] != "running" {
             break;
         }
@@ -4979,7 +4979,7 @@ async fn check_loop_listing(typed: bool, revoke: bool) {
     }
     let mut run = Value::Null;
     for _ in 0..400 {
-        run = s.get_json(&format!("/api/loop/status?run_id={run_id}")).await.1["run"].clone();
+        run = s.loop_run(&run_id).await;
         if run["stats"]["turns_completed"] == 2 {
             break;
         }

@@ -647,12 +647,12 @@ async fn a_busy_model_makes_a_loop_turn_wait_not_fail() {
         .await;
     assert_eq!(status, 200, "{body}");
     let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-    let waiting = loop_status(&s, &run_id).await;
-    assert_eq!(
-        waiting["reason"],
-        "Waiting for the local model to become available. This run will continue automatically."
-    );
+    // The gate stays held until this test drops it, so the run cannot move
+    // on: wait for its wait to show, then check it sent and counted nothing.
+    let waiting = wait_for(&s, &run_id, "the visible wait for the model", |run| {
+        run["reason"] == "Waiting for the local model to become available. This run will continue automatically."
+    })
+    .await;
     assert_eq!(s.get_json("/api/status").await.1["measuring_model_speed"], false);
     assert_eq!(waiting["state"], "running", "{waiting}");
     assert_eq!(waiting["stats"]["consecutive_failures"], 0, "{waiting}");

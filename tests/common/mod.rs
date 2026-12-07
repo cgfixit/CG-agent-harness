@@ -121,6 +121,10 @@ pub fn config_with(dir: &Path, overrides: &[(&str, &str)]) -> AppConfig {
         ("chat.compact_max_prefill_sec", "120"),
         ("compaction.summary_max_tokens", "768"),
         ("web.model_tokens", "1024"),
+        // Fixtures poll status routes every few milliseconds. At the shipped
+        // 300 requests per 240 s a seven-second loop run was refused mid-poll.
+        // Tests of the limiter set their own ceiling.
+        ("api.rate_limit.max_requests", "100000"),
     ] {
         if !overrides.iter().any(|(k, _)| *k == key) {
             text = override_yaml(&text, key, value);
@@ -461,6 +465,15 @@ impl TestServer {
         (status, body)
     }
 
+    /// One `/api/loop/status` read of `run_id`. A refusal fails here with its
+    /// body: a poll that kept only `["run"]` read a 429 or 404 as "still
+    /// running" and timed out with the cause hidden.
+    pub async fn loop_run(&self, run_id: &str) -> Value {
+        let (status, body) = self.get_json(&format!("/api/loop/status?run_id={run_id}")).await;
+        assert_eq!(status, 200, "loop status for {run_id}: {body}");
+        body["run"].clone()
+    }
+
     /// The audit log, with every line queued so far written first.
     pub fn audit_log(&self) -> String {
         self.state.audit.flush();
@@ -491,6 +504,34 @@ pub async fn hold_audit_lease(home: &Path) -> cgagentharness::common::file_lease
 }
 
 /// Error code from a `{"detail": {...}}` envelope.
+/// Wait until `ready` holds, polling every 10 ms, and fail naming `what` after
+/// ten seconds. For a test that must see another task's effect before its next
+/// step: a fixed sleep guesses that task's speed and loses on a loaded runner.
+pub async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// A stand-in for the agentic child that stays up for `secs`, for a test that
+/// needs a coding job still running. The real child cannot play that part: with
+/// the shipped `agentic.enabled: false` it prints the disabled banner and exits
+/// at once, and it never calls the fixture model, so a model delay holds nothing.
+/// Pass the path as [`ServerOptions::shim_exe`]; cancelling the job kills it.
+pub fn slow_shim(dir: &Path, secs: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = dir.join("slow-shim");
+    std::fs::write(
+        &exe,
+        format!("#!/bin/sh\nsleep {secs}\nprintf '{{\"status\":\"failed\"}}\\n'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    exe
+}
+
 pub fn code(body: &Value) -> String {
     body["detail"]["code"].as_str().unwrap_or("").to_string()
 }
