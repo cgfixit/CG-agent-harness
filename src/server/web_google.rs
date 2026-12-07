@@ -724,6 +724,8 @@ impl WebTool {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(self.limits.request_seconds);
         let mut fallback_from: Vec<&str> = Vec::new();
         let mut capped_providers = Vec::new();
+        // The last keyed hop's failure: the cause when policy refuses its fallback.
+        let mut keyed_failure: Option<crate::common::errors::HarnessError> = None;
         for (index, hop) in hops.iter().copied().enumerate() {
             self.check_enabled()?;
             let next = hops.get(index + 1).copied();
@@ -813,18 +815,36 @@ impl WebTool {
                         if failure.is(super::web_units::SEARCH_DAILY_CAP) {
                             capped_providers.push(if hop == Hop::Tavily { "Tavily" } else { "SerpAPI" });
                         }
+                        keyed_failure = Some(failure);
                     }
                     _ => {
                         let mut failure = failure;
-                        if hop == Hop::GooglePublic
-                            && matches!(
-                                failure.code.as_str(),
-                                "WEB_GOOGLE_BLOCKED"
-                                    | "WEB_GOOGLE_CHALLENGE"
-                                    | "WEB_GOOGLE_UNREADABLE"
-                                    | "WEB_GOOGLE_PERMISSION"
-                                    | "WEB_SEARCH_COOLDOWN"
-                            )
+                        // A keyed hop failed and the URL policy refuses its public
+                        // fallback: the keyed failure is the cause and keeps its
+                        // code. The policy codes would say a refusal that repeats
+                        // every turn (`loop_runner::LOOP_BLOCKING_WEB_CODES`) and
+                        // `google_hop`'s wording assumes no key, which here is
+                        // false; a timeout or spent day is not that.
+                        let policy_refused =
+                            matches!(failure.code.as_str(), "WEB_ALLOWLIST_EMPTY" | "WEB_GOOGLE_PERMISSION");
+                        let fell_back = hop == Hop::GooglePublic && policy_refused && keyed_failure.is_some();
+                        if fell_back {
+                            failure = keyed_failure.take().expect("checked above");
+                            failure.message.push_str(
+                                " The URL policy permits no public Google fallback; \
+                                 /web allow https://www.google.com/* permits it.",
+                            );
+                        }
+                        if fell_back
+                            || hop == Hop::GooglePublic
+                                && matches!(
+                                    failure.code.as_str(),
+                                    "WEB_GOOGLE_BLOCKED"
+                                        | "WEB_GOOGLE_CHALLENGE"
+                                        | "WEB_GOOGLE_UNREADABLE"
+                                        | "WEB_GOOGLE_PERMISSION"
+                                        | "WEB_SEARCH_COOLDOWN"
+                                )
                         {
                             if !capped_providers.is_empty() {
                                 failure.message.push_str(&format!(
@@ -1866,6 +1886,80 @@ mod tests {
         assert!(failure.message.contains("save a Tavily or SerpAPI key in API Keys."));
         assert!(!failure.message.contains("daily search limit"));
         assert_eq!((hits(&tv), hits(&serp), hits(&google)), (1, 1, 2));
+    }
+
+    /// A keyed search whose fallback reaches public Google after the operator
+    /// removed every URL rule, or left none for Google: the search fails with the
+    /// keyed hop's own failure (a spent SerpAPI day, a spent quota), never "no
+    /// SerpAPI key is configured", and with a code a server /loop does not treat
+    /// as a refusal that repeats every turn. The policy refuses the public hop
+    /// before any request, so this test sends nothing to Google.
+    #[tokio::test]
+    async fn a_keyed_fallback_refused_by_url_policy_reports_the_keyed_failure() {
+        let serp = chain::serpapi().await;
+        let yaml = "web: {request_seconds: 10, search: {provider: auto, fallback_to_public_google: true, \
+                    serpapi_units_per_day: 1}}";
+        let chain = chain::Chain::new(yaml, "good", &serp, None).await;
+        // The operator removed the seeded Google rule: no URL rule is left.
+        chain.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        assert_eq!(chain.search("one").await.unwrap()["provider"], "google-serpapi");
+        let failure = chain.search("two").await.unwrap_err();
+        assert_eq!(failure.code, "WEB_SEARCH_DAILY_CAP", "{}", failure.message);
+        assert!(
+            !failure.message.contains("no SerpAPI key is configured"),
+            "a saved key was reported missing: {}",
+            failure.message
+        );
+        for part in [
+            "The URL policy permits no public Google fallback; /web allow https://www.google.com/* permits it.",
+            "daily search limit was reached for SerpAPI. It resets at 00:00 UTC.",
+        ] {
+            assert!(failure.message.contains(part), "{}", failure.message);
+        }
+        assert_eq!(serp.hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // A spent quota (HTTP 429) falls through as a timeout or 5xx would, and
+        // its cooldown then skips SerpAPI the same way; other URL rules but none
+        // for Google is the same refusal. Neither stops a server loop.
+        let quota = chain::Chain::new(
+            "web: {request_seconds: 10, search: {provider: auto, fallback_to_public_google: true}}",
+            "quota",
+            &serp,
+            None,
+        )
+        .await;
+        quota.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        for (other_rule, code) in [(false, "WEB_SEARCH_QUOTA"), (true, "WEB_SEARCH_COOLDOWN")] {
+            if other_rule {
+                quota.web.allow("https://www.example.org/*", true).unwrap();
+            }
+            let failure = quota.search("three").await.unwrap_err();
+            assert_eq!(failure.code, code, "{}", failure.message);
+            assert!(
+                failure.message.contains("permits no public Google fallback"),
+                "{}",
+                failure.message
+            );
+            let event = json!({"tool": "web_search", "ok": false, "code": failure.code});
+            assert_eq!(super::super::loop_runner::loop_blocking_web_code(&[event]), None);
+        }
+
+        // Keyless, the original wording stays: there really is no SerpAPI key.
+        let keyless = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, None).await;
+        keyless.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        let failure = keyless.search("three").await.unwrap_err();
+        assert_eq!(failure.code, "WEB_ALLOWLIST_EMPTY");
+        assert!(
+            failure.message.contains("no SerpAPI key is configured"),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.message.contains("daily search limit"), "{}", failure.message);
+        assert!(
+            !failure.message.contains("save a Tavily"),
+            "one key hint is enough: {}",
+            failure.message
+        );
     }
 
     #[tokio::test]

@@ -27,8 +27,9 @@ results, valid rows, other private answers and missing or rejected keys end
 the search. A cooling keyed hop may be skipped.
 Public Google has a three-second pacing floor. Challenge/block cooldown
 ships 600 seconds; paid quota cooldown defaults to the next clock hour.
-`WEB_SEARCH_COOLDOWN` sends nothing. Public Google refusals show the capped
-providers and their UTC reset. Audit records fallback hops and SerpAPI bursts.
+`WEB_SEARCH_COOLDOWN` sends nothing. Public Google refusals show capped
+providers and UTC resets; after a keyed failure, URL-policy refusals
+return it. Audit records fallback hops and SerpAPI bursts.
 
 Paid hops reserve UTC-day units in `tools/web_units.sqlite` before send.
 The restart-only ceilings (shipped 30 Tavily credits, 8 SerpAPI searches and
