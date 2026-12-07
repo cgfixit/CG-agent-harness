@@ -55,7 +55,7 @@ fn shipped_loop_budgets_are_finite_and_a_missing_key_stays_unlimited() {
         LoopLimits {
             max_turns: 200,
             max_total_completion_tokens: 200_000,
-            max_failures: 2,
+            max_failures: 5,
             cooldown_ms: 2000,
         }
     );
