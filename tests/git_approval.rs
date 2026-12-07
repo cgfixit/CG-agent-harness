@@ -101,7 +101,7 @@ fn unrelated_staged_changes_cannot_enter_an_approved_commit() {
 fn approved_glob_filename_does_not_stage_its_neighbors() {
     let temp = tempfile::tempdir().unwrap();
     let (ctx, dest) = fixture(temp.path());
-    // Brackets exercise Git glob expansion and are valid Win32 filenames.
+    // Brackets exercise Git glob expansion.
     std::fs::write(dest.join("literal[ab].txt"), "approved\n").unwrap();
     std::fs::write(dest.join("literala.txt"), "not approved\n").unwrap();
     let ws = RepoWorkspace::attach(&ctx, &dest).unwrap();

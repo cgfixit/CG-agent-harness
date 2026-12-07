@@ -1,4 +1,4 @@
-//! Track 5 output-style presets: session select, compose, suggestions.
+//! Output-style presets: session select, compose, suggestions.
 
 mod common;
 use common::*;

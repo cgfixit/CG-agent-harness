@@ -1,4 +1,4 @@
-//! Phase 4 MCP client: broker gating, stdio/SSE fixtures, SSRF, secret stripping.
+//! Outbound MCP client: broker gating, stdio/SSE fixtures, SSRF, secret stripping.
 
 mod common;
 

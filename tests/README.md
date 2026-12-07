@@ -19,9 +19,10 @@ Docs-only classification can skip compile jobs. CI expectations: [docs/INSTALL.m
 
 - [`auth_guards.rs`](auth_guards.rs): rate, Host/origin, CSRF and account-session refusals; the optional key grants no authority.
 - [`security_headers.rs`](security_headers.rs): hardening headers, no-store on `/api`, per-response CSP nonce.
+- [`pinned_tls.rs`](pinned_tls.rs): the pinned client ignores the platform root file (Linux only; macOS does not read it).
 - [`secure_portal.rs`](secure_portal.rs): real HTTPS/HTTP account boundary, config reload (admin, CSRF, SIGHUP), shutdown.
 - [`owner_isolation.rs`](owner_isolation.rs): two accounts cannot read, mutate, export or schedule each other's sessions.
-- [`panels.rs`](panels.rs): `/api/keys`, `/web`, `/memory`, views, `/api/auth/*` and `/net` panel routes.
+- [`panels.rs`](panels.rs): `/api/keys`, `/web`, `/memory`, views, `/api/auth/*`, the `/net` panel and the netconnect diagnostics route.
 - [`diag_routes.rs`](diag_routes.rs): log allowlist, roles, CSRF, private reads and session-bound staging; restricted `auditor` chat.
 - [`persona_controls.rs`](persona_controls.rs): `/api/soul` document, proposals and prompt preview; confirm, backups, interrupted apply.
 - [`style_presets.rs`](style_presets.rs), [`runtime_skills.rs`](runtime_skills.rs): `/api/style` presets and per-session skill selection; neither executes anything.
@@ -58,9 +59,9 @@ Docs-only classification can skip compile jobs. CI expectations: [docs/INSTALL.m
 
 - [`shim_and_agent_routes.rs`](shim_and_agent_routes.rs): shim argv builder, `/api/agent/run` and `/api/agent/jobs` against the real child, the 409 banner; its self-test cannot report a missing hard sandbox under `CGAH_REQUIRE_CHECK_SANDBOX`.
 - [`agent_schedules.rs`](agent_schedules.rs), [`goal_workflow.rs`](goal_workflow.rs): unreviewed schedules fail closed, at-most-once firing; goal staging never executes.
-- [`agentic_foundations.rs`](agentic_foundations.rs): agentic config, run store, clone jail, sandbox, manifest, registry lock, `gh` argv. With `CGAH_REQUIRE_CHECK_SANDBOX` an unavailable production sandbox fails instead of skipping; CI sets it on macOS for the full run and, for the production-sandbox test, in the bubblewrap job. It is the required-sandbox gate #782 3B asked for (proposed as `CGAH_REQUIRE_MACOS_SANDBOX`).
+- [`agentic_foundations.rs`](agentic_foundations.rs): agentic config, run store, clone jail, sandbox, manifest, registry lock, `gh` argv. With `CGAH_REQUIRE_CHECK_SANDBOX` an unavailable production sandbox fails instead of skipping; CI sets it on macOS for the full run and, for the production-sandbox test, in the bubblewrap job.
 - [`write_policy.rs`](write_policy.rs), [`write_kill_switch.rs`](write_kill_switch.rs), [`git_approval.rs`](git_approval.rs): real git write gates reload per mutation; `CGAGENTHARNESS_AGENTIC_WRITE_DISABLE` still disables; approval integrity.
-- [`exact_edits.rs`](exact_edits.rs), [`real_repo_loop.rs`](real_repo_loop.rs), [`exhausted_run.rs`](exhausted_run.rs): exact-edit proposals (Unix), the loop end to end (`CGAH_REQUIRE_CHECK_SANDBOX`), exhausted-run records.
+- [`exact_edits.rs`](exact_edits.rs), [`real_repo_loop.rs`](real_repo_loop.rs), [`exhausted_run.rs`](exhausted_run.rs): exact-edit proposals, the loop end to end (`CGAH_REQUIRE_CHECK_SANDBOX`), exhausted-run records.
 - [`linux_bwrap.rs`](linux_bwrap.rs), [`macos_cargo.rs`](macos_cargo.rs): bubblewrap acceptance (`CGAH_REQUIRE_LINUX_BWRAP`); the macOS Seatbelt cargo build never skips.
 - [`process_lifecycle.rs`](process_lifecycle.rs), [`process_writer_outcome.rs`](process_writer_outcome.rs): Unix process ownership, deadlines, grandchild kill; output overflow leaves publication indeterminate.
 
@@ -73,5 +74,5 @@ Docs-only classification can skip compile jobs. CI expectations: [docs/INSTALL.m
 ## Support folders
 
 - [`common/`](common/README.md): shared in-process server, mock model, fake `gh`, bare remote, kill-switch isolation.
-- [`fixtures/`](fixtures/README.md): deterministic data: sandbox crate, structured-memory cases, phase 7 and web-research corpora.
+- [`fixtures/`](fixtures/README.md): deterministic data: sandbox crate, structured-memory cases, phase 7, web-research and research-baseline corpora.
 - [`netconnect_support/`](netconnect_support/README.md): the master, tier and scope combination table.

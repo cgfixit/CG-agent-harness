@@ -1,6 +1,5 @@
-//! /api keys, /web, /memory, views, and /api/auth/* (ports of
-//! test_harness_api_keys.py, test_harness_web.py, test_harness_memory.py,
-//! test_harness_auth.py's /api/auth cases, test_harness_tools_contract.py).
+//! Console panel routes: `/api/keys`, `/api/web`, `/api/memory`, the tool and
+//! skill views, `/api/auth/*`, and the netconnect panel and diagnostics routes.
 
 mod common;
 

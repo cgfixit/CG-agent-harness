@@ -1,4 +1,4 @@
-//! Phase 2 (#86 Session W1) non-empty allowlist red-team.
+//! Non-empty allowlist red-team (#86): what a granted rule does and does not open.
 //! Owned temp home + ephemeral loopback listeners. No live Google or SerpAPI.
 mod common;
 use axum::{routing::get, Router};

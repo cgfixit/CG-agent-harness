@@ -13,4 +13,4 @@ Deterministic test inputs; no live-provider credentials required.
   [`../structured_memory_suggestions.rs`](../structured_memory_suggestions.rs).
 - [`web-research/`](web-research/): `corpus.json`, an offline virtual-site page
   and query corpus for [examples/web_research_benchmark.rs](../../examples/web_research_benchmark.rs).
-- [`research-baseline/`](research-baseline/): the #772 12-question corpus proposal (no labels yet) and `provenance.json` read-path matrix, shape-checked by [`../research_baseline_corpus.rs`](../research_baseline_corpus.rs).
+- [`research-baseline/`](research-baseline/): the operator-approved #772 12-question corpus, its run `manifest.json`, `candidates/`, `replay/` captures and the `provenance.json` read-path matrix, checked by [`../research_baseline_corpus.rs`](../research_baseline_corpus.rs).

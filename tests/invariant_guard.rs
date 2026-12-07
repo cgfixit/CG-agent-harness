@@ -1249,7 +1249,7 @@ fn release_builds_leave_out_test_support() {
 #[test]
 fn deny_lists_ban_the_same_telemetry_crates() {
     fn entries(name: &str) -> Vec<String> {
-        // A Git for Windows checkout with core.autocrlf=true carries CRLF, and
+        // A checkout with core.autocrlf=true carries CRLF, and
         // no .gitattributes pins these files to LF; the table split below must
         // not depend on the line ending (Codex P2 on #315).
         let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(name))
@@ -2941,14 +2941,14 @@ fn console_asset_is_verbatim_with_both_placeholders() {
 ///
 /// Every source below is a spelling that imports `agentic` into a server-side
 /// module. The four legacy substring needles miss the aliased and grouped ones
-/// entirely — `assert_alias_is_invisible_to_needles` proves that rather than
-/// asserting it in prose — so the parsed check is the only thing standing
-/// between `use crate::{agentic as pipeline};` and a green build.
+/// entirely (the last assertion below proves that for the grouped rename), so
+/// the parsed check is the only thing standing between
+/// `use crate::{agentic as pipeline};` and a green build.
 #[test]
 fn aliased_and_grouped_imports_across_the_boundary_are_caught() {
     const LEGACY_NEEDLES: [&str; 4] = ["crate::agentic", "agentic::", "super::agentic", "use crate::agentic"];
 
-    // Sources that must be rejected, and whether the legacy needles see them.
+    // Sources that must be rejected, each with the name its failure prints.
     let crossings: [(&str, &str); 7] = [
         ("renamed in a group", "use crate::{agentic as pipeline};"),
         ("renamed directly", "use crate::agentic as pipeline;"),

@@ -1,4 +1,4 @@
-//! Phase 6/7 tests: loop parsing and gates, governance, writer gates, the
+//! The coding loop: loop parsing and gates, governance, writer gates, the
 //! cloud proposer against mock providers, and the END-TO-END smoke that runs
 //! the REAL binary through run -> status -> decide approve -> push -> publish
 //! -> discard with a bare origin, a fake `gh`, and a mock model.
@@ -31,8 +31,8 @@ use cgagentharness::common::injection::Scanner;
 use common::*;
 use serde_json::{json, Value};
 
-// Only exercised by the `#[cfg(unix)]` real-repo-loop tests below, which
-// (like the rest of the sandbox stack) run on unix only.
+// Only the `#[cfg(unix)]` real-repo-loop tests below use this, so it carries
+// their gate.
 #[cfg(unix)]
 const HEX_RE: &str = "^[0-9a-f]{32}$";
 
@@ -175,10 +175,8 @@ fn code_shape_rules_are_combinations() {
 // ---------------------------------------------------------------- the loop with a scripted proposer
 //
 // This whole section -- the proposer double and its four helpers -- exists
-// only to feed the `#[cfg(unix)]` real-repo-loop tests below (the sandbox
-// stack they exercise is unix-only), so it is gated the same way; otherwise
-// it is unused-and-therefore-a-warning (promoted to an error by `-D
-// warnings`) on a non-unix build.
+// only to feed the `#[cfg(unix)]` real-repo-loop tests below, so it carries
+// their gate.
 
 #[cfg(unix)]
 struct ScriptedProposer {

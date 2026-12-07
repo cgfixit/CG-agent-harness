@@ -1,4 +1,4 @@
-//! Slice A spend ledger: shipped parse/append/rollup on the real chat path.
+//! Spend ledger: shipped parse/append/rollup on the real chat path.
 
 mod common;
 

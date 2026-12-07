@@ -1,6 +1,5 @@
-//! Phase 1 tests for the shared primitives (ports of CyClaw's
-//! test_harness_atomic_write.py, test_ratelimit.py, test_agent_identity.py,
-//! test_authn.py, test_harness_error_redaction.py and friends).
+//! The shared primitives under `src/common`: atomic writes, the rate limiter,
+//! agent identity, auth records, error redaction and `flag_is_true`.
 
 use std::collections::BTreeSet;
 use std::path::Path;

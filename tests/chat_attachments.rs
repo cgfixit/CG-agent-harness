@@ -1,4 +1,5 @@
-//! Track 6A text attachments: limits, magic, fence, and non-local ignore.
+//! Chat attachments (text, DOCX, PDF text) and the notes corpus: limits, magic,
+//! the prompt fence, pins, and the refusal on cloud and agent surfaces.
 
 mod common;
 

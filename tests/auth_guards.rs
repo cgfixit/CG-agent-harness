@@ -1,4 +1,4 @@
-//! Port of tests/test_harness_auth.py (guard chain: rate limit -> origin -> key -> CSRF).
+//! The request guard chain, in order: rate limit -> origin -> key -> CSRF.
 
 mod common;
 

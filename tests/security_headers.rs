@@ -1,4 +1,4 @@
-//! Port of tests/test_harness_security_headers.py.
+//! Hardening headers on every response, no-store on `/api`, and the per-response CSP nonce.
 
 mod common;
 

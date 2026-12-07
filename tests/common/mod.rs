@@ -207,8 +207,8 @@ pub struct ServerOptions {
     /// Test hook: the credential store the server uses. `None` gives a fresh
     /// [`MemoryCredentialStore`], never the operator's real OS store.
     pub credential_store: Option<Arc<dyn CredentialStore>>,
-    /// Opt in to the real OS credential store (Keychain, Credential Manager,
-    /// Secret Service). A test that sets this holds an [`OsCredentialCleanup`]
+    /// Opt in to the real OS credential store (Keychain, Secret Service). A
+    /// test that sets this holds an [`OsCredentialCleanup`]
     /// for every name it saves; `tests/invariant_guard.rs` checks the pairing.
     pub os_credential_store: bool,
 }

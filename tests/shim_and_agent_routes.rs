@@ -1,5 +1,5 @@
-//! Ports of test_ops_runner.py (agentic half), test_harness_agent_routes.py,
-//! and the shim timeout contract. The child is the REAL binary.
+//! The shim's argv builder and timeout contract, and the `/api/agent/run` and
+//! `/api/agent/jobs` routes. The child is the REAL binary.
 
 mod common;
 

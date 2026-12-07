@@ -1,4 +1,4 @@
-//! Phase 8 scheduled agentic runs: persist, fail-closed unreviewed, at-most-once.
+//! Scheduled agentic runs: persist, fail-closed unreviewed, at-most-once.
 
 mod common;
 
