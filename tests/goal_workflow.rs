@@ -40,21 +40,41 @@ async fn goal_staging_is_durable_and_never_executes_or_confirms() {
     );
     let mut req = stage["request"].clone();
     req["reason"] = json!("Review goal request");
-    assert_eq!(s.post_json("/api/agent/jobs", req.clone()).await.0, 400);
+    assert_eq!(
+        refused(&s, "/api/agent/jobs", req.clone()).await,
+        (400, "GOAL_CONFIRM".into())
+    );
     assert!(s.state.jobs.list("local").is_empty());
     req["confirm"] = json!(true);
     assert_eq!(
-        s.post_json("/api/agent/run", req.clone()).await.0,
-        400,
+        refused(&s, "/api/agent/run", req.clone()).await,
+        (400, "GOAL_REQUIRES_JOB".into()),
         "goal uses durable job route only"
     );
     s.post_json(&format!("/api/sessions/{id}/goal"), json!({"goal":"Changed goal"}))
         .await;
-    assert_eq!(s.post_json("/api/agent/jobs", req).await.0, 409);
+    assert_stage_no_longer_binds(&s, req).await;
     assert!(s.state.jobs.list("local").is_empty());
     assert_eq!(
         s.get_json(&format!("/api/sessions/{id}/goal-stage")).await.1["status"],
         "stale"
+    );
+}
+/// Status and error code of a refused POST. Several gates share each status
+/// on these routes, so the status alone does not say which one refused.
+async fn refused(s: &TestServer, path: &str, body: serde_json::Value) -> (u16, String) {
+    let (status, resp) = s.post_json(path, body).await;
+    (status, code(&resp))
+}
+
+/// A changed goal and an already-claimed stage are the same refusal: the
+/// session error has a shared code, so the message is what names the binding.
+async fn assert_stage_no_longer_binds(s: &TestServer, req: serde_json::Value) {
+    let (status, resp) = s.post_json("/api/agent/jobs", req).await;
+    assert_eq!(status, 409, "{resp}");
+    assert!(
+        message(&resp).starts_with("Goal stage changed, is stale, or was already submitted"),
+        "{resp}"
     );
 }
 #[tokio::test]
@@ -83,7 +103,7 @@ async fn goal_job_preserves_policy_refusal_and_cannot_replay_a_claimed_stage() {
         job["status"], "failed",
         "disabled policy cannot produce a completed task"
     );
-    assert_eq!(s.post_json("/api/agent/jobs", req).await.0, 409);
+    assert_stage_no_longer_binds(&s, req).await;
     assert_eq!(s.state.jobs.list("local").len(), 1);
     assert!(model.requests.lock().unwrap().is_empty());
     let (_, task) = s.get_json(&format!("/api/sessions/{id}/goal-stage")).await;
@@ -110,9 +130,12 @@ async fn unauthorized_profiles_and_revoked_tool_policy_do_not_claim_the_goal() {
     req["reason"] = json!("Test denial");
     req["confirm"] = json!(true);
     req["checks"] = json!(["sh -c anything"]);
-    assert_eq!(s.post_json("/api/agent/jobs", req.clone()).await.0, 400);
+    assert_eq!(
+        refused(&s, "/api/agent/jobs", req.clone()).await,
+        (400, "UNKNOWN_CHECK_PROFILE".into())
+    );
     req["checks"] = json!(["cargo-test"]);
-    assert_eq!(s.post_json("/api/agent/jobs", req).await.0, 403);
+    assert_eq!(refused(&s, "/api/agent/jobs", req).await, (403, "TOOL_DENIED".into()));
     assert!(s.state.jobs.list("local").is_empty());
     assert_eq!(
         s.get_json(&format!("/api/sessions/{id}/goal-stage")).await.1["status"],

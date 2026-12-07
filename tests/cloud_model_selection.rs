@@ -725,8 +725,10 @@ async fn an_ollama_cloud_tag_is_refused_as_a_local_model() {
             body["detail"]["code"], "MODEL_SELECTION_REJECTED",
             "a chat turn naming {tag}"
         );
+        // The request schema refuses the tag. Any non-200 used to pass here,
+        // and this fixture's missing pull route is a 502 on its own.
         let (status, _) = s.post_json("/api/ollama/pull", json!({"model": tag})).await;
-        assert_ne!(status, 200, "pulling {tag}");
+        assert_eq!(status, 422, "pulling {tag}");
     }
     assert!(
         model.requests.lock().unwrap().is_empty(),

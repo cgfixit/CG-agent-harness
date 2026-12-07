@@ -999,13 +999,30 @@ fn cli_surface_hides_agentic_and_refuses_unknown_subcommands() {
 fn serve_refuses_a_non_loopback_bind() {
     let home = tempfile::tempdir().unwrap();
     for host in ["0.0.0.0", "1.2.3.4", "example.com"] {
-        let out = std::process::Command::new(BIN)
+        let mut child = std::process::Command::new(BIN)
             .args(["serve", "--host", host, "--port", "18791"])
             .env("CGAGENTHARNESS_HOME", home.path())
-            .output()
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
-        assert!(!out.status.success(), "serve --host {host} must be refused");
-        let err = String::from_utf8_lossy(&out.stderr);
+        // A refusal exits before it binds. A host that was accepted would serve
+        // until the CI job timed out, so the wait is bounded and the child killed.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("serve --host {host} kept running instead of refusing the host");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!status.success(), "serve --host {host} must be refused");
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
         assert!(
             err.contains("loopback"),
             "non-loopback refusal must name the loopback rule: {err}"

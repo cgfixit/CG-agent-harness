@@ -23,7 +23,7 @@ use cgagentharness::agentic::proposer::ProposerClient;
 use cgagentharness::agentic::real_repo_loop::*;
 #[cfg(unix)]
 use cgagentharness::agentic::workspace::RepoWorkspace;
-use cgagentharness::agentic::writer::{build_write_argv, env_value_disables, execute_write, plan_write, require_gates};
+use cgagentharness::agentic::writer::{build_write_argv, execute_write, plan_write, require_gates};
 use cgagentharness::common::audit::Audit;
 #[cfg(unix)]
 use cgagentharness::common::errors::Result;
@@ -1178,18 +1178,6 @@ fn writer_gates_in_order_and_plan_integrity() {
     let publish = build_write_argv("pr_create", "o/r", &json!({"head": "codex/x", "base": "trunk"}), "gh").unwrap();
     let base_at = publish.iter().position(|a| a == "--base").unwrap();
     assert_eq!(publish[base_at + 1], "trunk");
-    for (raw, disables) in [
-        ("1", true),
-        ("true", true),
-        ("YES", true),
-        ("on", true),
-        ("0", false),
-        ("", false),
-        ("false", false),
-        ("maybe", false),
-    ] {
-        assert_eq!(env_value_disables(raw), disables, "{raw}");
-    }
     let text = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
     assert!(text.contains("agentic_write_refused"));
     assert!(text.contains("agentic_write_dryrun"));

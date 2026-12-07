@@ -97,7 +97,7 @@ fn ratelimit_sweeps_idle_clients() {
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "window_seconds must be positive")]
 fn ratelimit_rejects_non_positive_window() {
     let _ = RateLimiter::new(1, 0.0);
 }

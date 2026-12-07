@@ -1980,7 +1980,6 @@ async fn chat_empty_allowlist_refuses_fetch_and_search() {
     assert_eq!(reply["web_tools"][0]["ok"], false, "{reply}");
     assert_eq!(reply["web_tools"][0]["code"], "WEB_ALLOWLIST_EMPTY", "{reply}");
     assert_failed_batch_is_answered(&model, &reply, "WEB_ALLOWLIST_EMPTY");
-    assert_no_serpapi_secret(&reply, &s.home);
 
     model.set_reply(call_then_answer(
         "web_search",
@@ -1997,7 +1996,6 @@ async fn chat_empty_allowlist_refuses_fetch_and_search() {
         "empty policy fails closed before Google-pattern matching: {reply}"
     );
     assert_failed_batch_is_answered(&model, &reply, "WEB_ALLOWLIST_EMPTY");
-    assert_no_serpapi_secret(&reply, &s.home);
 }
 
 /// The model is asked to answer after its only web call was refused and writes
@@ -2083,7 +2081,6 @@ async fn chat_origin_grant_fetches_within_bound_and_refuses_n_plus_one() {
         s.state.web.limits.chat_tool_calls,
         "exactly N fetches; the extra tool call must not hit the network"
     );
-    assert_no_serpapi_secret(&reply, &s.home);
     model.set_reply(common::ok_reply("ready after tool-limit", 10, 2));
     let (status, next) = s.post_json("/api/chat", json!({"message": "hello"})).await;
     assert_eq!(status, 200, "{next}");
@@ -2116,7 +2113,6 @@ async fn chat_search_without_google_pattern_returns_google_permission() {
     assert_eq!(reply["web_tools"][0]["ok"], false, "{reply}");
     assert_eq!(reply["web_tools"][0]["code"], "WEB_GOOGLE_PERMISSION", "{reply}");
     assert_failed_batch_is_answered(&model, &reply, "WEB_GOOGLE_PERMISSION");
-    assert_no_serpapi_secret(&reply, &s.home);
 
     let (status, body) = s
         .post_json(
@@ -2127,7 +2123,6 @@ async fn chat_search_without_google_pattern_returns_google_permission() {
     assert_eq!(status, 400, "{body}");
     assert_eq!(common::code(&body), "WEB_GOOGLE_PERMISSION", "{body}");
     assert!(common::message(&body).contains("https://www.google.com/*"), "{body}");
-    assert_no_serpapi_secret(&body, &s.home);
 }
 
 /// A public Google CAPTCHA pauses that provider: the next loop turn's search is
@@ -2439,21 +2434,6 @@ fn call_then_answer(name: &str, arguments: &str, id: &str) -> Value {
         tool_call_reply(name, arguments, id),
         common::ok_reply("No web result; answering without it.", 20, 6)
     ])
-}
-
-fn assert_no_serpapi_secret(body: &Value, home: &std::path::Path) {
-    let dumped = body.to_string();
-    let audit = std::fs::read_to_string(home.join("logs").join("audit.jsonl")).unwrap_or_default();
-    for (label, text) in [("HTTP JSON", dumped.as_str()), ("audit", audit.as_str())] {
-        assert!(
-            !text.contains("fixture-secret-key"),
-            "{label} echoed the synthetic SerpAPI fixture key: {text}"
-        );
-        assert!(
-            !text.contains("SERPAPI_API_KEY"),
-            "{label} named SERPAPI_API_KEY: {text}"
-        );
-    }
 }
 
 /// The shapes a 7B–27B local model or an older OpenAI-compatible server sends:

@@ -118,8 +118,9 @@ async fn missing_local_usage_marks_usage_missing() {
 async fn spend_summary_is_csrf_guarded() {
     let model = start_mock_model().await;
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
-    let (status, _) = s.open_get("/api/spend/summary").await;
-    assert_ne!(status, 200);
+    let (status, body) = s.open_get("/api/spend/summary").await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(code(&body), "CSRF_TOKEN_INVALID", "{body}");
 }
 
 #[tokio::test]

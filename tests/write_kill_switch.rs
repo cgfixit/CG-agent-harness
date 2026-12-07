@@ -33,10 +33,17 @@ fn kill_switch_parse_table_is_disable_only() {
         ("true", true),
         ("YES", true),
         ("on", true),
+        // An exported value keeps its shell whitespace and case.
+        (" 1 ", true),
+        ("On\n", true),
         ("0", false),
         ("", false),
         ("false", false),
+        ("no", false),
+        ("off", false),
+        ("2", false),
         ("maybe", false),
+        ("1 1", false),
     ] {
         assert_eq!(env_value_disables(raw), disables, "{raw}");
     }
