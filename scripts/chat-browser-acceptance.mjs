@@ -41,6 +41,7 @@ const savedKeys=new Map(hiddenKeys.map(name=>[name,'fixture-existing-key-9012'])
 let searchFallback=false; // /api/web/search answers as a public-Google hop after a failed Tavily; 'constructor' must not resolve to a label
 let automationFixture=null; // null keeps the unknown-path {} reply for the header feature probes
 let loopFixture=null;
+let tuneHeld=false; // the model speed measurement owns the model: status says so and /api/chat refuses; 'json' answers 409 instead of the server's stream error
 const headerState='["openAnalytics","openDeliveries","openSchedules"].filter(id=>!document.getElementById(id).hidden).join()';
 const sessions = new Map(); const requests=[]; let sequence=0, mode='normal', tokens=2, summaryTokens=0;
 let browseJob=null,browseJobsUnsupported=false;
@@ -183,7 +184,7 @@ const server=createServer(async(req,res)=>{
  }
  if(path==='/api/status'&&authFixture&&(!signedIn||mustChange)){reply({version:'fixture',auth_enabled:true});return;}
  if(path==='/api/status'&&authFixture&&authRole==='auditor'){reply({version:'fixture',auth_enabled:true,model:'mock',provider:'mock',chat_mode:'conversation',soul_enabled:false,memory_enabled:false,chat_tools_available:false,sessions:sessions.size});return;}
- if(path==='/api/status'){reply({model:'mock',provider:'mock',home:'/fixture',soul_enabled:true,soul:{loaded:false,unavailable_reason:'missing'},total_tokens:987654,loop:loopFixture});return;}
+ if(path==='/api/status'){reply({model:'mock',provider:'mock',home:'/fixture',soul_enabled:true,soul:{loaded:false,unavailable_reason:'missing'},total_tokens:987654,loop:loopFixture,measuring_model_speed:!!tuneHeld});return;}
  if(path==='/api/soul/document'){
   if(req.method==='POST'){if(!body.confirm){reply({detail:{code:'SOUL_CONFIRM',message:'Confirmation required'}},400);return;}persona=body.content;reply({saved:true,revision:'1'.repeat(64)});return;}
   // As the server does: only the shared-content manager is sent the backup list.
@@ -334,6 +335,11 @@ const server=createServer(async(req,res)=>{
   reply({owner_id:'user_fixture_owner',hits,count:hits.length,retrieval:true,fts:true,type:'untrusted_background_context',scope:'search candidates only; not injected unless retrieve/auto_retrieval picks them'});return;
  }
  if(path==='/api/chat'){
+  if(tuneHeld){
+   const busy={detail:{code:'CHAT_BUSY',message:'the local model is busy with a model speed measurement; try again when it finishes',details:{session_id:body.session_id,timeout_sec:120,busy:'model_tune'}}};
+   if(tuneHeld==='json'){reply(busy,409);return;}
+   res.writeHead(200,{'Content-Type':'text/event-stream'});res.end('data: '+JSON.stringify({type:'error',error:busy,headers:[]})+'\n\n');return;
+  }
   if(mode==='stream' || mode==='stream-error'){
    assert.equal(req.headers.accept,'text/event-stream');
    const fail=mode==='stream-error';
@@ -1019,6 +1025,33 @@ try {
  summaryTokens=999;await evaluate('MAX_LOOP_TOTAL_COMPLETION_TOKENS = 1000');await send('/loop');assert.equal(await evaluate('loopState'),null,'the loop budget charges known_completion_tokens');await evaluate('MAX_LOOP_TOTAL_COMPLETION_TOKENS = 0');summaryTokens=0;
  mode='rate';await send('/loop');assert.equal(await evaluate('loopState'),null);
  mode='failure';await send('/loop');await send('/loop');assert.equal(await evaluate('loopState'),null);
+ // #1211: a manual /loop turn refused for the model speed measurement waits, then runs once.
+ {
+  const streamText='document.getElementById("stream").innerText';
+  const waits=()=>evaluate(streamText+'.split("the model speed is being measured").length-1');
+  mode='normal';tuneHeld=true;before=chatCount();const waitsBefore=await waits();
+  const measured=send('/loop');await until(streamText+'.split("the model speed is being measured").length-1==='+(waitsBefore+1));
+  assert.equal(chatCount(),before+1);assert.ok(await evaluate('!!loopState&&!!inflightChat&&document.getElementById("send").disabled'),'the turn stays pending while the measurement runs');
+  await until('document.getElementById("hModelV").textContent.includes("measuring speed")');
+  tuneHeld=false;await measured;
+  assert.equal(chatCount(),before+2,'the refused turn is sent once more when the measurement ends');
+  assert.ok(await evaluate('!!loopState&&loopState.failures===0'),'the wait is not counted as a failed turn');
+  assert.ok(!(await evaluate(streamText)).includes('loop stopped — CHAT_BUSY'));
+  await until('!document.getElementById("hModelV").textContent.includes("measuring speed")');
+  await send('/loop stop');assert.equal(await evaluate('loopState'),null);
+  // /loop stop ends the wait, and nothing is sent when the measurement then ends.
+  tuneHeld=true;before=chatCount();const abandoned=send('/loop');await until(streamText+'.split("the model speed is being measured").length-1==='+(waitsBefore+2));
+  await send('/loop stop');await abandoned;assert.equal(await evaluate('loopState'),null);
+  tuneHeld=false;await pause(3500);assert.equal(chatCount(),before+1,'a stopped wait sends nothing more');
+  assert.ok(await evaluate('!document.getElementById("send").disabled'),'the send gate reopens after a stopped wait');
+  // Ordinary chat still refuses at once, and says what is running, for the stream error and the 409 body alike.
+  for(const shape of [true,'json']){
+   tuneHeld=shape;before=chatCount();await send('hello during the measurement');tuneHeld=false;
+   assert.equal(chatCount(),before+1);
+   const refusal=await evaluate('Array.from(document.querySelectorAll("#stream .msg.err")).at(-1).innerText');
+   assert.ok(refusal.includes("The model's speed is being measured")&&!refusal.includes('A local model turn is still running')&&!refusal.includes('/loop stop'),refusal);
+  }
+ }
  mode='delay';const generation=send('/loop');await until('!!inflightChat');
  const beforeHelpStop=requests.filter(r=>r[1]==='/api/chat/cancel').length;
  for(const command of ['/loop stop --help','/ loop stop'])await send(command);
@@ -1360,7 +1393,7 @@ try {
  assert.equal(await evaluate('document.getElementById("passwordDialog").open'),false);
  assert.equal(await evaluate('document.getElementById("sProvider").textContent'),'sign in');
  assert.equal(pageErrors.length,0,'page must not throw: '+pageErrors.join('; '));
- console.log(JSON.stringify({passed:true,coverage:['complete alphabetical command menu and matching help; staging without execution','folded command families and per-command manual that only inserts','parser refusal and outage never dispatch raw commands; exact cancellation remains available','incremental SSE with split UTF-8 and provisional-text cleanup','Google and page search routing','web tool sources and failures','SerpAPI key masked save and clear','minimal anonymous status','direct first-run password setup without implicit login; protected replacement and lock/reopen','API Keys catalog save/clear/masked status','auditor login with narrowed sessions pane and restricted status','logout clears UI','fresh transcript','full session restore without duplication','last 50 prompt recall, draft restoration and per-session isolation','late reply session isolation','staged approval reset','goal coding staging','refresh recovery','no implicit confirmation','prompt skill selection/clear','fixed check staging/refusal','persona editor','preview without write','explicit save confirmation','prompt viewer','unset persona diagnostics','first session','goal set/show/clear','manual continuation','unbounded /status and /loop notices clear when finite; warning never blocks','goal text in /loop','auto start after a 5 s countdown and its cancellation','auto cooldown stop','generation cancellation','session switch','Sessions-pane transcript search (text-only, stale-safe) and clicked-row Markdown export','repeat stop','GOAL_DONE advisory','aggregate budget','rate limit','model failures','no agent execution','/browse file-like first site shown and run only on the repeated line','all memory gate slash mappings on and off','memory remember confirmation and reason','memory pending proposal Apply/Reject with reason and revision','memory store-closed refusal','memory facts listing, status alias and owner counts; Apply names the fact store','rejected logout resets the transcript, Memory pane and active session like a successful logout, even when the follow-up probe fails','memory search candidates only','memory retrieve force-include','header buttons follow account state and feature probes','Estimate draft inside Analytics','exfiltration-shaped reply, inserted markup and preview HTML reach no collector under the shipped CSPs']}));
+ console.log(JSON.stringify({passed:true,coverage:['complete alphabetical command menu and matching help; staging without execution','a manual loop turn waits out the model speed measurement, honors /loop stop, and ordinary chat names the measurement','folded command families and per-command manual that only inserts','parser refusal and outage never dispatch raw commands; exact cancellation remains available','incremental SSE with split UTF-8 and provisional-text cleanup','Google and page search routing','web tool sources and failures','SerpAPI key masked save and clear','minimal anonymous status','direct first-run password setup without implicit login; protected replacement and lock/reopen','API Keys catalog save/clear/masked status','auditor login with narrowed sessions pane and restricted status','logout clears UI','fresh transcript','full session restore without duplication','last 50 prompt recall, draft restoration and per-session isolation','late reply session isolation','staged approval reset','goal coding staging','refresh recovery','no implicit confirmation','prompt skill selection/clear','fixed check staging/refusal','persona editor','preview without write','explicit save confirmation','prompt viewer','unset persona diagnostics','first session','goal set/show/clear','manual continuation','unbounded /status and /loop notices clear when finite; warning never blocks','goal text in /loop','auto start after a 5 s countdown and its cancellation','auto cooldown stop','generation cancellation','session switch','Sessions-pane transcript search (text-only, stale-safe) and clicked-row Markdown export','repeat stop','GOAL_DONE advisory','aggregate budget','rate limit','model failures','no agent execution','/browse file-like first site shown and run only on the repeated line','all memory gate slash mappings on and off','memory remember confirmation and reason','memory pending proposal Apply/Reject with reason and revision','memory store-closed refusal','memory facts listing, status alias and owner counts; Apply names the fact store','rejected logout resets the transcript, Memory pane and active session like a successful logout, even when the follow-up probe fails','memory search candidates only','memory retrieve force-include','header buttons follow account state and feature probes','Estimate draft inside Analytics','exfiltration-shaped reply, inserted markup and preview HTML reach no collector under the shipped CSPs']}));
  }
 } finally {
  if(ws)ws.close();chrome.kill('SIGTERM');await new Promise(r=>{chrome.once('exit',r);setTimeout(r,2000);});server.closeAllConnections();server.close();collector.closeAllConnections();collector.close();await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200});
