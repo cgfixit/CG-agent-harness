@@ -30,12 +30,11 @@ ships 600 seconds; paid quota cooldown defaults to the next clock hour.
 `WEB_SEARCH_COOLDOWN` sends nothing. Public Google refusals show the capped
 providers and their UTC reset. Audit records fallback hops and SerpAPI bursts.
 
-Paid hops reserve UTC-day units in `tools/web_units.sqlite` before send.
-The restart-only ceilings (shipped 30 Tavily credits, 8 SerpAPI searches and
-30 Firecrawl credits per day) count every request on this home across turns,
-jobs, CLI and restarts. An unavailable ledger refuses paid dispatch. Units
-return only for a request never sent; a timeout or crash after sending keeps
-them. Provider dashboards may count other clients separately.
+Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-only
+ceilings per home and UTC day ship at 30 Tavily credits, 8 SerpAPI searches and 30
+Firecrawl credits across turns, jobs, CLI and restarts. An unavailable ledger
+refuses paid dispatch. Only unsent requests release reservations. Check Firecrawl's
+dashboard for the account's remaining credits.
 
 Listings carry rank, title, URL, snippet and bounded optional metadata.
 SerpAPI spelling and related queries grant no reads. Listings exclude answer
@@ -61,20 +60,19 @@ approval under `web.fetch_provenance`; operator, `/loop` and JSON turns get
 `WEB_FETCH_COMPOSED`. A URL the message or goal wrote is not composed,
 despite scheme case, trailing punctuation or markdown marks.
 
-Opt-in Firecrawl sees only an exact eligible URL after
-403, 429, 503, a qualifying script shell, oversize body or a PDF classified
-textless, over limit or malformed. Busy, encrypted, timed-out or failed PDF
-workers stay local.
-A script shell is scripted HTML whose extracted text is under 200
-characters and 5% of the markup. Firecrawl sends one
-Markdown scrape with `maxAge: 0`, `storeInCache: false` and
-a 10-page PDF cap. Enabled configurations require at least 11 daily credits.
-`web.firecrawl.max_per_hour` (shipped 20) caps reads per clock hour
-(`WEB_FALLBACK_CAP`); an unsent read returns its slot. Each fallback
-reserves one standard scrape credit plus ten for PDF parsing. The
-final URL must match. A failed fallback keeps the local result, with its code
-in `details.fallback`. Successful excerpts
-carry `via: firecrawl` and contribute no links.
+Opt-in Firecrawl retries the exact eligible URL after 403, 429, 503,
+oversize bodies, thin script shells (text under 200 characters and 5% of markup),
+or textless, over-limit or malformed PDFs. Busy, encrypted, timed-out or failed
+PDF workers stay local. One Markdown scrape sets `maxAge: 0`,
+`storeInCache: false` and a ten-page PDF cap. Every dispatch reserves 11 local
+units (one scrape plus ten pages). Enabling requires at least 11 units/day.
+`web.firecrawl.max_per_hour` ships at 20. Unsent reads release their slot.
+Success requires the same final URL and returns `via: firecrawl` without links.
+
+If fallback fails, a single-URL HTTP fetch returns the pinned error code or the thin pinned page.
+Check `web_fetch_fallback` in the audit log for the trigger (`from`), outcome (`ok`) and failure `code`.
+`WEB_FALLBACK_CAP` means a local hourly or daily limit. Daily reservation refusals also emit
+`web_units_refused`. `WEB_FALLBACK_QUOTA` means Firecrawl returned 402 or 429.
 
 ### Passage selection and loop carryover
 
