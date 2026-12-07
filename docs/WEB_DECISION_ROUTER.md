@@ -2,15 +2,10 @@
 
 ## Routing design
 
-`/goal --web off <goal>` disables web, `fetch` allows reads and `all`
-search plus reads. Loops inherit the goal mode (default `web.goal_web_default`). Uploaded notes
-withhold search until the user requests outside sources. The server enforces authority, provenance and budgets.
-Standalone `/web research` runs separately.
-
-1. Search when local evidence is insufficient.
-2. Read primary sources and identify gaps.
-3. Reuse fresh evidence, refreshing when needed; publication dates come
-   from sources.
+Loops inherit the [goal's web mode](CONSOLE.md#71-sessions-and-bounded-chat-continuation). Uploaded notes
+withhold search until the user requests outside sources. Publication dates come from sources.
+Standalone `/web research` runs separately and supports
+[provider discovery](SECURE_RESEARCH.md#fetch-discovery-and-research).
 
 Revision comparisons retain dates, issue metadata, probabilities and requested original funder roles.
 Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context.
@@ -27,7 +22,7 @@ true. Hops share one search slot and `web.request_seconds` deadline;
 cooling hops give up their time share.
 The public hop gets its outstanding pacing wait plus one second when possible.
 Transport/DNS failure (a 0.0.0.0/:: block counts), timeout,
-non-200, paid quota or unavailable units can move to a fallback. Clean zero
+non-200, paid quota or unavailable units can fall back. Clean zero
 results, valid rows, other private answers and missing or rejected keys end
 the search. A cooling keyed hop may be skipped.
 Public Google has a three-second pacing floor. Challenge/block cooldown
@@ -53,33 +48,33 @@ can refine ambiguous listings. Once searches run out, listings offer selection o
 when reads remain. Loops keep `result_reads.max_urls` recent IDs across turns;
 chat IDs expire each turn. Reads recheck authority.
 
-Standalone research supports [provider discovery](SECURE_RESEARCH.md#fetch-discovery-and-research).
-
 ### Read authority and fallback
 
 An administrator's own listings can grant exact result URLs for the turn or
 `/loop` run under `web.search.result_reads` (on if missing, off only via literal false).
 `max_urls` ships 20. `arxiv_pdf` (literal true; shipped on) also grants
 the exact PDF of a listed arXiv abstract within that cap. These grants are
-ephemeral, nothing is saved to policy, and blocks, DNS, redirect and account
+ephemeral and unsaved; blocks, DNS, redirect and account
 checks still apply. Operators use URL policy only. A model-composed URL
 allowed solely by a wildcard rule or denylist mode needs live administrator
 approval under `web.fetch_provenance`; operator, `/loop` and JSON turns get
 `WEB_FETCH_COMPOSED`. A URL the message or goal wrote is not composed,
-despite scheme case, trailing punctuation or markdown marks. See [chat web tools](SECURE_RESEARCH.md#chat-web-tools).
+despite scheme case, trailing punctuation or markdown marks.
 
 Opt-in Firecrawl sees only an exact eligible URL after
 403, 429, 503, a qualifying script shell, oversize body or a PDF classified
 textless, over limit or malformed. Busy, encrypted, timed-out or failed PDF
-workers stay local. An abort is over limit only with a worker heap-cap marker.
+workers stay local.
 A script shell is scripted HTML whose extracted text is under 200
 characters and 5% of the markup. Firecrawl sends one
 Markdown scrape with `maxAge: 0`, `storeInCache: false` and
-a 10-page PDF cap. Enabled configurations require at least 11 daily credits. Each fallback
+a 10-page PDF cap. Enabled configurations require at least 11 daily credits.
+`web.firecrawl.max_per_hour` (shipped 20) caps reads per clock hour
+(`WEB_FALLBACK_CAP`); an unsent read returns its slot. Each fallback
 reserves one standard scrape credit plus ten for PDF parsing. The
 final URL must match. A failed fallback keeps the local result, with its code
 in `details.fallback`. Successful excerpts
-carry `via: firecrawl` and contribute no links. See [fetch and research](SECURE_RESEARCH.md#fetch-discovery-and-research).
+carry `via: firecrawl` and contribute no links.
 
 ### Passage selection and loop carryover
 
@@ -101,7 +96,7 @@ latest three passage IDs each), sixteen queries and one validated packet. Restor
 age and hashes, and maps citations to URLs. `web.carry_forward_sources` lists
 permitted earlier URLs and queries from the session's `web_sources`.
 
-Batches are validated before dispatch. Bounds fail per call; overflow returns
+Batches are validated before dispatch; bounds fail per call; overflow returns
 `WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
 can retry an overlong fetch focus. Repeating that exact request next round shortens
 the focus, rechecks authority and spends another read.
@@ -112,8 +107,8 @@ it requests one tools-off synthesis within the remaining turn and completion lim
 
 ### Budgets and verification
 
-At the shipped 32,768-token profile, `web.total_tokens` is 28,000,
-`web.evidence_tokens` is 6,000 and `web.chat_tool_calls` is 30.
+The shipped 32,768-token profile sets `web.total_tokens` 28,000,
+`web.evidence_tokens` 6,000 and `web.chat_tool_calls` 30.
 Budgets reserve room for offered tools (including opt-in `web_select`), a reply,
 restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
 `WEB_TOOLS_WITHHELD` reserves room to answer after evidence.
@@ -125,7 +120,7 @@ Typed publication-correction loops admit three distinct whole passages per URL, 
 rereads and digests. With a finite completion budget, they reserve half (up to the reply cap) for planning and synthesis.
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch. Excess calls return `WEB_RUN_BUDGET`. On exhaustion, [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
-reserve one answer turn within their caps. [Models](MODELS.md) covers the loaded window.
+reserve one answer turn within their caps.
 Standalone research discovery (shipped 1,200 seconds) and synthesis
 (shipped 1,800 seconds) have separate deadlines; discovery also bounds
 pages, bytes and per-origin reads. Account, URL policy and
