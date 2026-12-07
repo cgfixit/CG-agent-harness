@@ -12,9 +12,8 @@ requires a human decision.
 ## Gates
 
 All nine `structured_memory.*` flags ship true. Missing and quoted values are
-off. Opening the store requires `enabled: true` at restart. With the store
-open, administrators can override each sub-gate live via `/memory <name>
-on|off`. `memory/structured_gates.json` persists the override, saved before it
+off. Opening the store requires `enabled: true` at restart; administrators
+can then override each sub-gate live via `/memory <name> on|off`. `memory/structured_gates.json` persists the override, saved before it
 takes effect; a failed save changes nothing. Malformed override state fails
 startup.
 
@@ -56,7 +55,7 @@ Candidates must satisfy schema, source membership, sensitivity, confidence
 and fact bindings. Duplicate normalized facts and pending or rejected
 proposals are filtered. Full capacity refuses generation or trims a batch to
 free slots. Successful runs create pending `session_summary` or `insight`
-proposals. They leave the episode's human summary and consolidation state
+proposals and leave the episode's human summary and consolidation state
 alone.
 
 Metadata receipts distinguish queued, running, done, failed and cancelled
@@ -98,7 +97,7 @@ IDs only describe the draft.
 
 ## Explicit recall
 
-Select `public_id` and `expected_revision` on a session or a single chat or
+Select a fact's `id` and `expected_revision` on a session or a single chat or
 prompt preview. Assembly rechecks owner, active state and revision.
 For local chat, facts are fenced before the new message and excluded from
 stored history. Pinned notes go in the system prompt. `/loop` puts both
@@ -128,30 +127,21 @@ retry, except eligible owner-retired work when the account returns.
 
 ## Threat model (at rest)
 
-Unix storage uses private file permissions and no-follow checks.
-Filesystem permissions protect the plaintext database. Owner-scoped export
+Private file permissions and no-follow checks protect the plaintext
+database. Owner-scoped export
 is escaped, bounded HTML. Audit excludes content and reasons.
 
 ## HTTP surfaces
 
-Read under `/api/structured-memory` for status, `/facts`, `/search`,
-`/proposals`, `/episodes`, `/consolidation` and `/export`. Content is
-`no-store`. `POST /gates` sets a sub-gate. Mutation routes require
+[Routes](API_ROUTES.md#structured-memory-account-private) sit under
+`/api/structured-memory`; content is `no-store`. Mutation routes require
 confirmation and reason for deciding proposals, direct fact writes,
 episode summary/delete and purge. Proposing and starting consolidation are
-suggestion operations. `POST /consolidation/{id}/cancel` stops owned pending
-work. `/api/sessions/{id}/structured-facts` stores explicit selection.
-See [routes](../src/server/routes/mod.rs).
-
-## Enable order
-
-Open the store, then enable sub-gates as needed, each after its
-prerequisite in the [gate table](#gates).
+suggestion operations. `/api/sessions/{id}/structured-facts` stores explicit selection.
 
 ## Rollback
 
-Turning a gate off stops its path and keeps rows.
-`enabled: false` at restart keeps the database closed. Export or purge
+Turning a gate off stops its path and keeps rows. Export or purge
 requires opening the store.
 
 ## Verify
