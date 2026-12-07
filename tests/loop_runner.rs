@@ -706,6 +706,10 @@ async fn a_rate_limited_loop_turn_waits_out_the_window_and_is_not_a_failure() {
     )
     .await;
     let sid = session_with_goal(&s).await;
+    // Hold the first turn until the event stream is open: a subscriber sees
+    // only what is sent after it joined, and the first wait comes within
+    // milliseconds of the start.
+    let held = s.state.generation_gate.claim("consolidation").unwrap();
     let (status, body) = s
         .post_json(
             "/api/loop/start",
@@ -714,6 +718,37 @@ async fn a_rate_limited_loop_turn_waits_out_the_window_and_is_not_a_failure() {
         .await;
     assert_eq!(status, 200, "loop start under a tight limiter");
     let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
+    let mut stream = s
+        .req(reqwest::Method::GET, &format!("/api/loop/events/{run_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), reqwest::StatusCode::OK);
+    drop(held);
+    // The console shows each wait from this event; the stream ends with the run.
+    let mut frames = String::new();
+    while let Some(bytes) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.chunk())
+        .await
+        .expect("the run ends and closes its event stream")
+        .unwrap()
+    {
+        frames.push_str(std::str::from_utf8(&bytes).unwrap());
+    }
+    let paced: Vec<Value> = frames
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok())
+        .filter(|event| event["type"] == "paced")
+        .collect();
+    assert!(!paced.is_empty(), "a limiter wait is announced: {frames}");
+    for event in &paced {
+        assert_eq!(event["wait_sec"], 1, "{event}");
+        assert_eq!(event["run"]["state"], "running", "{event}");
+        let reason = event["run"]["reason"].as_str().unwrap();
+        assert!(
+            reason.ends_with("is paced by the loop rate limit; retrying in 1 s"),
+            "{event}"
+        );
+    }
     let run = wait_for(&s, &run_id, "five paced turns", |run| run["state"] == "done").await;
     assert_eq!(run["stats"]["turns_completed"], 5, "{run}");
     assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");

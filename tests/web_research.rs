@@ -683,6 +683,30 @@ async fn a_detached_research_job_outlives_its_request_and_refuses_like_the_route
     assert_eq!(status, 400);
 }
 
+/// Provider research is a search, so both research routes refuse starting
+/// URLs, a query over the search limit, the search-only engine name and a
+/// count out of range before any job exists or the model is asked.
+#[tokio::test]
+async fn provider_research_refuses_seeds_long_queries_and_the_search_engine_name() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    assert_eq!(s.post_json("/api/web", json!({"enabled":true})).await.0, 200);
+    for route in ["/api/web/research", "/api/web/research/jobs"] {
+        for body in [
+            json!({"query":"retry attempts","engine":"provider","urls":["https://docs.example/a"]}),
+            json!({"query":"界".repeat(201),"engine":"provider"}),
+            json!({"query":"retry attempts","engine":"google"}),
+            json!({"query":"retry attempts","engine":"provider","count":11}),
+        ] {
+            let (status, refused) = s.post_json(route, body.clone()).await;
+            assert_eq!(status, 422, "{route} {body}: {refused}");
+            assert_eq!(code(&refused), "VALIDATION_ERROR", "{route} {body}: {refused}");
+        }
+    }
+    assert_eq!(s.get_json("/api/web/research/jobs").await.1["jobs"], json!([]));
+    assert!(model.requests.lock().unwrap().is_empty());
+}
+
 // The listing order tempts the controller to read an unpermitted URL and a
 // second permitted URL. Only one permitted exact read may reach the origin.
 #[tokio::test]

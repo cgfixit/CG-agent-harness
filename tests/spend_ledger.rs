@@ -39,8 +39,12 @@ async fn session_tallies_are_independent_of_each_other_and_the_spend_ledger() {
     assert_eq!(s.get_json("/api/status").await.1["total_tokens"], 48);
     let summary = s.get_json("/api/spend/summary").await.1;
     assert_eq!(summary["rows"], 3);
-    assert_eq!(summary["days"][0]["input_tokens"], 38);
-    assert_eq!(summary["days"][0]["output_tokens"], 10);
+    // Summed over days: three turns that straddle midnight UTC fill two rows.
+    let total = |field: &str| -> u64 {
+        let days = summary["days"].as_array().unwrap();
+        days.iter().map(|day| day[field].as_u64().unwrap()).sum()
+    };
+    assert_eq!((total("input_tokens"), total("output_tokens")), (38, 10), "{summary}");
     assert_eq!(
         std::fs::read(&ledger).unwrap(),
         before,
