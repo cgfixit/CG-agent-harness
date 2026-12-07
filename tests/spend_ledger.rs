@@ -1,4 +1,4 @@
-//! Slice A spend ledger: shipped parse/append/rollup on the real chat path.
+//! Spend ledger: shipped parse/append/rollup on the real chat path.
 
 mod common;
 
@@ -39,8 +39,12 @@ async fn session_tallies_are_independent_of_each_other_and_the_spend_ledger() {
     assert_eq!(s.get_json("/api/status").await.1["total_tokens"], 48);
     let summary = s.get_json("/api/spend/summary").await.1;
     assert_eq!(summary["rows"], 3);
-    assert_eq!(summary["days"][0]["input_tokens"], 38);
-    assert_eq!(summary["days"][0]["output_tokens"], 10);
+    // Summed over days: three turns that straddle midnight UTC fill two rows.
+    let total = |field: &str| -> u64 {
+        let days = summary["days"].as_array().unwrap();
+        days.iter().map(|day| day[field].as_u64().unwrap()).sum()
+    };
+    assert_eq!((total("input_tokens"), total("output_tokens")), (38, 10), "{summary}");
     assert_eq!(
         std::fs::read(&ledger).unwrap(),
         before,
@@ -118,8 +122,9 @@ async fn missing_local_usage_marks_usage_missing() {
 async fn spend_summary_is_csrf_guarded() {
     let model = start_mock_model().await;
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
-    let (status, _) = s.open_get("/api/spend/summary").await;
-    assert_ne!(status, 200);
+    let (status, body) = s.open_get("/api/spend/summary").await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(code(&body), "CSRF_TOKEN_INVALID", "{body}");
 }
 
 #[tokio::test]

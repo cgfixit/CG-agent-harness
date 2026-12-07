@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 #[test]
 fn the_checked_in_manual_matches_the_generator() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out = tempfile::tempdir().unwrap().keep().join("MANUAL.md");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("MANUAL.md");
     let status = std::process::Command::new("python3")
         .arg(root.join("scripts/build-self-manual.py"))
         .arg("--root")

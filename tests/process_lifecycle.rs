@@ -72,11 +72,13 @@ fn early_leader_exit_does_not_orphan_an_ordinary_background_child() {
 
 #[tokio::test]
 async fn shim_pipe_drain_is_inside_its_deadline() {
-    let argv = vec!["/bin/sh".into(), "-c".into(), "sleep 2 & exit 0".into()];
+    // Same margins as the first test: a 30 s holder and a 10 s bound, so only
+    // a drain that waits for the holder fails, never a slow spawn.
+    let argv = vec!["/bin/sh".into(), "-c".into(), "sleep 30 & exit 0".into()];
     let start = Instant::now();
     let result = shim::run_argv(&argv, std::path::Path::new("/tmp"), Duration::from_millis(100)).await;
     assert!(
-        start.elapsed() < Duration::from_secs(1),
+        start.elapsed() < Duration::from_secs(10),
         "shim pipe drain escaped the deadline"
     );
     assert!(result.is_err());
@@ -84,7 +86,9 @@ async fn shim_pipe_drain_is_inside_its_deadline() {
 
 #[test]
 fn stdin_backpressure_is_inside_the_deadline() {
-    let argv = vec!["/bin/sleep".into(), "2".into()];
+    // A child that never reads: a writer that blocked on the full pipe would
+    // take the child's whole 30 s, far past the 10 s bound.
+    let argv = vec!["/bin/sleep".into(), "30".into()];
     let bytes = vec![b'x'; 2 * 1024 * 1024];
     let start = Instant::now();
     let result = process::run(process::RunSpec {
@@ -95,7 +99,10 @@ fn stdin_backpressure_is_inside_the_deadline() {
         stdin: Some(&bytes),
     });
     assert!(matches!(result, Err(process::ProcessError::Timeout { .. })));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "a full stdin pipe escaped the deadline"
+    );
 }
 
 #[tokio::test]

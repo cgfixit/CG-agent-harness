@@ -3,13 +3,14 @@
 //! Ordinary Linux CI still diagnoses runner limitations without claiming proof.
 //! A timed-out run must also take down a live grandchild (no orphans).
 
-use cgagentharness::agentic::executor::sandbox::LinuxBubblewrapSandbox;
-
 #[cfg(target_os = "linux")]
 use std::{collections::BTreeMap, path::Path};
 
 #[cfg(target_os = "linux")]
-use cgagentharness::agentic::executor::{sandbox::ArgvListSandbox, HardSandbox};
+use cgagentharness::agentic::executor::{
+    sandbox::{ArgvListSandbox, LinuxBubblewrapSandbox},
+    HardSandbox,
+};
 
 fn required() -> bool {
     std::env::var_os("CGAH_REQUIRE_LINUX_BWRAP").is_some()
@@ -402,5 +403,4 @@ fn linux_bwrap_timeout_kills_a_live_grandchild() {
 #[test]
 fn linux_bwrap_suite_is_linux_only() {
     assert!(!required(), "required linux-bwrap acceptance must run on Linux");
-    assert!(std::any::type_name::<LinuxBubblewrapSandbox>().contains("LinuxBubblewrapSandbox"));
 }

@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::Command;
 
 use cgagentharness::common::config::AppConfig;
-use cgagentharness::netconnect::cli::{self, Action};
+use cgagentharness::netconnect::cli;
 use cgagentharness::netconnect::{NetconnectConfig, Scope, Tier};
 use flag_table::{flag_cases, quoted_true_yaml, FlagCase};
 use serde_json::Value;
@@ -127,7 +127,6 @@ fn exit_codes_match_the_cli_contract() {
         (cli::EXIT_OK, cli::EXIT_FAIL, cli::EXIT_ENV, cli::EXIT_REFUSED),
         (0, 2, 3, 4)
     );
-    let _ = Action::Status;
 }
 
 #[test]

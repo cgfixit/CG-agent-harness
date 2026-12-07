@@ -1,6 +1,5 @@
-//! /api keys, /web, /memory, views, and /api/auth/* (ports of
-//! test_harness_api_keys.py, test_harness_web.py, test_harness_memory.py,
-//! test_harness_auth.py's /api/auth cases, test_harness_tools_contract.py).
+//! Console panel routes: `/api/keys`, `/api/web`, `/api/memory`, the tool and
+//! skill views, `/api/auth/*`, and the netconnect panel and diagnostics routes.
 
 mod common;
 
@@ -1691,4 +1690,83 @@ async fn a_failed_settings_save_leaves_the_live_toggle_unchanged() {
     let (status, body) = s.post_json("/api/web", json!({"enabled": !before.0.unwrap()})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(read(&body), Some(!before.0.unwrap()));
+}
+
+/// `GET /api/netconnect/diag` is the one console route that dials. The shipped
+/// gates refuse it with a 409 that sends nothing, and an armed run probes only
+/// the targets and ports config names: the request supplies neither.
+#[tokio::test]
+async fn netconnect_diag_route_refuses_closed_gates_and_dials_only_config_targets() {
+    let model = start_mock_model().await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ports = format!("[{port}]");
+    let scoped = || {
+        ServerOptions::default()
+            .with("netconnect.enabled", "true")
+            .with("netconnect.allowed_cidrs", "['127.0.0.0/16']")
+    };
+    let targeted = || {
+        scoped()
+            .with("netconnect.diagnostics_targets", "['127.0.0.1']")
+            .with("netconnect.port_allowlist", &ports)
+    };
+
+    // Shipped default, then each gate short of a full arming: master off with
+    // everything else set, the tier off, and the tier on with nothing to probe.
+    for (what, options, expected) in [
+        ("shipped default", ServerOptions::default(), "NETCONNECT_DISABLED"),
+        (
+            "master switch off",
+            targeted()
+                .with("netconnect.enabled", "false")
+                .with("netconnect.diagnostics", "true"),
+            "NETCONNECT_DISABLED",
+        ),
+        ("diagnostics tier off", targeted(), "NETCONNECT_REFUSED"),
+        (
+            "no targets or ports",
+            scoped().with("netconnect.diagnostics", "true"),
+            "NETCONNECT_REFUSED",
+        ),
+    ] {
+        let s = spawn_server(&model.base_url(), options).await;
+        let (status, body) = s.get_json("/api/netconnect/diag").await;
+        assert_eq!(status, 409, "{what}: {body}");
+        assert_eq!(code(&body), expected, "{what}: {body}");
+        assert!(body.get("results").is_none(), "{what}: {body}");
+    }
+    assert!(listener.accept().is_err(), "a refused diagnostics run must not connect");
+
+    let s = spawn_server(&model.base_url(), targeted().with("netconnect.diagnostics", "true")).await;
+    // The query string is ignored: it cannot add a target or a port.
+    let (status, body) = s.get_json("/api/netconnect/diag?target=8.8.8.8&port=53&cmd=id").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["tool"], "netconnect_diag");
+    assert_eq!((&body["pairs"], &body["dials"]), (&json!(1), &json!(1)), "{body}");
+    assert_eq!(body["truncated"], false, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{body}");
+    assert_eq!(results[0]["address"], "127.0.0.1");
+    assert_eq!(results[0]["port"], port);
+    assert_eq!(results[0]["result"], "open", "{body}");
+    assert!(!body.to_string().contains("8.8.8.8"), "{body}");
+    // The handshake finished before the reply, so the one connection is queued.
+    assert!(listener.accept().is_ok(), "the configured pair was dialed");
+    assert!(listener.accept().is_err(), "exactly one connection per pair");
+
+    // No method but GET is routed, so nothing a browser can post starts a run.
+    for method in [Method::POST, Method::PUT, Method::DELETE] {
+        let resp = s
+            .req(method.clone(), "/api/netconnect/diag")
+            .json(&json!({"target": "127.0.0.1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 405, "{method}");
+    }
+    assert!(listener.accept().is_err(), "a refused method must not connect");
+    assert!(model.requests.lock().unwrap().is_empty());
 }

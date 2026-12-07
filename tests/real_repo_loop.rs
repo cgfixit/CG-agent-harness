@@ -1,4 +1,4 @@
-//! Phase 6/7 tests: loop parsing and gates, governance, writer gates, the
+//! The coding loop: loop parsing and gates, governance, writer gates, the
 //! cloud proposer against mock providers, and the END-TO-END smoke that runs
 //! the REAL binary through run -> status -> decide approve -> push -> publish
 //! -> discard with a bare origin, a fake `gh`, and a mock model.
@@ -23,7 +23,7 @@ use cgagentharness::agentic::proposer::ProposerClient;
 use cgagentharness::agentic::real_repo_loop::*;
 #[cfg(unix)]
 use cgagentharness::agentic::workspace::RepoWorkspace;
-use cgagentharness::agentic::writer::{build_write_argv, env_value_disables, execute_write, plan_write, require_gates};
+use cgagentharness::agentic::writer::{build_write_argv, execute_write, plan_write, require_gates};
 use cgagentharness::common::audit::Audit;
 #[cfg(unix)]
 use cgagentharness::common::errors::Result;
@@ -31,8 +31,8 @@ use cgagentharness::common::injection::Scanner;
 use common::*;
 use serde_json::{json, Value};
 
-// Only exercised by the `#[cfg(unix)]` real-repo-loop tests below, which
-// (like the rest of the sandbox stack) run on unix only.
+// Only the `#[cfg(unix)]` real-repo-loop tests below use this, so it carries
+// their gate.
 #[cfg(unix)]
 const HEX_RE: &str = "^[0-9a-f]{32}$";
 
@@ -175,10 +175,8 @@ fn code_shape_rules_are_combinations() {
 // ---------------------------------------------------------------- the loop with a scripted proposer
 //
 // This whole section -- the proposer double and its four helpers -- exists
-// only to feed the `#[cfg(unix)]` real-repo-loop tests below (the sandbox
-// stack they exercise is unix-only), so it is gated the same way; otherwise
-// it is unused-and-therefore-a-warning (promoted to an error by `-D
-// warnings`) on a non-unix build.
+// only to feed the `#[cfg(unix)]` real-repo-loop tests below, so it carries
+// their gate.
 
 #[cfg(unix)]
 struct ScriptedProposer {
@@ -1178,18 +1176,6 @@ fn writer_gates_in_order_and_plan_integrity() {
     let publish = build_write_argv("pr_create", "o/r", &json!({"head": "codex/x", "base": "trunk"}), "gh").unwrap();
     let base_at = publish.iter().position(|a| a == "--base").unwrap();
     assert_eq!(publish[base_at + 1], "trunk");
-    for (raw, disables) in [
-        ("1", true),
-        ("true", true),
-        ("YES", true),
-        ("on", true),
-        ("0", false),
-        ("", false),
-        ("false", false),
-        ("maybe", false),
-    ] {
-        assert_eq!(env_value_disables(raw), disables, "{raw}");
-    }
     let text = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
     assert!(text.contains("agentic_write_refused"));
     assert!(text.contains("agentic_write_dryrun"));

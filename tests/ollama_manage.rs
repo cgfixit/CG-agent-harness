@@ -315,7 +315,7 @@ async fn auto_tune_measures_the_selection_and_tightens_its_chat_limits() {
     *ollama.sample_delay_ms.lock().unwrap() = 1500;
     let s = spawn_server(
         &ollama.openai_url(),
-        // Polling for the background result must not trip the 60/min API limit.
+        // Polling for the background result must not trip the API rate limit.
         ServerOptions::default()
             .with("models.local_llm.auto_tune", "true")
             .with("api.rate_limit.max_requests", "1000"),
@@ -985,13 +985,17 @@ async fn pull_posts_name_without_num_ctx_and_refreshes_inventory() {
 #[tokio::test]
 async fn second_pull_is_busy_while_the_first_is_in_flight() {
     let ollama = start_native_ollama().await;
-    *ollama.pull_delay_ms.lock().unwrap() = 400;
+    *ollama.pull_delay_ms.lock().unwrap() = 1500;
     let s = spawn_server(&ollama.openai_url(), ServerOptions::default()).await;
     let first = s
         .req(Method::POST, "/api/ollama/pull")
         .json(&json!({"model": "tinyllama:latest"}));
     let handle = tokio::spawn(async move { first.send().await.unwrap().status().as_u16() });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The fixture records a pull as it arrives, so the first one holds the gate.
+    eventually("the first pull to reach Ollama", || {
+        ollama.pulls.lock().unwrap().len() == 1
+    })
+    .await;
     let (status, body) = s
         .post_json("/api/ollama/pull", json!({"model": "tinyllama:latest"}))
         .await;
@@ -1003,13 +1007,14 @@ async fn second_pull_is_busy_while_the_first_is_in_flight() {
 #[tokio::test]
 async fn cancel_aborts_an_in_flight_pull() {
     let ollama = start_native_ollama().await;
-    *ollama.pull_delay_ms.lock().unwrap() = 800;
+    // Longer than the test ever waits: only the cancel ends this pull.
+    *ollama.pull_delay_ms.lock().unwrap() = 30_000;
     let s = spawn_server(&ollama.openai_url(), ServerOptions::default()).await;
     let first = s
         .req(Method::POST, "/api/ollama/pull")
         .json(&json!({"model": "tinyllama:latest"}));
     let handle = tokio::spawn(async move { first.send().await.unwrap() });
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    eventually("the pull to reach Ollama", || ollama.pulls.lock().unwrap().len() == 1).await;
     let (status, body) = s.post_json("/api/ollama/pull/cancel", json!({})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["cancelled"], true);
@@ -1040,7 +1045,8 @@ async fn warmup_flag_is_true_posts_generate_without_num_ctx() {
         ServerOptions::default().with("models.local_llm.warmup.enabled", "true"),
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Warmup is a task the server spawns at startup, not part of `spawn_server`.
+    eventually("the startup warmup", || !ollama.generates.lock().unwrap().is_empty()).await;
     let gens = ollama.generates.lock().unwrap().clone();
     assert_eq!(gens.len(), 1, "{gens:?}");
     assert_eq!(gens[0]["prompt"], "");
@@ -1051,12 +1057,15 @@ async fn warmup_flag_is_true_posts_generate_without_num_ctx() {
 #[tokio::test]
 async fn quoted_warmup_true_does_not_generate() {
     let ollama = start_native_ollama().await;
-    let _s = spawn_server(
+    let s = spawn_server(
         &ollama.openai_url(),
         ServerOptions::default().with("models.local_llm.warmup.enabled", "\"true\""),
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Run the warmup to its end with the server's own inputs: after a fixed
+    // sleep, an empty list could also mean the startup task had not run yet.
+    let model = s.state.current_model();
+    cgagentharness::llm::ollama::run_warmup(&s.state.backend, &model, &s.state.cfg, &s.state.audit).await;
     assert!(ollama.generates.lock().unwrap().is_empty());
 }
 
@@ -1091,13 +1100,10 @@ async fn startup_reconciles_saved_selection_before_warmup_and_tuning() {
         let (router, state) = cgagentharness::server::build_app(prepared.app_opts).await.unwrap();
         let s = start_test_server(prepared.tmp, prepared.home_dir, prepared.api_key, router, state).await;
         assert_eq!(s.state.current_model(), expected);
-        for _ in 0..200 {
-            if s.state.tuning_for(expected).is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        eventually("the startup warmup and tune", || {
+            s.state.tuning_for(expected).is_some() && ollama.generates.lock().unwrap().len() >= 2
+        })
+        .await;
         let gens = ollama.generates.lock().unwrap().clone();
         assert_eq!(gens.len(), 2, "{saved} / {previous:?}: {gens:?}");
         assert_eq!(gens[0]["prompt"], "");

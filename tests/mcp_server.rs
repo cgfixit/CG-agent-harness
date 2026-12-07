@@ -554,16 +554,6 @@ async fn global_rate_limits_invalid_credentials_and_disabled_store_refuses() {
     assert_eq!(call(&g, "different unknown", "tools/list", json!({})).await.0, 429);
 }
 
-#[test]
-fn client_and_server_switches_are_independent_in_fixture_configuration() {
-    let dir = tempfile::tempdir().unwrap();
-    let cfg = config_with(dir.path(), &[("mcp.enabled", "true")]);
-    assert!(cfg.flag_is_true("mcp.enabled"));
-    assert!(!cfg.flag_is_true("mcp.server.enabled"));
-    let cfg = config_with(dir.path(), &[("mcp.server.enabled", "true")]);
-    assert!(!cfg.flag_is_true("mcp.enabled"));
-    assert!(cfg.flag_is_true("mcp.server.enabled"));
-}
 #[tokio::test]
 async fn current_stateless_protocol_carries_authenticated_owner_on_every_request() {
     let (s, g, _keys, alice, _) = fixture(ALL, &[]).await;

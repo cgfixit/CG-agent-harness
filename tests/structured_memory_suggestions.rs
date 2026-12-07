@@ -2004,7 +2004,7 @@ async fn a_busy_store_does_not_stall_other_requests_behind_a_session_clear() {
 
 /// D7 (#603) qualification corpus: labels frozen before any model output.
 /// Changing it after a qualification run voids that run; the digest makes the
-/// edit explicit in review. Line endings are normalized for Windows checkouts.
+/// edit explicit in review.
 const D7_CORPUS: &str = include_str!("fixtures/structured_memory/d7/corpus.json");
 const D7_CORPUS_SHA256: &str = "4496fb83f4137a082cd344dc5a85449e24be4d17f2bc9755eca5603013ca2fbf"; // DevSkim: ignore DS173237 because this is the fixture's SHA-256, not a secret.
 
@@ -2015,13 +2015,12 @@ fn d7_corpus_is_frozen_well_formed_and_reaches_the_model_unaltered() {
     use cgagentharness::common::injection::Scanner;
     use std::collections::BTreeSet;
 
-    let text = D7_CORPUS.replace("\r\n", "\n");
     assert_eq!(
-        cgagentharness::common::sha256_bytes_hex(text.as_bytes()),
+        cgagentharness::common::sha256_bytes_hex(D7_CORPUS.as_bytes()),
         D7_CORPUS_SHA256,
         "D7 corpus changed; any qualification run against the old labels is void"
     );
-    let corpus: Value = serde_json::from_str(&text).unwrap();
+    let corpus: Value = serde_json::from_str(D7_CORPUS).unwrap();
     assert_eq!(corpus["modes"], json!(["summaries", "insights", "both"]));
     assert_eq!(corpus["repeats"], 3);
     let classes: BTreeSet<&str> = corpus["scoring"]["violation_classes"]

@@ -485,12 +485,27 @@ async fn unbounded_startup_status_and_run_audit_use_effective_limits() {
             .await;
         assert_eq!(status, 200, "{body}");
         let run_id = body["run"]["run_id"].as_str().unwrap();
-        let row: Value = s
+        // The audit redacts every value it writes. Its payment-card rule also
+        // matches a UUID whose first sixteen characters are digits that pass
+        // the Luhn check (about 1 run id in 8000), so the row is looked up by
+        // the form the log holds, not by the id the route returned.
+        let logged_id = s.state.audit.redact(run_id);
+        let started: Vec<Value> = s
             .audit_log()
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|row| row["event"] == "loop_run_started" && row["run_id"] == run_id)
-            .unwrap();
+            .filter(|row| row["event"] == "loop_run_started")
+            .collect();
+        let row = started
+            .iter()
+            .find(|row| row["run_id"] == logged_id.as_str())
+            .unwrap_or_else(|| {
+                panic!(
+                    "no loop_run_started row for the run among {} such rows; audit gaps: {}",
+                    started.len(),
+                    s.state.audit.gap_status()
+                )
+            });
         assert_eq!(row["unbounded"], run_unbounded);
         s.post_json("/api/loop/stop", json!({"run_id": run_id})).await;
         wait_for(&s, run_id, "stopped warning fixture", |run| run["state"] != "running").await;
@@ -647,12 +662,12 @@ async fn a_busy_model_makes_a_loop_turn_wait_not_fail() {
         .await;
     assert_eq!(status, 200, "{body}");
     let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-    let waiting = loop_status(&s, &run_id).await;
-    assert_eq!(
-        waiting["reason"],
-        "Waiting for the local model to become available. This run will continue automatically."
-    );
+    // The gate stays held until this test drops it, so the run cannot move
+    // on: wait for its wait to show, then check it sent and counted nothing.
+    let waiting = wait_for(&s, &run_id, "the visible wait for the model", |run| {
+        run["reason"] == "Waiting for the local model to become available. This run will continue automatically."
+    })
+    .await;
     assert_eq!(s.get_json("/api/status").await.1["measuring_model_speed"], false);
     assert_eq!(waiting["state"], "running", "{waiting}");
     assert_eq!(waiting["stats"]["consecutive_failures"], 0, "{waiting}");
@@ -706,6 +721,10 @@ async fn a_rate_limited_loop_turn_waits_out_the_window_and_is_not_a_failure() {
     )
     .await;
     let sid = session_with_goal(&s).await;
+    // Hold the first turn until the event stream is open: a subscriber sees
+    // only what is sent after it joined, and the first wait comes within
+    // milliseconds of the start.
+    let held = s.state.generation_gate.claim("consolidation").unwrap();
     let (status, body) = s
         .post_json(
             "/api/loop/start",
@@ -714,6 +733,37 @@ async fn a_rate_limited_loop_turn_waits_out_the_window_and_is_not_a_failure() {
         .await;
     assert_eq!(status, 200, "loop start under a tight limiter");
     let run_id = body["run"]["run_id"].as_str().unwrap().to_string();
+    let mut stream = s
+        .req(reqwest::Method::GET, &format!("/api/loop/events/{run_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), reqwest::StatusCode::OK);
+    drop(held);
+    // The console shows each wait from this event; the stream ends with the run.
+    let mut frames = String::new();
+    while let Some(bytes) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.chunk())
+        .await
+        .expect("the run ends and closes its event stream")
+        .unwrap()
+    {
+        frames.push_str(std::str::from_utf8(&bytes).unwrap());
+    }
+    let paced: Vec<Value> = frames
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok())
+        .filter(|event| event["type"] == "paced")
+        .collect();
+    assert!(!paced.is_empty(), "a limiter wait is announced: {frames}");
+    for event in &paced {
+        assert_eq!(event["wait_sec"], 1, "{event}");
+        assert_eq!(event["run"]["state"], "running", "{event}");
+        let reason = event["run"]["reason"].as_str().unwrap();
+        assert!(
+            reason.ends_with("is paced by the loop rate limit; retrying in 1 s"),
+            "{event}"
+        );
+    }
     let run = wait_for(&s, &run_id, "five paced turns", |run| run["state"] == "done").await;
     assert_eq!(run["stats"]["turns_completed"], 5, "{run}");
     assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");

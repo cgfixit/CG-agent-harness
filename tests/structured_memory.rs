@@ -1,4 +1,4 @@
-//! Structured facts, governed proposals, episodes, Phase 4 recall, and Phase 5 FTS (#87).
+//! Structured facts, governed proposals, episodes, explicit recall and FTS retrieval (#87).
 //! Pinned `/memory` notes stay on their own JSON path and are not migrated.
 
 mod common;

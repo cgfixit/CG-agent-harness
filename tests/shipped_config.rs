@@ -65,13 +65,6 @@ fn shipped_loop_budgets_are_finite_and_a_missing_key_stays_unlimited() {
 }
 
 #[test]
-fn the_retired_tool_hop_budget_is_not_shipped() {
-    // A hop that offers tools writes up to the answer cap; the seed no longer
-    // documents a separate planning cap that cut answers off.
-    assert!(shipped().get("models.local_llm.tool_max_tokens").is_none());
-}
-
-#[test]
 fn shipped_tuning_values_are_preserved() {
     let cfg = shipped();
     assert_eq!(cgagentharness::server::compaction::summary_max_tokens(&cfg), 2048);

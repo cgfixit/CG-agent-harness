@@ -15,6 +15,10 @@ async fn guarded_summary_matches_chat_ledger_and_sessions_with_disabled_code() {
     assert_eq!(empty.1["sessions"]["sessions"], json!([]));
     assert_eq!(empty.1["code"]["error"]["code"], "AGENTIC_DISABLED");
     assert!(empty.1["code"].get("runs").is_none());
+    // The session is stamped between these two reads of the clock, so a run
+    // that straddles midnight UTC still names one of them.
+    let today = || time::OffsetDateTime::now_utc().date().to_string();
+    let started_on = today();
     let (status, chat) = s
         .post_json("/api/chat", json!({"message":"PRIVATE_ANALYTICS_PROMPT"}))
         .await;
@@ -26,10 +30,8 @@ async fn guarded_summary_matches_chat_ledger_and_sessions_with_disabled_code() {
     assert_eq!(summary["sessions"], s.get_json("/api/sessions").await.1);
     assert_eq!(summary["status"]["total_tokens"], 14);
     assert_eq!(summary["session_days"][0]["count"], 1);
-    assert_eq!(
-        summary["session_days"][0]["day"],
-        time::OffsetDateTime::now_utc().date().to_string()
-    );
+    let day = summary["session_days"][0]["day"].as_str().unwrap();
+    assert!(day == started_on || day == today(), "{summary}");
     assert!(!summary.to_string().contains("PRIVATE_ANALYTICS_PROMPT"));
     assert!(!summary.to_string().contains(&s.api_key));
     assert!(summary["sessions"]["sessions"][0].get("messages").is_none());

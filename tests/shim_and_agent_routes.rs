@@ -1,5 +1,5 @@
-//! Ports of test_ops_runner.py (agentic half), test_harness_agent_routes.py,
-//! and the shim timeout contract. The child is the REAL binary.
+//! The shim's argv builder and timeout contract, and the `/api/agent/run` and
+//! `/api/agent/jobs` routes. The child is the REAL binary.
 
 mod common;
 
@@ -913,7 +913,15 @@ async fn tool_broker_denial_and_busy_gate() {
     model.set_delay_ms(3_000);
     let chat = async { s.post_json("/api/chat", json!({"message": "slow"})).await };
     let run = async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Wait for the chat turn to hold the gate rather than guess how long
+        // that takes: a run that arrived first met the disabled layer instead.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !s.state.generation_gate.is_held() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the chat turn claims the generation gate");
         let (status, resp) = s.post_json("/api/agent/run", run_body()).await;
         assert_eq!(status, 409, "{resp}");
         assert_eq!(code(&resp), "AGENT_RUN_BUSY");
@@ -991,13 +999,30 @@ fn cli_surface_hides_agentic_and_refuses_unknown_subcommands() {
 fn serve_refuses_a_non_loopback_bind() {
     let home = tempfile::tempdir().unwrap();
     for host in ["0.0.0.0", "1.2.3.4", "example.com"] {
-        let out = std::process::Command::new(BIN)
+        let mut child = std::process::Command::new(BIN)
             .args(["serve", "--host", host, "--port", "18791"])
             .env("CGAGENTHARNESS_HOME", home.path())
-            .output()
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
-        assert!(!out.status.success(), "serve --host {host} must be refused");
-        let err = String::from_utf8_lossy(&out.stderr);
+        // A refusal exits before it binds. A host that was accepted would serve
+        // until the CI job timed out, so the wait is bounded and the child killed.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("serve --host {host} kept running instead of refusing the host");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!status.success(), "serve --host {host} must be refused");
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
         assert!(
             err.contains("loopback"),
             "non-loopback refusal must name the loopback rule: {err}"
@@ -1040,27 +1065,33 @@ async fn a_detached_job_reaches_the_same_disabled_layer_outcome_as_the_sync_rout
 #[tokio::test]
 async fn cancelling_a_running_job_aborts_it_and_a_finish_after_cancel_does_not_resurrect_it() {
     let model = start_mock_model().await;
-    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    // A slow child: the shipped one exits at once, so the cancel raced the
+    // job's own end and the test had to accept whichever status it found.
+    let dir = tempfile::tempdir().unwrap();
+    let options = ServerOptions {
+        shim_exe: Some(slow_shim(dir.path(), 30)),
+        ..Default::default()
+    };
+    let s = spawn_server(&model.base_url(), options).await;
     let (status, created) = s.post_json("/api/agent/jobs", run_body()).await;
     assert_eq!(status, 202, "{created}");
     let job_id = created["job_id"].as_str().unwrap().to_string();
+    let path = format!("/api/agent/jobs/{job_id}");
 
-    let (status, cancelled) = s
-        .post_json(&format!("/api/agent/jobs/{job_id}/cancel"), json!({}))
-        .await;
+    let (status, cancelled) = s.post_json(&format!("{path}/cancel"), json!({})).await;
     assert_eq!(status, 200, "{cancelled}");
-    assert!(matches!(
-        cancelled["status"].as_str(),
-        Some("cancelled") | Some("failed") | Some("finished")
-    ));
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
 
-    // Give the (possibly already-aborted) task a moment, then confirm cancellation is sticky once observed.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let (status, after) = s.get_json(&format!("/api/agent/jobs/{job_id}")).await;
+    // The aborted task's result arriving late must not overwrite the cancel.
+    let (state, id) = (s.state.clone(), job_id.clone());
+    tokio::task::spawn_blocking(move || state.jobs.finish(&id, Ok(json!({"status": "finished"}))))
+        .await
+        .unwrap();
+    let (status, after) = s.get_json(&path).await;
     assert_eq!(status, 200);
-    if cancelled["status"] == "cancelled" {
-        assert_eq!(after["status"], "cancelled", "{after}");
-    }
+    assert_eq!(after["status"], "cancelled", "{after}");
+    assert!(after.get("result").is_none_or(serde_json::Value::is_null), "{after}");
+    assert!(!s.state.agent_run_gate.is_held(), "a cancelled job frees the run gate");
 }
 
 /// A cancel of a job that already ended returns it as it is and is not
@@ -1389,7 +1420,6 @@ async fn a_job_registered_after_its_account_was_disabled_refuses_to_run() {
 async fn a_scheduled_occurrence_refused_or_cancelled_before_it_runs_still_audits_its_end() {
     use cgagentharness::server::routes::agent::start_scheduled_job_for_owner;
     let model = start_mock_model().await;
-    model.set_delay_ms(30_000);
     let s = spawn_server(
         &model.base_url(),
         ServerOptions::default()

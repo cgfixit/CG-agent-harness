@@ -1,8 +1,5 @@
-//! Phase 5 tests: agentic config, run store, workspace jail, sandbox,
-//! manifest, registry lock, gh client (ports of test_agentic_config.py,
-//! test_agentic_real_repo_run_store.py, test_agentic_repo_workspace.py,
-//! test_agentic_hard_sandbox.py, test_agentic_manifest.py, test_agentic_registry.py,
-//! test_agentic_gh_client.py).
+//! Agentic foundations: config, run store, workspace jail, sandbox, manifest,
+//! registry lock and the `gh` client.
 
 mod common;
 

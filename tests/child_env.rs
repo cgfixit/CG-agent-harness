@@ -118,6 +118,7 @@ fn gh_parent_fixture() {
     })
     .unwrap();
     assert_eq!(output.status, Some(0), "{}\n{}", output.stdout, output.stderr);
+    assert_fixture_ran("gh_child_fixture", output.stdout.as_bytes());
 }
 
 #[test]
@@ -144,6 +145,7 @@ async fn shim_parent_fixture() {
         .await
         .unwrap();
     assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert_fixture_ran("shim_child_fixture", stdout.as_bytes());
 }
 
 #[test]

@@ -1293,15 +1293,18 @@ async fn a_long_normal_session_compacts_instead_of_clipping_at_8000_chars() {
 async fn cancel_aborts_the_in_flight_turn_and_releases_the_gate() {
     let model = start_mock_model().await;
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
-    model.set_delay_ms(5_000);
-    let s2 = spawn_server(&model.base_url(), ServerOptions::default()).await; // separate app for the poll
-    drop(s2);
+    // Longer than the test ever waits: only the cancel ends this turn.
+    model.set_delay_ms(30_000);
     let chat = {
         let s = &s;
         async move { s.post_json("/api/chat", json!({"message": "slow"})).await }
     };
     let cancel = async {
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        // The turn is in flight once its request reaches the model.
+        eventually("the first turn to reach the model", || {
+            !model.requests.lock().unwrap().is_empty()
+        })
+        .await;
         // While the turn is in flight, a second chat is CHAT_BUSY with a cancel hint.
         let (status, body) = s.post_json("/api/chat", json!({"message": "second"})).await;
         assert_eq!(status, 409, "{body}");

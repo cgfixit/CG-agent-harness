@@ -718,4 +718,58 @@ mod tests {
                 .contains(&format!("1–{limit}")));
         }
     }
+
+    /// `--engine provider` asks the search providers for sources, so it takes
+    /// a search-length query and a result count and no starting URLs. Page
+    /// research takes no count, and neither form takes the search-only
+    /// `google` engine.
+    #[test]
+    fn provider_research_takes_a_short_query_and_a_count_but_no_seeds() {
+        for raw in ["--engine provider retry attempts", "--engine=Provider retry attempts"] {
+            assert_eq!(
+                parse(Some("research"), raw).unwrap().body,
+                json!({"query":"retry attempts","group":null,"engine":"provider","count":5,"urls":[]}),
+                "{raw}"
+            );
+        }
+        let counted = parse(
+            Some("research"),
+            "--engine provider --count 3 --group manuals retry attempts",
+        )
+        .unwrap()
+        .body;
+        assert_eq!((&counted["count"], &counted["group"]), (&json!(3), &json!("manuals")));
+        assert_eq!(
+            parse(Some("research"), "retry attempts").unwrap().body["engine"],
+            "pages",
+            "research without the flag stays page research"
+        );
+
+        const ENGINE: &str = "Invalid or duplicate --engine; use pages or provider.";
+        const SEEDS: &str = "Provider research needs a short query and uses no --url seeds.";
+        const COUNT: &str = "--count for research requires --engine provider.";
+        for (raw, refusal) in [
+            ("--engine google retry attempts", ENGINE),
+            ("--engine provider --engine provider retry attempts", ENGINE),
+            ("--engine provider --url https://docs.example/a retry attempts", SEEDS),
+            ("--count 3 retry attempts", COUNT),
+            ("--engine pages --count 3 retry attempts", COUNT),
+            ("--engine provider --count 11 retry attempts", "--count must be 1–10."),
+        ] {
+            assert_eq!(parse(Some("research"), raw).unwrap_err(), refusal, "{raw}");
+        }
+        // A provider query is a search query: 200 characters, where a page
+        // research question may run to 2000.
+        let long = "界".repeat(crate::server::schemas::MAX_WEB_QUERY_LEN + 1);
+        assert_eq!(
+            parse(Some("research"), &format!("--engine provider {long}")).unwrap_err(),
+            SEEDS
+        );
+        assert_eq!(parse(Some("research"), &long).unwrap().body["engine"], "pages");
+        // Search keeps its own engine names.
+        assert_eq!(
+            parse(Some("search"), "--engine provider retry attempts").unwrap_err(),
+            "Invalid or duplicate --engine; use google or pages."
+        );
+    }
 }
