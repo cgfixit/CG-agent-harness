@@ -6,13 +6,11 @@ Quit any running copy before installing the complete universal
 **CG Agent Harness.app**. It is ad-hoc signed and unnotarized, targeting
 macOS 12 or newer. Verify source and checksums before any per-app
 Gatekeeper approval. From Finder, the shell opens WKWebView and runs its
-bundled backend. Fresh admin setup uses the code in
-**Harness → Setup and recovery** (Cmd and +). See [first run](INSTALL.md#6-first-run).
+bundled backend. Fresh admin setup: [first run](INSTALL.md#6-first-run).
 
 ## Home and credentials
 
-`CGAGENTHARNESS_HOME` must be absolute when set; otherwise the home is
-`~/.CGagentHarness`. Confirm it in Setup. Config,
+Home selection: [Install](INSTALL.md#home-and-optional-credentials). Config,
 credentials and run state outlive bundle replacement. OS-store key
 lookup and restart rules are in [Install](INSTALL.md#supported-managed-keys).
 Webview storage is private and a reopened app may need login.
@@ -58,10 +56,8 @@ the same home. Cmd-Q offers **Keep running** or **Cancel work and quit**
 during work. Parent pipe EOF also requests shutdown. Backend failures
 return to Setup with retry; a stalled startup may be a macOS file-access prompt.
 
-Restart marks unfinished retained jobs interrupted and never replays writes.
-Use `/agent runs` and `/agent status <id>` before discarding work. A
-released worker lease permits reconciliation; legacy running records with
-no lease evidence stay unknown. Retained jobs and run evidence are stored
+After a restart, see [retained jobs](INSTALL.md#retained-jobs-and-runs).
+Use `/agent runs` and `/agent status <id>` before discarding work. Retained jobs and run evidence are stored
 separately: with the server stopped, preserve evidence before archiving
 damaged job history. Process cleanup has
 [platform limits](PROCESS_LIFECYCLE.md).
@@ -102,6 +98,5 @@ A home backup alone cannot restore Keychain items.
 
 ## Browser sessions
 
-Packaged apps do not include the Playwright sidecar. Use an absolute
-`browser.sidecar`, prepare its dependencies and restart
-([browser use](Browser-Use.md)).
+Packaged apps do not include the Playwright sidecar; see
+[browser use](Browser-Use.md).

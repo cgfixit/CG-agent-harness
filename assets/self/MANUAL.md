@@ -134,23 +134,23 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## console: slash-command quick reference
 
-- `/agent [help]`: Coding command help (workflow).
+- `/agent [help]`: Coding command help; subcommands and approval: workflow.
 - `/analytics`: Read session, spend and coding analytics.
 - `/api`, `/api set <KEY> <value>`, `/api clear <KEY>`: Manage a supported credential.
-- `/browse <site> [site ...] <task>`: Administrator browser task on the named sites only; **Page request details** lists others, and a redirect needs its exact origin granted (browser…
+- `/browse <site> [site ...] <task>`, `/browse cancel`: Administrator browser task on the named sites only, stopped by `cancel`; **Page request details** lists others, and a redirect needs its exact…
 - `/clear`: Clear display, staged reviews and continuation.
 - `/connectors`: Connector catalog; activates nothing
-- `/diag [status]`, `/diag audit|spend|unslop|errors [flags]`, `/diag inject|forget`: Read allowlisted logs or stage one excerpt.
+- `/diag [status]`, `/diag audit|spend|unslop|errors [flags]`, `/diag inject|forget`: Read allowlisted logs or stage one excerpt. `--rotated` reads the `.1` generation; aliases `/diagnostics`, `/logs`.
 - `/github`: Read-only agentic GitHub status
 - `/goal`, `/goal [--web off|fetch|all] [text]`, `/goal clear`: Inspect, set or clear the saved goal and web mode.
-- `/goal stage <branch>`, `/goal task`: Stage goal for coding or read task status.
+- `/goal stage <branch>`, `/goal task`: Stage the goal for coding or read task status.
 - `/harness`: List retained optimizer runs; does not start optimization
 - `/help [topic|search words|all]`: Command help and searchable catalog.
 
 ## console: slash-command quick reference (part 2)
 
 - `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Goal-driven chat continuation (§7.1); exact `stop` also cancels a streaming chat turn
-- `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes; operator memory notes
+- `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes
 - `/memory capture|recall|retrieval|auto-retrieve|consolidation|auto-consolidate|auto-suggest-chat|auto-suggest-coding on|off`: Administrator sub-gate override.
 - `/memory consolidate <episode-id> [episode-id ...]`: Propose from selected episodes.
 - `/memory proposals`: Open the Memory panel; Apply/Reject requires review and a reason
@@ -162,9 +162,9 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## console: slash-command quick reference (part 3)
 
-- `/prompt`: Private preview of the next local chat turn's prompt
+- `/prompt`: Preview the next local chat turn's prompt
 - `/registry`: Combined skill, tool and connector catalog
-- `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: List, inspect, create, rename or reopen sessions; `unpin` clears attachment pins
+- `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: List, inspect, create, rename or reopen sessions
 - `/skill`, `status`, `use <id...>`, `clear`: Inspect, replace or clear session prompt-skill selection
 - `/skill check:<profile>`: Select one fixed check for an already staged coding request
 - `/skills [all|help|<name>]`: List or inspect skills.
@@ -174,10 +174,10 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/style`, `/style <name>`, `/style off`: Inspect/select a session output style, or clear it without changing soul.md
 - `/tokens`: Current session token tally
 - `/tools [all|help|mcp|<name>]`: Collect tool and capability metadata.
+- `/users`: Administrator account panel
 
 ## console: slash-command quick reference (part 4)
 
-- `/users`: Administrator account panel; accounts
 - `/web [status|help]`, `/web on`, `/web off`: Inspect shared-home rules; administrators enable/disable web
 - `/web allow <pattern> [pattern ...] [--group name] [--seed URL ...]`, `/web deny <id-or-pattern>`: Admin grant/remove.
 - `/web mode allowlist|denylist`, `/web block <pattern-or-host> [...]`, `/web unblock <id-or-pattern>`: Admin mode and blocks. Denylist needs confirmation.
