@@ -875,7 +875,26 @@ async fn a_busy_model_makes_a_loop_turn_wait_not_fail() {
     assert_eq!(status, 200, "{stopped}");
     let run = wait_for(&s, &run_id, "stop during the wait", |run| run["state"] == "stopped").await;
     assert_eq!(run["stats"]["turns_completed"], 0, "{run}");
+
+    // A browser-driven loop turn is refused at once and told who holds the
+    // model. The console waits on exactly these two facts (the owner in the
+    // refusal, the status flag clearing), then sends the same turn again.
+    let sid = session_with_goal(&s).await;
+    let turn = json!({"message": "next step", "session_id": sid, "loop": true});
+    let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+    let (status, refused) = s.post_json("/api/chat", turn.clone()).await;
+    assert_eq!((status, code(&refused).as_str()), (409, "CHAT_BUSY"), "{refused}");
+    assert_eq!(
+        refused["detail"]["details"]["busy"],
+        cgagentharness::server::model_limits::TUNE_OWNER,
+        "{refused}"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before);
     drop(held);
+    assert_eq!(s.get_json("/api/status").await.1["measuring_model_speed"], false);
+    let (status, sent) = s.post_json("/api/chat", turn).await;
+    assert_eq!(status, 200, "{sent}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
 }
 
 /// The loop limiter paces a run, it does not fail it (#1225). This window

@@ -1157,6 +1157,13 @@ const LOOP_AUTO_ON_COMPACT = true;
    loop limit ships 34 turns per 500 s (api.harness_loop_rate_limit), so a fast
    model's auto loop hits it within minutes. /loop stop still ends the wait. */
 const LOOP_RETRY_CAP_SEC = 300;
+/* The startup speed measurement owns the model for seconds, or for minutes on
+   a cold load (model_limits.rs MEASURE_TIMEOUT). A browser loop turn it
+   refuses waits under the same cap and asks /api/status when it has ended:
+   each refused /api/chat would spend a loop rate-limit slot. The owner name
+   is the server's model_limits::TUNE_OWNER. */
+const MODEL_TUNE_OWNER = 'model_tune';
+const MODEL_TUNE_POLL_MS = 3000;
 /* Status/discard and GitHub-status calls spawn a CLI bounded at 120s. Job
    submission returns immediately; polling uses short calls. */
 const AGENT_CLI_TIMEOUT_MS = 130000;   /* 120s ops_runner._TIMEOUT_SEC + 10s margin */
@@ -1278,6 +1285,7 @@ function errorCopy(e, raw) {
       : 'Check the configured endpoint and model name, then /model use <name>.' };
     return { title: 'The model server returned an error', action: 'Check the model service, then send again.' };
   }
+  if (code === 'CHAT_BUSY' && e && e.details && e.details.busy === MODEL_TUNE_OWNER) return { title: "The model's speed is being measured", action: 'Send again when the model chip stops showing "measuring speed".' };
   if (code === 'CHAT_BUSY') return { title: 'A reply is still being generated', action: 'Wait for it to finish, or type /loop stop to abort it.' };
   if (code === 'RATE_LIMIT' || code === 'LOOP_RATE_LIMIT') return { title: 'Too many requests', action: wait > 0 ? 'Wait ' + wait + ' seconds, then retry.' : 'Wait a moment, then retry.' };
   if (code === 'AUTH_REQUIRED') return { title: 'Your session has ended', action: 'Sign in again.' };
@@ -1658,7 +1666,7 @@ async function api(path, method, body, timeoutMs, onDelta, signal) {
         : typeof d === 'string'
           ? 'HTTP ' + resp.status + ': ' + d
           : 'HTTP ' + resp.status;
-    if (code === 'CHAT_BUSY') {
+    if (code === 'CHAT_BUSY' && !(typed && typed.details && typed.details.busy === MODEL_TUNE_OWNER)) {
       msg += typed && typed.details && typed.details.cancel
         ? '\nA local model turn is still running. Type /loop stop to abort it, or wait for the current turn to finish.'
         : '\nA local model turn is still running.';
@@ -1836,7 +1844,7 @@ async function refreshReadiness(s) {
   }
   const measuring = s.measuring_model_speed === true && s.base_url !== null;
   if (measuring) {
-    paintChip('hModelChip', 'warn', 'measuring speed', 'Server loops can start now and continue automatically after measurement.');
+    paintChip('hModelChip', 'warn', 'measuring speed', 'Loops can start now and continue automatically after measurement.');
   }
   const [inventory, web] = await Promise.all([
     s.base_url === null || measuring ? Promise.resolve(null) : api('/api/ollama/inventory').catch(() => undefined),
@@ -4895,6 +4903,21 @@ async function sleepUnlessStopped(ms, state) {
   while (Date.now() < until && state && !state.stop) await sleepMs(Math.min(1000, until - Date.now()));
 }
 
+/* True once /api/status stops reporting the model speed measurement; false
+   when `until` passes, the loop stops or the session changes first. A status
+   read that fails is asked again, so only the cap ends an unanswered wait. */
+async function measurementOver(until, state, revision) {
+  while (Date.now() < until) {
+    await sleepUnlessStopped(Math.min(Math.max(MODEL_TUNE_POLL_MS, apiRetryDelay()), until - Date.now()), state);
+    if (state.stop || revision !== sessionRevision) return false;
+    try {
+      const status = await api('/api/status');
+      if (status.measuring_model_speed !== true) return true;
+    } catch (_) { /* unreachable or rate limited: ask again */ }
+  }
+  return false;
+}
+
 function stopLoop(reason) {
   if (loopState) loopState.stop = true;
   loopState = null;
@@ -5388,10 +5411,30 @@ async function sendChat(text, asLoop, extra) {
     if (e && e.name === 'AbortError') return null;
     const code = e && e.code ? e.code : '';
     const wait = e && e.retryAfter ? e.retryAfter : 0;
-    if (asLoop && loopState && (code === 'LOOP_RATE_LIMIT' || code === 'RATE_LIMIT') && wait > 0 && wait <= LOOP_RETRY_CAP_SEC && loopState.auto && !loopState.stop) {
-      sys('rate limited (' + code + ') — waiting ' + wait + 's then retrying this turn; /loop stop ends the wait');
-      await sleepUnlessStopped(wait * 1000, loopState);
-      if (revision !== sessionRevision || !loopState || loopState.stop) return null;
+    /* A loop turn refused for a reason that ends by itself is sent once more
+       after a wait /loop stop can end: a bounded rate-limit window, for an
+       unattended loop, or the model speed measurement, for any loop (the
+       operator asked for this turn and has nothing to fix meanwhile). */
+    const waiting = asLoop && loopState && !loopState.stop ? loopState : null;
+    const rateWait = waiting && (code === 'LOOP_RATE_LIMIT' || code === 'RATE_LIMIT') && wait > 0 && wait <= LOOP_RETRY_CAP_SEC && waiting.auto;
+    const tuneWait = waiting && code === 'CHAT_BUSY' && e.details && e.details.busy === MODEL_TUNE_OWNER;
+    if (rateWait || tuneWait) {
+      if (rateWait) {
+        sys('rate limited (' + code + ') — waiting ' + wait + 's then retrying this turn; /loop stop ends the wait');
+        await sleepUnlessStopped(wait * 1000, waiting);
+      } else {
+        sys('the model speed is being measured — this turn starts by itself when that ends; /loop stop ends the wait');
+        refreshStatus();
+        const over = await measurementOver(Date.now() + LOOP_RETRY_CAP_SEC * 1000, waiting, revision);
+        if (revision !== sessionRevision || loopState !== waiting || waiting.stop) return null;
+        refreshStatus();
+        if (!over) {
+          showError(e);
+          stopLoop('loop stopped — the model speed measurement was still running after ' + LOOP_RETRY_CAP_SEC + ' s; /loop to retry');
+          return null;
+        }
+      }
+      if (revision !== sessionRevision || loopState !== waiting || waiting.stop) return null;
       try {
         const retry = await api('/api/chat', 'POST', body, undefined, onDelta);
         if (revision !== sessionRevision) return null;

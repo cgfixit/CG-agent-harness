@@ -137,8 +137,10 @@ fn web_err(e: &HarnessError) -> ApiError {
         "WEB_ALLOWLIST_FULL" => "The shared allowlist is at its rule cap (web.max_rules, restart-only); the entire grant was refused. Remove unused rules with /web deny, or raise web.max_rules in config.yaml and restart.",
         "WEB_DISABLED" => "Web access is disabled for this home. An administrator can enable it with /web on; URL permission is still required.",
         // These messages are constructed by the search router from fixed text, hop names and the local cooldown.
+        // A spent day (`web_units`) is fixed text too, and may carry the
+        // router's note that the URL policy refused the public Google fallback.
         "WEB_GOOGLE_PERMISSION" | "WEB_GOOGLE_BLOCKED" | "WEB_GOOGLE_CHALLENGE" | "WEB_GOOGLE_UNREADABLE"
-        | "WEB_SEARCH_COOLDOWN" => &e.message,
+        | "WEB_SEARCH_COOLDOWN" | "WEB_SEARCH_DAILY_CAP" => &e.message,
         "WEB_SEARCH_KEY_REJECTED" => "The configured SerpAPI or Tavily key was rejected. Check API Keys; no fallback was attempted.",
         "WEB_SEARCH_QUOTA" => "SerpAPI or Tavily quota or rate limit reached, and no enabled fallback hop answered.",
         "WEB_SEARCH_PROVIDER" => "The search provider could not be reached or returned an error, and no enabled fallback hop answered (web.search.fallback_*). Nothing was fabricated; retry in a moment.",
@@ -967,5 +969,14 @@ mod tests {
             (saved.web_enabled, saved.memory_enabled),
             (start.web_enabled, start.memory_enabled)
         );
+    }
+
+    #[test]
+    fn a_spent_search_day_shows_its_router_text() {
+        let message = "web.search.serpapi_units_per_day is spent for today (UTC); no serpapi request was sent \
+                       The URL policy permits no public Google fallback; /web allow https://www.google.com/* permits it.";
+        let shown = web_err(&HarnessError::new("WEB_SEARCH_DAILY_CAP", message));
+        assert_eq!(shown.code, "WEB_SEARCH_DAILY_CAP");
+        assert_eq!(shown.message, message);
     }
 }

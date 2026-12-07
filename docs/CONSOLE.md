@@ -39,7 +39,8 @@ retries after a doubling pause, past `loop.max_failures` for up to two
 minutes while the model server is down.
 Attachment and manual loops run in the browser. Each turn has its own `web.run_limits` counters.
 Server loops wait up to
-two hours for a busy model. Ordinary chat refuses busy immediately.
+two hours for a busy model. A browser loop turn waits up to five minutes for
+the model speed measurement alone, then runs once. Ordinary chat refuses busy immediately.
 Restart does not resume loops.
 
 #### Search and export session transcripts
