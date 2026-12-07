@@ -203,6 +203,47 @@ mod retrieval_tests {
     }
 }
 
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    fn load(providers: &str) -> Result<AgenticConfig> {
+        let yaml = format!("agentic: {{deepagent_github: {{allow_cloud_providers: true, providers: {providers}}}}}");
+        let cfg = AppConfig::from_str(&yaml, Path::new("config.yaml")).unwrap();
+        load_agentic_config(&cfg, tempfile::tempdir().unwrap().path())
+    }
+
+    /// An enabled provider with no string model used to load with `model: ""`,
+    /// so a consented cloud run cloned and sent the repository context in a
+    /// request the provider must reject. The field is named, never its value.
+    #[test]
+    fn a_provider_model_is_a_string_and_an_enabled_provider_names_one() {
+        let ok = load("{claude: {enabled: true, model: claude-opus-5-5}, grok: {model: grok-4.6}}").unwrap();
+        assert_eq!(ok.deepagent.cloud_provider("claude").unwrap().model, "claude-opus-5-5");
+        assert!(ok.deepagent.cloud_provider("grok").is_none());
+        assert!(load("{claude: {enabled: false}, grok: null}").is_ok());
+        for (providers, field) in [
+            ("{claude: {enabled: true}}", "providers.claude.model"),
+            ("{claude: {enabled: true, model: ''}}", "providers.claude.model"),
+            (
+                "{claude: {enabled: true, modle: claude-opus-5-5}}",
+                "providers.claude.model",
+            ),
+            ("{grok: {enabled: true, model: 4.6}}", "providers.grok.model"),
+            ("{grok: {model: [grok]}}", "providers.grok.model"),
+            ("{claude: true}", "providers.claude"),
+        ] {
+            let error = load(providers).expect_err(providers);
+            assert!(error.message.contains(field), "{providers}: {}", error.message);
+            assert!(
+                !error.message.contains("4.6") && !error.message.contains("grok]"),
+                "{}",
+                error.message
+            );
+        }
+    }
+}
+
 impl DeepAgentConfig {
     /// A provider's config only when BOTH the master cloud gate and its own flag are true.
     pub fn cloud_provider(&self, name: &str) -> Option<&CloudProviderConfig> {
@@ -377,12 +418,27 @@ pub fn load_agentic_config(cfg: &AppConfig, home_root: &Path) -> Result<AgenticC
             if !CLOUD_PROVIDERS.contains(&name.as_str()) {
                 return Err(cfg_err(format!("unknown {d}.providers entry '{name}'")).detail("received", name));
             }
+            // A null entry stays a disabled provider, like an absent one.
+            if !matches!(v, serde_yaml_ng::Value::Mapping(_) | serde_yaml_ng::Value::Null) {
+                return Err(cfg_err(format!("{d}.providers.{name} must be a mapping")));
+            }
             let enabled = matches!(v.get("enabled"), Some(serde_yaml_ng::Value::Bool(true)));
             if !matches!(v.get("enabled"), None | Some(serde_yaml_ng::Value::Bool(_))) {
                 return Err(cfg_err(format!("{d}.providers.*.enabled must be a boolean")));
             }
-            let pmodel = v.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
+            let pmodel = match v.get("model") {
+                None | Some(serde_yaml_ng::Value::Null) => String::new(),
+                Some(serde_yaml_ng::Value::String(model)) => model.clone(),
+                Some(_) => return Err(cfg_err(format!("{d}.providers.{name}.model must be a string"))),
+            };
             no_shell_metachars(&pmodel, &format!("{d}.providers.*.model"))?;
+            // The request would carry `"model": ""` only after the clone and the
+            // consented repository handoff; refuse it here instead.
+            if enabled && pmodel.trim().is_empty() {
+                return Err(cfg_err(format!(
+                    "{d}.providers.{name}.model must name a model while the provider is enabled"
+                )));
+            }
             providers.insert(name, CloudProviderConfig { enabled, model: pmodel });
         }
     } else if cfg.get(&format!("{d}.providers")).is_some_and(|v| !v.is_null()) {
