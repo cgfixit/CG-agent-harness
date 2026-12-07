@@ -490,7 +490,12 @@ async fn unbounded_startup_status_and_run_audit_use_effective_limits() {
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .find(|row| row["event"] == "loop_run_started" && row["run_id"] == run_id)
-            .unwrap();
+            .unwrap_or_else(|| {
+                panic!(
+                    "no loop_run_started row for the run; audit gaps: {}",
+                    s.state.audit.gap_status()
+                )
+            });
         assert_eq!(row["unbounded"], run_unbounded);
         s.post_json("/api/loop/stop", json!({"run_id": run_id})).await;
         wait_for(&s, run_id, "stopped warning fixture", |run| run["state"] != "running").await;
