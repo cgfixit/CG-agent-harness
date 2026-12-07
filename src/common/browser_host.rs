@@ -1828,7 +1828,13 @@ enum Reply {
 /// every request it receives, so a guard is checked by what reached the
 /// server, not by an error the browser shows.
 fn serve_recording(routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, Received), String> {
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|err| err.to_string())?;
+    serve_recording_on("127.0.0.1", routes)
+}
+
+/// `serve_recording` on another loopback address, which Chrome counts as
+/// another site.
+fn serve_recording_on(host: &str, routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, Received), String> {
+    let listener = TcpListener::bind((host, 0)).map_err(|err| err.to_string())?;
     let port = listener.local_addr().map_err(|err| err.to_string())?.port();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
@@ -1890,7 +1896,7 @@ fn serve_recording(routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, R
             let _ = socket.write_all(response.as_bytes());
         }
     });
-    Ok((format!("http://127.0.0.1:{port}"), port, seen))
+    Ok((format!("http://{host}:{port}"), port, seen)) // DevSkim: ignore DS137138 because a loopback test fixture
 }
 
 /// The status line the sidecar proxy gives a request sent without this
@@ -1936,7 +1942,9 @@ const MAX_GUARDED_REPLY_BYTES: usize = 400_000;
 ///   `guard_path_denials`;
 /// - a held POST never reaches the server, whether the page sent it on its
 ///   own, the model's click caused it (#894) or a form submitted while the
-///   page parsed: see `guard_holds`.
+///   page parsed: see `guard_holds`;
+/// - a renderer busy in a script costs each op a bounded wait, not the call
+///   timeout that stops the session: see `guard_busy_renderer`.
 ///
 /// The session's verdicts come from a policy file through `RequestPolicy`, as
 /// a task's do; only the loopback origin's name is swapped for the rules.
@@ -3399,7 +3407,77 @@ fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Resu
         return Err("the sidecar stopped answering after the proxy probes".into());
     }
     lines.push(format!("fixture server received: {:?}", received(&seen)));
+    drop(sidecar);
+    guard_busy_renderer(script, headless, policy_file, &mut lines)?;
     Ok(lines.join("\n"))
+}
+
+/// A renderer busy in a script never answers the CDP attach the sidecar
+/// tracks a page's writes with (#1247). The op waiting on that attach answers
+/// within the sidecar's own bounds and the next op is still answered, instead
+/// of the first one running out the call timeout and the session being
+/// stopped. Its own session: the busy tab, once adopted, cannot be left.
+/// The busy frame comes from 127.0.0.2, another site, so it gets its own
+/// renderer and CDP session; only Linux answers on that address unconfigured.
+fn guard_busy_renderer(
+    script: &Path,
+    headless: bool,
+    policy_file: &Path,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    const SPIN: &str = "<script>setTimeout(() => { for (;;) {} }, 0);</script>";
+    let spinning = if cfg!(target_os = "linux") {
+        Some(serve_recording_on("127.0.0.2", vec![("/spin", Reply::Html(format!("<p>SPIN</p>{SPIN}")))])?.0)
+    } else {
+        None
+    };
+    let frame = spinning.as_deref().unwrap_or_default();
+    let (origin, _, _) = serve_recording(vec![
+        (
+            "/busy-frame",
+            Reply::Html(format!("<p>BUSY-FRAME</p><iframe src=\"{frame}/spin\"></iframe>")),
+        ),
+        (
+            "/busy-links",
+            Reply::Html(r#"<p>BUSY-LINKS</p><a href="/busy-tab" target="_blank">Busy tab</a>"#.to_string()),
+        ),
+        ("/busy-tab", Reply::Html(format!("<p>BUSY-TAB</p>{SPIN}"))),
+    ])?;
+    let session =
+        Session::general(std::iter::once(origin.clone()).chain(spinning.clone())).map_err(|err| format!("{err:?}"))?;
+    let policy = RequestPolicy::from(PolicySource::File(policy_file.to_path_buf(), 64));
+    let mut sidecar = Sidecar::start(script, &session, headless, cfg!(feature = "test-support"), policy)?;
+    if spinning.is_some() {
+        let (page, _) = guard_call(
+            &mut sidecar,
+            lines,
+            json!({"op":"navigate","url": format!("{origin}/busy-frame")}),
+        )?;
+        if !page["text"].as_str().unwrap_or("").contains("BUSY-FRAME") {
+            return Err(format!(
+                "the page around a busy cross-site frame did not render: {page}"
+            ));
+        }
+        guard_call(&mut sidecar, lines, json!({"op":"observe"}))?;
+        lines.push("busy cross-site frame -> navigate and observe answered".to_string());
+    }
+    let (page, _) = guard_call(
+        &mut sidecar,
+        lines,
+        json!({"op":"navigate","url": format!("{origin}/busy-links")}),
+    )?;
+    let link = page["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|el| el["name"] == "Busy tab")
+        .and_then(|el| el["ref"].as_str())
+        .ok_or_else(|| format!("Busy tab was not listed: {page}"))?;
+    // Any reply passes: on the busy tab itself, reading the page times out.
+    sidecar.call(json!({"op":"follow_link","target":{"ref": link}}))?;
+    sidecar.call(json!({"op":"observe"}))?;
+    lines.push("follow_link Busy tab -> answered, and the next op too".to_string());
+    Ok(())
 }
 
 pub fn browse_cli(args: &[OsString]) -> u8 {
