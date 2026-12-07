@@ -663,15 +663,29 @@ async fn a_request_can_never_carry_an_argv() {
     assert_eq!(status, 422);
 }
 
+/// Text the shim would refuse (a NUL byte, or nothing visible) is refused by
+/// the request schema, naming the field, before a job is saved or a stage is
+/// claimed: the detached route must not register work the shim will refuse.
 #[tokio::test]
 async fn a_nul_in_run_text_is_a_request_error_not_a_shim_failure() {
     let model = start_mock_model().await;
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
-    let mut body = run_body();
-    body["instruction"] = json!("fix\0--confirm");
-    let (status, resp) = s.post_json("/api/agent/run", body).await;
-    assert_eq!(status, 400, "{resp}");
-    assert_eq!(code(&resp), "AGENTIC_ERROR");
+    for (route, field, value) in [
+        ("/api/agent/run", "instruction", "fix\0--confirm"),
+        ("/api/agent/jobs", "instruction", "fix\0--confirm"),
+        ("/api/agent/jobs", "commit_message", "   "),
+        ("/api/agent/jobs", "reason", "\u{200b}"),
+    ] {
+        let mut body = run_body();
+        body[field] = json!(value);
+        let (status, resp) = s.post_json(route, body).await;
+        assert_eq!(status, 422, "{route} {field}: {resp}");
+        assert_eq!(code(&resp), "VALIDATION_ERROR");
+        assert_eq!(resp["detail"]["details"]["fields"], json!([field]), "{resp}");
+    }
+    let (status, list) = s.get_json("/api/agent/jobs").await;
+    assert_eq!(status, 200);
+    assert_eq!(list["jobs"], json!([]), "a refused request registered a job: {list}");
 }
 
 #[tokio::test]
