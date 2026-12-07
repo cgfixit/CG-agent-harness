@@ -13,4 +13,8 @@ Deterministic test inputs; no live-provider credentials required.
   [`../structured_memory_suggestions.rs`](../structured_memory_suggestions.rs).
 - [`web-research/`](web-research/): `corpus.json`, an offline virtual-site page
   and query corpus for [examples/web_research_benchmark.rs](../../examples/web_research_benchmark.rs).
-- [`research-baseline/`](research-baseline/): the operator-approved #772 12-question corpus, its run `manifest.json`, `candidates/`, `replay/` captures and the `provenance.json` read-path matrix, checked by [`../research_baseline_corpus.rs`](../research_baseline_corpus.rs).
+- [`research-baseline/`](research-baseline/) holds the approved 12-question corpus, manifest, candidate overlays, replay captures and provenance matrix for [#772](https://github.com/cgfixit/CG-agent-harness/issues/772), checked by [`research_baseline_corpus.rs`](../research_baseline_corpus.rs).
+
+Run the [reference](../../examples/research_replay.rs) with `cargo run --locked --example research_replay -- replay OUTPUT --profile A --captures CAPTURE_DIR`.
+A caps searches and reads at three each per run. Opt into typed selection and `when_asked` tool offers with `--profile B`. Both use these caps and standard synthesis.
+`--profile baseline` or omitting `--profile` selects the historical control. Run limits ship off.
