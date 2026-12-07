@@ -678,114 +678,125 @@ function writeKey(frameId, networkId) {
   return `${frameId} ${networkId}`;
 }
 
+// The page's CDP sessions show a write on Network before it reaches Fetch.
+// Until the page's own session attaches, the page has no known CDP owner and
+// its writes are held without an approval prompt. A renderer busy in a script
+// never answers the attach, so the op waiting on it gives up after
+// OP_TIMEOUT_MS; the attach may still finish later.
 async function trackNetwork(owner) {
-  try {
-    const root = await context.newCDPSession(owner);
-    const { frameTree } = await root.send("Page.getFrameTree");
-    const main = frameTree.frame.id;
-    const frames = new Set();
-    const actions = new Map();
-    const attaching = new Set();
-    const frameSessions = new WeakSet();
-    const scope = { owner, main, actions, attaching, forget };
-    function addFrame(frameId) {
-      frames.add(frameId);
-      frameNetworks.set(frameId, scope);
-    }
-    function removeFrame(frameId) {
-      frames.delete(frameId);
-      if (frameNetworks.get(frameId) === scope) frameNetworks.delete(frameId);
-    }
-    function add(tree) {
-      addFrame(tree.frame.id);
-      tree.childFrames?.forEach(add);
-    }
-    function current(requestId) {
-      const request = decidingRequest;
-      return request?.owner === owner && request.networkId === requestId ? request : null;
-    }
-    function forget(requestId) {
-      const action = actions.get(requestId);
-      action?.registered();
-      actions.delete(requestId);
-      return action;
-    }
-    function cancelled(requestId) {
-      const action = forget(requestId);
-      if (!action) return;
-      const { frameId, method, url, acting, document } = action;
-      hold(method, url, document || acting);
-      // Fetch may still deliver an already queued pause for this request.
-      // Keep only its exact Network identity, scoped to the originating frame.
-      if (cancelledWrites.size >= MAX_TRACKED_WRITES) cancelledWrites.delete(cancelledWrites.values().next().value);
-      cancelledWrites.add(writeKey(frameId, requestId));
-    }
-    async function watch(network) {
-      network.on("Page.frameAttached", ({ frameId }) => addFrame(frameId));
-      network.on("Page.frameDetached", ({ frameId, reason }) => {
-        if (reason !== "remove") return;
-        removeFrame(frameId);
-        if (decidingRequest?.frameId === frameId) decidingRequest.lost();
-      });
-      network.on("Page.frameNavigated", ({ frame }) => {
-        addFrame(frame.id);
-        if (withdrawQuestion && decidingRequest?.frameId === frame.id) decidingRequest.lost();
-      });
-      network.on("Network.loadingFailed", ({ requestId }) => {
-        cancelled(requestId);
-        current(requestId)?.lost();
-      });
-      network.on("Network.loadingFinished", ({ requestId }) => forget(requestId));
-      network.on("Network.responseReceived", ({ requestId }) => current(requestId)?.responded());
-      network.on("Network.requestWillBeSent", ({ requestId, frameId, request, redirectResponse, type }) => {
-        if (redirectResponse) {
-          current(requestId)?.responded();
-        } else if (frameId && request.method !== "GET" && request.method !== "HEAD" &&
-            allowed(request.url) && actions.size < MAX_TRACKED_WRITES && !actions.has(requestId)) {
-          // Capture action ownership before a later navigation can clear it.
-          let registered;
-          const gated = new Promise((resolve) => { registered = resolve; });
-          actions.set(requestId, {
-            frameId, acting, gated, registered,
-            method: request.method, url: request.url, document: type === "Document",
-          });
-          if (acting) actionWrites += 1;
-        }
-      });
-      await network.send("Page.enable");
-      await network.send("Network.enable");
-    }
-    function watchFrame(frame) {
-      if (!frame.parentFrame() || frameSessions.has(frame)) return;
-      frameSessions.add(frame);
-      // Cross-site frames have their own Network domain. Same-process frames
-      // already use the parent's session, so Playwright declines a new one.
-      const ready = context.newCDPSession(frame).then(async (network) => {
-        network.once("close", () => frameSessions.delete(frame));
-        try {
-          await watch(network);
-          const { frameTree } = await network.send("Page.getFrameTree");
-          add(frameTree);
-        } catch {
-          await network.detach().catch(() => {});
-        }
-      }).catch(() => frameSessions.delete(frame)).finally(() => attaching.delete(ready));
-      attaching.add(ready);
-    }
-    await watch(root);
-    add(frameTree);
-    networks.set(owner, scope);
-    owner.on("framenavigated", watchFrame);
-    for (const frame of owner.frames()) watchFrame(frame);
-    owner.once("close", () => {
-      if (decidingRequest?.owner === owner) decidingRequest.lost();
-      for (const requestId of actions.keys()) cancelled(requestId);
-      for (const frameId of frames) removeFrame(frameId);
-    });
-    await Promise.all(attaching);
-  } catch {
-    // A page without a known CDP owner is held without an approval prompt.
+  await bounded(watchNetwork(owner), "page's CDP session").catch(() => {});
+}
+
+async function watchNetwork(owner) {
+  const root = await context.newCDPSession(owner);
+  const { frameTree } = await root.send("Page.getFrameTree");
+  const main = frameTree.frame.id;
+  const frames = new Set();
+  // One map for the page's root and frame sessions, keyed by Chrome's network
+  // ID alone. Those IDs are not per session (a renderer's carry its process
+  // prefix), and one request's events can begin in a frame's session and end
+  // in the page's: a form a cross-site frame posts to the page's own site.
+  const actions = new Map();
+  const attaching = new Set();
+  const frameSessions = new WeakSet();
+  const scope = { owner, main, actions, attaching, forget };
+  function addFrame(frameId) {
+    frames.add(frameId);
+    frameNetworks.set(frameId, scope);
   }
+  function removeFrame(frameId) {
+    frames.delete(frameId);
+    if (frameNetworks.get(frameId) === scope) frameNetworks.delete(frameId);
+  }
+  function add(tree) {
+    addFrame(tree.frame.id);
+    tree.childFrames?.forEach(add);
+  }
+  function current(requestId) {
+    const request = decidingRequest;
+    return request?.owner === owner && request.networkId === requestId ? request : null;
+  }
+  function forget(requestId) {
+    const action = actions.get(requestId);
+    action?.registered();
+    actions.delete(requestId);
+    return action;
+  }
+  function cancelled(requestId) {
+    const action = forget(requestId);
+    if (!action) return;
+    const { frameId, method, url, acting, document } = action;
+    hold(method, url, document || acting);
+    // Fetch may still deliver an already queued pause for this request.
+    // Keep only its exact Network identity, scoped to the originating frame.
+    if (cancelledWrites.size >= MAX_TRACKED_WRITES) cancelledWrites.delete(cancelledWrites.values().next().value);
+    cancelledWrites.add(writeKey(frameId, requestId));
+  }
+  async function watch(network) {
+    network.on("Page.frameAttached", ({ frameId }) => addFrame(frameId));
+    network.on("Page.frameDetached", ({ frameId, reason }) => {
+      if (reason !== "remove") return;
+      removeFrame(frameId);
+      if (decidingRequest?.frameId === frameId) decidingRequest.lost();
+    });
+    network.on("Page.frameNavigated", ({ frame }) => {
+      addFrame(frame.id);
+      if (withdrawQuestion && decidingRequest?.frameId === frame.id) decidingRequest.lost();
+    });
+    network.on("Network.loadingFailed", ({ requestId }) => {
+      cancelled(requestId);
+      current(requestId)?.lost();
+    });
+    network.on("Network.loadingFinished", ({ requestId }) => forget(requestId));
+    network.on("Network.responseReceived", ({ requestId }) => current(requestId)?.responded());
+    network.on("Network.requestWillBeSent", ({ requestId, frameId, request, redirectResponse, type }) => {
+      if (redirectResponse) {
+        current(requestId)?.responded();
+      } else if (frameId && request.method !== "GET" && request.method !== "HEAD" &&
+          allowed(request.url) && actions.size < MAX_TRACKED_WRITES && !actions.has(requestId)) {
+        // Capture action ownership before a later navigation can clear it.
+        let registered;
+        const gated = new Promise((resolve) => { registered = resolve; });
+        actions.set(requestId, {
+          frameId, acting, gated, registered,
+          method: request.method, url: request.url, document: type === "Document",
+        });
+        if (acting) actionWrites += 1;
+      }
+    });
+    await network.send("Page.enable");
+    await network.send("Network.enable");
+  }
+  function watchFrame(frame) {
+    if (!frame.parentFrame() || frameSessions.has(frame)) return;
+    frameSessions.add(frame);
+    // Cross-site frames have their own Network domain. Same-process frames
+    // already use the parent's session, so Playwright declines a new one.
+    const attached = context.newCDPSession(frame).then(async (network) => {
+      network.once("close", () => frameSessions.delete(frame));
+      try {
+        await watch(network);
+        const { frameTree } = await network.send("Page.getFrameTree");
+        add(frameTree);
+      } catch {
+        await network.detach().catch(() => {});
+      }
+    }).catch(() => frameSessions.delete(frame));
+    // `observe` waits on `attaching`: a busy frame holds it for one bound.
+    const ready = bounded(attached, "frame's CDP session").catch(() => {}).finally(() => attaching.delete(ready));
+    attaching.add(ready);
+  }
+  await watch(root);
+  add(frameTree);
+  networks.set(owner, scope);
+  owner.on("framenavigated", watchFrame);
+  for (const frame of owner.frames()) watchFrame(frame);
+  owner.once("close", () => {
+    if (decidingRequest?.owner === owner) decidingRequest.lost();
+    for (const requestId of actions.keys()) cancelled(requestId);
+    for (const frameId of frames) removeFrame(frameId);
+  });
+  await Promise.all(attaching);
 }
 
 function refuseWrite(cdp, { requestId, resourceType }) {
