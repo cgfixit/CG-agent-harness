@@ -284,6 +284,73 @@ async fn profile_reports_declared_and_loaded_facts_without_side_effects() {
     assert_eq!(body["state"], "not_probed", "{body}");
 }
 
+#[tokio::test]
+async fn web_preflights_count_the_tool_definitions_sent_to_the_model() {
+    use cgagentharness::server::compaction::{estimate_tokens, MIN_PROMPT_HEADROOM};
+    use tracing::instrument::WithSubscriber;
+
+    for typed in [false, true] {
+        let ollama = start_native_ollama().await;
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(log.reopen().unwrap())
+            .finish();
+        let options = ServerOptions::default()
+            .with("web.typed_selection", if typed { "true" } else { "false" })
+            .with("web.search.provider", "google-public")
+            .with("models.local_llm.max_tokens", "4096")
+            .with("chat.compact_prompt_tokens", "4096")
+            .with("web.total_tokens", "8700");
+        let s = spawn_server(&ollama.openai_url(), options)
+            .with_subscriber(subscriber)
+            .await;
+        let (status, reply) = s.post_json("/api/chat", json!({"message":"Find the listing."})).await;
+        assert_eq!(status, 200, "{reply}");
+        let definitions = ollama.chats.lock().unwrap().last().unwrap()["tools"].clone();
+        assert_eq!(
+            definitions
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["function"]["name"] == "web_select"),
+            typed
+        );
+        let tokens = estimate_tokens(&definitions.to_string());
+        let warning = format!("{tokens} tokens of tool definitions");
+        assert!(
+            std::fs::read_to_string(log.path()).unwrap().contains(&warning),
+            "startup budget warning"
+        );
+
+        // A 4,096-token reply and 4,096 tokens of input headroom put both limits at their floor.
+        let expected = 4096 + MIN_PROMPT_HEADROOM + tokens;
+        let (status, profile) = s.get_json("/api/ollama/profile").await;
+        assert_eq!(status, 200);
+        assert_eq!(profile["in_force"]["prompt_limit"], expected);
+        let (status, refused) = s.post_json("/api/chat", json!({"message":"x".repeat(30_000)})).await;
+        assert_eq!(status, 422);
+        assert_eq!(code(&refused), "CHAT_PROMPT_TOO_LARGE");
+        assert_eq!(refused["detail"]["details"]["limit_tokens"], expected);
+
+        // The smaller loaded window also reports the schema reservation that makes the proposal unviable.
+        *ollama.longctx_window.lock().unwrap() = 4096;
+        s.state.settings.lock().unwrap().selected_model = "longctx:q8".into();
+        let (status, small) = s.get_json("/api/ollama/profile").await;
+        assert_eq!(status, 200);
+        assert_eq!(small["proposed"]["state"], "not_viable");
+        assert!(
+            small["proposed"]["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note.as_str().is_some_and(|text| text.contains(&warning))),
+            "proposal budget warning"
+        );
+    }
+}
+
 /// The profiled trigger counts one reply, like chat's, on a backend whose
 /// reasoning doubles the reservation only the hard limit keeps.
 #[tokio::test]

@@ -3604,6 +3604,13 @@ async fn restored_goal_evidence_fits_the_remaining_turn_budget() {
 /// site's `/page`. Returns the address both hosts resolve to and how often
 /// `/page` and `/other` were read.
 async fn listing_fixture() -> (std::net::SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    listing_fixture_with_results("<a href='/url?q=http%3A%2F%2Fdocs.example%2Fpage'><h3>Listed page</h3></a>".into())
+        .await
+}
+
+async fn listing_fixture_with_results(
+    html: String,
+) -> (std::net::SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let reads = Arc::new(AtomicUsize::new(0));
     let count = reads.clone();
     let page = move || {
@@ -3614,10 +3621,7 @@ async fn listing_fixture() -> (std::net::SocketAddr, Arc<AtomicUsize>, tokio::ta
         }
     };
     let router = Router::new()
-        .route(
-            "/search",
-            get(|| async { "<a href='/url?q=http%3A%2F%2Fdocs.example%2Fpage'><h3>Listed page</h3></a>" }),
-        )
+        .route("/search", get(move || async move { html }))
         .route("/page", get(page.clone()))
         .route("/wiki/Set_(x)", get(page.clone()))
         .route("/other", get(page));
@@ -4582,6 +4586,64 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
     assert_web_inventory_matches_request(&request);
     let tools = request["tools"].to_string();
     assert!(tools.contains("web_search") && !tools.contains("web_select"), "{tools}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_candidate_cut_from_the_delivered_listing_is_unknown() {
+    // All ten URLs are valid. Long query strings keep the tight budget from delivering the last row.
+    let rows = (1..=10)
+        .map(|rank| {
+            format!(
+                "<a href='http://docs.example/other?row={rank}&amp;pad={}'><h3>Row {rank}</h3></a>", // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+                "x".repeat(1900)
+            )
+        })
+        .collect::<String>();
+    let (address, reads, task) = listing_fixture_with_results(rows).await;
+    for (budget, complete) in [("28000", true), ("6500", false)] {
+        let model = common::start_mock_model().await;
+        let options = legacy_options()
+            .with("web.search.provider", "google-public")
+            .with("web.typed_selection", "true")
+            .with("models.local_llm.max_tokens", "512")
+            .with("web.total_tokens", budget);
+        let s = listing_spawn(&model, address, options).await;
+        let search_rule = "http://google.fixture/*"; // DevSkim: ignore DS137138 because this search host resolves only to the loopback fixture.
+        let (status, response) = s.post_json("/api/web/allow", json!({"url":search_rule})).await;
+        assert_eq!(status, 200, "{response}");
+        // Keep selection in the search batch so the tight budget can still withdraw tools on the next call.
+        model.set_reply(json!([
+            tool_batch(&[
+                ("web_search", r#"{"query":"listing","count":10}"#),
+                ("web_select", r#"{"decision":"read","candidate":"c10"}"#),
+            ]),
+            common::ok_reply("Done.", 20, 3)
+        ]));
+        let before = reads.load(Ordering::SeqCst);
+        let (status, response) = s
+            .post_json("/api/chat", json!({"message":"Search for the listing."}))
+            .await;
+        assert_eq!(status, 200, "{budget} {response}");
+        let events = &response["web_tools"];
+        let request = model.last_request().unwrap();
+        let tool_message = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["tool_call_id"] == "call_0")
+            .expect("model received the listing");
+        let listing: Value = serde_json::from_str(tool_message["content"].as_str().unwrap()).unwrap();
+        let delivered = listing["results"].as_array().unwrap();
+        assert!(!delivered.is_empty());
+        assert_eq!(delivered.iter().any(|row| row["candidate"] == "c10"), complete);
+        if complete {
+            assert_eq!(events[1]["ok"], true);
+        } else {
+            assert_eq!(events[1]["code"], "WEB_CANDIDATE_UNKNOWN");
+        }
+        assert_eq!(reads.load(Ordering::SeqCst) - before, usize::from(complete));
+    }
     task.abort();
 }
 

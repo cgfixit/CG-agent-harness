@@ -124,8 +124,11 @@ fn the_run_manifest_names_only_settings_events_and_fields_that_exist() {
 /// capture cannot change without changing a hash.
 #[test]
 fn every_replay_capture_matches_its_hashes() {
-    use sha2::{Digest, Sha256};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/research-baseline/replay");
+    check_replay_captures(&dir);
+}
+
+fn check_replay_captures(dir: &std::path::Path) {
     let corpus = corpus();
     let ids: BTreeSet<_> = corpus["questions"]
         .as_array()
@@ -135,7 +138,7 @@ fn every_replay_capture_matches_its_hashes() {
         .collect();
     let web_url = |raw: &str| url::Url::parse(raw).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
     let mut seen = 0;
-    for entry in std::fs::read_dir(&dir).expect("replay/ exists") {
+    for entry in std::fs::read_dir(dir).expect("replay/ exists") {
         let path = entry.expect("a directory entry").path();
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
@@ -177,11 +180,15 @@ fn every_replay_capture_matches_its_hashes() {
                 }
                 (None, Some(name)) => {
                     assert!(
-                        !name.contains("..") && !name.contains('/'),
-                        "{file}: {name} stays in replay/"
+                        !name.contains(['/', '\\'])
+                            && matches!(
+                                std::path::Path::new(name).components().next(),
+                                Some(std::path::Component::Normal(_))
+                            ),
+                        "{file}: {name} is not a plain body_file name"
                     );
                     let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|_| panic!("{file}: {name} is missing"));
-                    let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+                    let actual = cgagentharness::common::sha256_bytes_hex(&bytes);
                     assert_eq!(
                         document["sha256"].as_str(),
                         Some(actual.as_str()),
@@ -193,6 +200,49 @@ fn every_replay_capture_matches_its_hashes() {
         }
     }
     assert!(seen > 0, "replay/ holds at least the synthetic format example");
+}
+
+const CAPTURED_BODY: &[u8] = b"original fixture body";
+const BODY_FILENAME: &str = "page..v1.txt";
+
+fn check_generated_body_file(name: &str, bytes_on_disk: &[u8]) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(BODY_FILENAME), bytes_on_disk).unwrap();
+    let capture = serde_json::json!({
+        "question": "SYNTHETIC",
+        "synthetic": true,
+        "listings": [],
+        "documents": [{
+            "url": "https://synthetic.invalid/doc",
+            "body_file": name,
+            "sha256": cgagentharness::common::sha256_bytes_hex(CAPTURED_BODY),
+        }],
+    });
+    std::fs::write(dir.path().join("capture.json"), serde_json::to_vec(&capture).unwrap()).unwrap();
+    check_replay_captures(dir.path());
+}
+
+#[test]
+fn a_plain_body_filename_can_contain_adjacent_dots() {
+    check_generated_body_file(BODY_FILENAME, CAPTURED_BODY);
+}
+
+#[test]
+#[should_panic(expected = "https://synthetic.invalid/doc sha256")]
+fn a_changed_body_file_fails_its_hash_check() {
+    check_generated_body_file(BODY_FILENAME, b"changed fixture body");
+}
+
+#[test]
+#[should_panic(expected = "not a plain body_file name")]
+fn a_body_filename_refuses_a_forward_slash() {
+    check_generated_body_file("sub/page.txt", CAPTURED_BODY);
+}
+
+#[test]
+#[should_panic(expected = "not a plain body_file name")]
+fn a_body_filename_refuses_a_backslash() {
+    check_generated_body_file(r"sub\page.txt", CAPTURED_BODY);
 }
 
 #[test]
