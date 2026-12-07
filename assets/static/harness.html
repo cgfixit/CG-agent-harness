@@ -5301,8 +5301,9 @@ async function finishChat(r, asLoop) {
   const usage = (r && r.usage) || {};
   const tally = (r && r.tally) || {};
   paintSessionTokens(tally);
-  if (loopState && r && r.usage) {
-    loopState.completionTokens += Number(r.usage.completion_tokens) || 0;
+  if (loopState && r) {
+    /* The reply plus its compaction summary, as the server's own runner charges. */
+    loopState.completionTokens += Number(r.known_completion_tokens) || 0;
   }
   renderChatWebTools(r && r.web_tools);
   const webEvents = ((r && r.web_tools) || []).filter(Boolean);
