@@ -63,6 +63,42 @@ fn failure_backoff(cooldown_ms: u64, consecutive_failures: u64) -> std::time::Du
     std::time::Duration::from_millis(doubled).min(FAILURE_BACKOFF_CAP)
 }
 
+/// How long a model-server outage may keep a run's failure streak alive past
+/// `loop.max_failures` (#1225): long enough for a model server restart or
+/// update and a model reload. At the shipped 2 s cooldown and
+/// `max_failures: 5`, the count alone ends the run about a minute into an
+/// outage; the doubling backoff fits a sixth attempt in the grace.
+const OUTAGE_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The model server could not take the request: it refused or reset the
+/// connection, or answered 502–504 while it restarts. That shows on the chat
+/// request itself, or first on the Ollama `/api/show` read that precedes every
+/// local request (`ollama::refuse_remote_model`), whose refusal then names the
+/// same cause. Codes and details only. A timeout, a truncated or malformed
+/// reply, every other status and every other model-selection refusal (a remote
+/// host, a missing tag) are the turn's own failure and count as before.
+fn model_server_outage(error: &crate::server::errors::ApiError) -> bool {
+    let unavailable = matches!(error.details["error"].as_str(), Some("ConnectError" | "TransportError"))
+        || matches!(error.details["status"].as_u64(), Some(502..=504));
+    let show_unreadable = error.code == crate::llm::ollama::MODEL_SELECTION_REJECTED
+        && error.details["reason"].as_str() == Some("show_unreadable");
+    unavailable && (error.code == crate::llm::openai_chat::LLM_ERROR_CODE || show_unreadable)
+}
+
+/// Whether a failed turn ends the run: at `max_failures` consecutive failures,
+/// unless the last one is a model-server outage whose streak is younger than
+/// [`OUTAGE_GRACE`]. A zero cooldown keeps the plain count: its retries would
+/// not pause, so a refused connection would spin for the whole grace.
+fn failure_streak_ends_run(
+    failures: u64,
+    max_failures: u64,
+    outage: bool,
+    cooldown_ms: u64,
+    streak: std::time::Duration,
+) -> bool {
+    failures >= max_failures && !(outage && cooldown_ms > 0 && streak < OUTAGE_GRACE)
+}
+
 /// Why [`wait_for_model`] gave up.
 enum BusyWait {
     Stopped,
@@ -738,6 +774,8 @@ async fn run_turns(
     let peer: SocketAddr = SocketAddr::from(([127, 0, 0, 1], 0));
     let mut last_reply: Option<String> = None;
     let mut busy_retries: u32 = 0;
+    // When the current run of consecutive failures began (#1225 outage grace).
+    let mut failure_streak_started: Option<tokio::time::Instant> = None;
     loop {
         let (mut run, user, synthesis, revision_started) = {
             let runs = state.loops.runs.lock().unwrap_or_else(|p| p.into_inner());
@@ -909,6 +947,7 @@ async fn run_turns(
                 run.stats.turns_completed += 1;
                 run.stats.total_completion_tokens = run.stats.total_completion_tokens.saturating_add(completion);
                 run.stats.consecutive_failures = 0;
+                failure_streak_started = None;
                 // A retried turn's note (failed, paced) ends with the retry.
                 run.reason.clear();
                 run.stats.last_reply_preview = reply.chars().take(200).collect();
@@ -1004,6 +1043,9 @@ async fn run_turns(
                     .total_completion_tokens
                     .saturating_add(known_completion(&error));
                 run.stats.consecutive_failures += 1;
+                let streak = failure_streak_started
+                    .get_or_insert_with(tokio::time::Instant::now)
+                    .elapsed();
                 run.reason = format!("turn {turn} failed: {} ({})", error.code, error.message);
                 if error.code == "WEB_REVISION_USAGE" {
                     terminal = Some((LoopRunState::Failed, run.reason.clone()));
@@ -1012,14 +1054,22 @@ async fn run_turns(
                         LoopRunState::Failed,
                         format!("{limit}; final synthesis failed ({})", error.code),
                     ));
-                } else if web_spent.is_none() && run.stats.consecutive_failures >= run.config.max_failures {
+                } else if web_spent.is_none()
+                    && failure_streak_ends_run(
+                        run.stats.consecutive_failures,
+                        run.config.max_failures,
+                        model_server_outage(&error),
+                        run.config.cooldown_ms,
+                        streak,
+                    )
+                {
                     // The code the last attempt ended with: the record and the
                     // `loop_run_finished` audit line say why, not only how often.
                     terminal = Some((
                         LoopRunState::Failed,
                         format!(
                             "loop aborted — {} consecutive chat failures (last: {} on turn {turn})",
-                            run.config.max_failures, error.code
+                            run.stats.consecutive_failures, error.code
                         ),
                     ));
                 } else if web_spent.is_none() {
@@ -1144,6 +1194,86 @@ mod tests {
         assert_eq!(failure_backoff(2000, 8), FAILURE_BACKOFF_CAP);
         assert_eq!(failure_backoff(300_000, 100), FAILURE_BACKOFF_CAP);
         assert_eq!(failure_backoff(u64::MAX, u64::MAX), FAILURE_BACKOFF_CAP);
+    }
+
+    /// #1225: `max_failures: 2` with a 2 s cooldown gave a restarting model
+    /// server one 4 s retry. An outage now keeps the streak
+    /// alive for [`OUTAGE_GRACE`]; nothing else does, and a zero cooldown never.
+    #[test]
+    fn only_a_young_model_server_outage_outlasts_max_failures() {
+        let secs = std::time::Duration::from_secs;
+        assert!(!failure_streak_ends_run(1, 2, false, 2000, secs(0)), "below the count");
+        assert!(
+            failure_streak_ends_run(2, 2, false, 2000, secs(4)),
+            "a turn's own failure counts"
+        );
+        assert!(
+            !failure_streak_ends_run(2, 2, true, 2000, secs(4)),
+            "an outage gets its grace"
+        );
+        assert!(!failure_streak_ends_run(5, 2, true, 2000, secs(119)));
+        assert!(
+            failure_streak_ends_run(6, 2, true, 2000, OUTAGE_GRACE),
+            "the grace is bounded"
+        );
+        assert!(failure_streak_ends_run(2, 2, true, 0, secs(0)), "no pause, no grace");
+
+        let failed = |details: Value| {
+            crate::server::errors::ApiError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                crate::llm::openai_chat::LLM_ERROR_CODE,
+                "x",
+            )
+            .details(details)
+        };
+        for details in [
+            json!({"error": "ConnectError"}),
+            json!({"error": "TransportError"}),
+            json!({"status": 502}),
+            json!({"status": 503}),
+            json!({"status": 504}),
+        ] {
+            assert!(model_server_outage(&failed(details.clone())), "{details}");
+        }
+        for details in [
+            json!({"error": "ReadTimeout"}),
+            json!({"status": 500}),
+            json!({"status": 400}),
+            json!({"status": 429}),
+            json!({}),
+        ] {
+            assert!(!model_server_outage(&failed(details.clone())), "{details}");
+        }
+        let other = crate::server::errors::ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "WEB_TIMEOUT", "x")
+            .details(json!({"error": "ConnectError"}));
+        assert!(!model_server_outage(&other), "only a model call's own failure");
+
+        // Ollama's /api/show read fails first when Ollama is down: an unreadable
+        // show with a server cause is the same outage; a model refusal is not.
+        let show = |details: Value| {
+            crate::server::errors::ApiError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                crate::llm::ollama::MODEL_SELECTION_REJECTED,
+                "x",
+            )
+            .details(details)
+        };
+        for details in [
+            json!({"reason": "show_unreadable", "error": "ConnectError"}),
+            json!({"reason": "show_unreadable", "error": "TransportError"}),
+            json!({"reason": "show_unreadable", "status": 503}),
+        ] {
+            assert!(model_server_outage(&show(details.clone())), "{details}");
+        }
+        for details in [
+            json!({"reason": "show_unreadable"}),
+            json!({"reason": "show_unreadable", "status": 500}),
+            json!({"reason": "remote_host", "error": "ConnectError"}),
+            json!({"reason": "tag_missing", "status": 503}),
+            json!({"error": "ConnectError"}),
+        ] {
+            assert!(!model_server_outage(&show(details.clone())), "{details}");
+        }
     }
 
     /// A second start for a session is refused while the first holds its

@@ -153,8 +153,11 @@ loop:
   # Aggregate reported completion tokens across a run's turns. 0 means unlimited.
   max_total_completion_tokens: 200000 # 0 (unlimited) or 1–100000000
   # Consecutive failed turns (a timeout, a truncated or malformed reply, a
-  # refusal) after which the run aborts.
-  max_failures: 2 # 1–100
+  # refusal), or turns whose web reads all failed, after which the run ends.
+  # A server run retries a failed turn after cooldown_ms doubled per failure;
+  # while the model server is down (connection refused or reset, HTTP 502–504)
+  # it keeps retrying past this count until the streak spans two minutes.
+  max_failures: 5 # 1–100
   # Pause between turns, so /loop stop can land and the model server breathes.
   cooldown_ms: 2000 # 0–300000
 

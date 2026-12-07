@@ -92,7 +92,9 @@ impl LoopLimits {
         Ok(Self {
             max_turns: cfg.u64_in("loop.max_turns", 0, 0..=1_000_000)?,
             max_total_completion_tokens: cfg.u64_in("loop.max_total_completion_tokens", 0, 0..=100_000_000)?,
-            max_failures: cfg.u64_in("loop.max_failures", 2, 1..=100)?,
+            // The shipped value, as for cooldown_ms: a home without the key
+            // gets the same failure tolerance as a new one.
+            max_failures: cfg.u64_in("loop.max_failures", 5, 1..=100)?,
             cooldown_ms: cfg.u64_in("loop.cooldown_ms", 2000, 0..=300_000)?,
         })
     }
@@ -309,7 +311,7 @@ mod tests {
             LoopLimits {
                 max_turns: 0,
                 max_total_completion_tokens: 0,
-                max_failures: 2,
+                max_failures: 5,
                 cooldown_ms: 2000,
             }
         );

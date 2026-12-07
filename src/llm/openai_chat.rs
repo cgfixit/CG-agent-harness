@@ -722,7 +722,8 @@ impl ChatClient {
             if !status.is_success() {
                 // Error bodies can echo credentials or never finish; drop them unread.
                 tracing::debug!("harness chat upstream HTTP {status}");
-                return Err(llm_err(format!("model server returned HTTP {}", status.as_u16())));
+                return Err(llm_err(format!("model server returned HTTP {}", status.as_u16()))
+                    .detail("status", status.as_u16()));
             }
             if let Some(output) = output {
                 if resp
