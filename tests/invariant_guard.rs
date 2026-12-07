@@ -1092,6 +1092,14 @@ fn duplicated_constants_still_agree() {
         )),
         "console MAX_GOAL_CHARS drifted from server::prompts::MAX_GOAL_CHARS"
     );
+    // The console waits out a chat refusal only when it names this owner.
+    assert!(
+        cgagentharness::server::console::HARNESS_HTML.contains(&format!(
+            "const MODEL_TUNE_OWNER = '{}';",
+            cgagentharness::server::model_limits::TUNE_OWNER
+        )),
+        "console MODEL_TUNE_OWNER drifted from server::model_limits::TUNE_OWNER"
+    );
     // The desktop shell is a separate crate on its own toolchain: a handshake
     // version bumped on one side alone makes every packaged app refuse its own
     // bundled backend, and no CI job runs the shell against the sidecar.
