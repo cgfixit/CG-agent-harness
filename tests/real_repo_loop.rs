@@ -614,29 +614,85 @@ fn loop_refuses_operator_read_file_of_a_denied_basename() {
 }
 
 /// Without a hard sandbox no check can run, so the run is refused before the
-/// planner is asked, not after its first reply. This needs a host that has
-/// none (a Linux runner without bwrap); where one exists there is nothing to
-/// refuse and the test says so instead of passing silently.
+/// planner is asked, not after its first reply. Each backend's binary (`bwrap`,
+/// `sandbox-exec`) is found on PATH, so the child gets a PATH that holds only
+/// `gh` and `git`: every host runs the refusal, including CI's, which all
+/// have a sandbox.
 #[cfg(unix)]
-#[test]
-fn a_host_without_a_hard_sandbox_is_refused_before_the_first_model_request() {
-    if cgagentharness::agentic::executor::production_sandbox(false).is_ok() {
-        eprintln!("SKIP sandbox preflight: this host has a hard sandbox");
-        return;
-    }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_without_a_hard_sandbox_is_refused_before_the_first_model_request() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let ctx = loop_ctx(dir.path());
-    let clone = clone_into_workspace(&ctx, dir.path());
-    let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
-    let checks = vec![Check::new("true", vec!["true".into()]).unwrap()];
-    let (protected, read_paths): (Vec<String>, Vec<String>) = (vec![], vec![]);
-    let proposer = ScriptedProposer::new(&[&block("target.txt", "goodbye")]);
-    let mut p = params(&checks, &protected, &read_paths);
-    p.sandbox = None;
-    let err = run_real_repo_loop(&ctx, &ws, &proposer, &p).unwrap_err();
-    assert_eq!(err.code, "HARD_SANDBOX_UNAVAILABLE");
+    let bare = real_bare_repo_on(dir.path(), "trunk");
+    let bin = install_fake_gh(dir.path(), &bare);
+    let real_git = cgagentharness::common::process::which("git").expect("git on PATH");
+    std::fs::write(
+        bin.join("git"),
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", real_git.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let model = start_mock_model().await;
+    model.set_reply(ok_reply(
+        "Rationale.\n=== FILE target.txt ===\ngoodbye\n=== END FILE ===\n",
+        1,
+        1,
+    ));
+    let base = format!("\"{}\"", model.base_url());
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    config_with(
+        &home,
+        &[
+            ("agentic.enabled", "true"),
+            ("agentic.deepagent_github.enabled", "true"),
+            ("agentic.deepagent_github.allow_git_write_tools", "true"),
+            ("agentic.deepagent_github.base_url", &base),
+            ("agentic.deepagent_github.model", "\"mock-model\""),
+            ("agentic.deepagent_github.planner_timeout_sec", "30"),
+        ],
+    );
+    let config = home.join("config.yaml");
+    let checks = home.join("checks.json");
+    std::fs::write(
+        &checks,
+        json!({"checks": [{"name": "says-goodbye", "argv": ["grep", "-q", "goodbye", "target.txt"]}]}).to_string(),
+    )
+    .unwrap();
+    let env: Vec<(&str, &str)> = vec![
+        ("PATH", bin.to_str().unwrap()),
+        ("GROK_API_KEY", ""),
+        ("ANTHROPIC_API_KEY", ""),
+    ];
+    let (code, out, err) = tokio::task::block_in_place(|| {
+        run_agentic(
+            &config,
+            &[
+                "real-repo-run",
+                "--instruction=x",
+                "--read-file=target.txt",
+                "--checks-file",
+                checks.to_str().unwrap(),
+                "--branch=claude/no-sandbox",
+                "--commit-message=m",
+                "--reason=r",
+                "--confirm",
+                "--max-iterations=1",
+            ],
+            &env,
+            &home,
+        )
+    });
+    // Exit 3 is any environment refusal; the message names the missing backend.
+    let missing = match std::env::consts::OS {
+        "macos" => "sandbox-exec not found",
+        "linux" => "bwrap not found",
+        _ => "no hard-sandbox backend",
+    };
+    assert_eq!(code, 3, "stdout={out} stderr={err}");
+    assert!(err.contains(missing), "stdout={out} stderr={err}");
     assert!(
-        proposer.prompts.borrow().is_empty(),
+        model.requests.lock().unwrap().is_empty(),
         "the planner was asked before the sandbox refusal"
     );
 }
