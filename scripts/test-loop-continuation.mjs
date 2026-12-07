@@ -93,6 +93,82 @@ function retryFixture(auto, sendChat) {
 }
 console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES; attended and refused loops do not.');
 
+// A browser loop turn refused because the model speed measurement holds the
+// model waits for /api/status to report it over, then sends the same turn
+// once. The shipped sendChat runs here against a fake clock.
+{
+ const slice=(from,to)=>{const a=html.indexOf(from),b=html.indexOf(to,a);assert.ok(a!==-1&&b>a,from);return html.slice(a,b);};
+ const waitSource=slice('const LOOP_RETRY_CAP_SEC','/* Status/discard')+slice('async function sleepUnlessStopped(','function stopLoop(')+slice('async function sendChat(','const ATTACHMENT_UPLOAD_TIMEOUT_MS')+slice('function errorCopy(','const user  =')+';this.limits={cap:LOOP_RETRY_CAP_SEC,poll:MODEL_TUNE_POLL_MS,owner:MODEL_TUNE_OWNER};';
+ const refusal=(code,details,retryAfter)=>Object.assign(new Error(code),{code,status:code==='CHAT_BUSY'?409:429,details:details||{},retryAfter:retryAfter||0});
+ const tuneBusy=()=>refusal('CHAT_BUSY',{busy:'model_tune'});
+ // chat(box): what POST /api/chat does on each call; status(box): what GET /api/status answers.
+ function waitFixture(auto,chat,status){
+  const box={clock:0,posts:0,polls:0,notices:[],stops:[],errors:[],refreshes:0,sessionRevision:1,currentSession:'s',inflightChat:null,lastStatus:null,
+   loopState:{remaining:1,total:1,auto,stop:false},sendBtn:{disabled:false},stream:{setAttribute(){},removeAttribute(){},scrollTop:0,scrollHeight:0},
+   AbortController,awaitStyleWrites:async()=>{},user(){},agent(){},releaseSendGate(){},apiRetryDelay:()=>0,modelEndpoint:()=>'',
+   finishChat:async r=>r.reply};
+  box.Date={now:()=>box.clock};
+  box.sleepMs=async ms=>{box.clock+=ms;};
+  box.sys=m=>{box.notices.push(m);};
+  box.showError=e=>{box.errors.push(e.code);};
+  box.refreshStatus=()=>{box.refreshes++;};
+  box.stopLoop=r=>{box.stops.push(r);if(box.loopState)box.loopState.stop=true;box.loopState=null;};
+  box.api=async path=>{
+   if(path==='/api/status'){box.polls++;return status(box);}
+   assert.equal(path,'/api/chat');box.posts++;return chat(box);
+  };
+  const ctx=vm.createContext(box); vm.runInContext(waitSource,ctx); return ctx;
+ }
+ const refusedOnce=box=>{if(box.posts===1)throw tuneBusy();return {reply:'turn reply'};};
+ const overAfter=n=>box=>({measuring_model_speed:box.polls<n});
+ for (const auto of [false,true]) {
+  const held=waitFixture(auto,refusedOnce,overAfter(3));
+  assert.equal(await held.sendChat('turn',true),'turn reply','the same turn runs once the measurement ends (auto '+auto+')');
+  assert.equal(held.posts,2);assert.equal(held.polls,3);assert.deepEqual(held.stops,[]);assert.deepEqual(held.errors,[]);
+  assert.equal(held.clock,3*held.limits.poll,'one status read per poll interval');
+  assert.ok(held.notices.some(n=>n.includes('being measured')&&n.includes('/loop stop')),held.notices.join('|'));
+  assert.equal(held.refreshes,2,'the model chip is repainted when the wait starts and ends');
+ }
+ const stopped=waitFixture(false,refusedOnce,box=>{if(box.polls===2)box.stopLoop('loop stop honored');return {measuring_model_speed:true};});
+ assert.equal(await stopped.sendChat('turn',true),null);assert.equal(stopped.posts,1,'/loop stop during the wait sends nothing more');
+ assert.deepEqual(stopped.stops,['loop stop honored']);assert.deepEqual(stopped.errors,[]);
+ const restarted=waitFixture(false,refusedOnce,box=>{if(box.polls===1){box.stopLoop('loop stop honored');box.loopState={remaining:1,total:1,auto:false,stop:false};}return {measuring_model_speed:false};});
+ assert.equal(await restarted.sendChat('turn',true),null);assert.equal(restarted.posts,1,'a stopped turn does not resume under a newer loop');
+ const switched=waitFixture(false,refusedOnce,box=>{box.sessionRevision++;return {measuring_model_speed:false};});
+ assert.equal(await switched.sendChat('turn',true),null);assert.equal(switched.posts,1,'a session change during the wait drops the turn');
+ assert.deepEqual(switched.stops,[]);assert.deepEqual(switched.errors,[]);
+ const never=waitFixture(false,refusedOnce,()=>({measuring_model_speed:true}));
+ assert.equal(await never.sendChat('turn',true),null);assert.equal(never.posts,1,'the cap ends the wait without another send');
+ assert.equal(never.clock,never.limits.cap*1000);assert.equal(never.polls,never.limits.cap*1000/never.limits.poll);
+ assert.deepEqual(never.errors,['CHAT_BUSY']);assert.match(never.stops[0],/^loop stopped — the model speed measurement was still running after 300 s/);
+ const flaky=waitFixture(false,refusedOnce,box=>{if(box.polls===1)throw refusal('RATE_LIMIT');return {measuring_model_speed:false};});
+ assert.equal(await flaky.sendChat('turn',true),'turn reply','a failed status read is asked again');assert.equal(flaky.polls,2);
+ // An auditor's status reply carries no measurement field: one delayed resend, then the ordinary stop.
+ const blind=waitFixture(false,()=>{throw tuneBusy();},()=>({}));
+ assert.equal(await blind.sendChat('turn',true),null);assert.equal(blind.posts,2,'never more than one resend per turn');
+ assert.deepEqual(blind.stops,['loop stopped — CHAT_BUSY']);
+ // A stream error may carry no details at all.
+ for (const details of [{cancel:'/api/chat/cancel'},{busy:'loop_run'},undefined]) {
+  const other=waitFixture(true,()=>{throw Object.assign(refusal('CHAT_BUSY'),{details});},()=>({}));
+  assert.equal(await other.sendChat('turn',true),null);assert.equal(other.posts,1,'another owner is not waited out');assert.equal(other.polls,0);
+  assert.deepEqual(other.stops,['loop stopped — CHAT_BUSY']);
+ }
+ const ordinary=waitFixture(false,()=>{throw tuneBusy();},()=>({}));
+ assert.equal(await ordinary.sendChat('hello',false),null);assert.equal(ordinary.posts,1,'ordinary chat still refuses busy at once');
+ assert.equal(ordinary.polls,0);assert.deepEqual(ordinary.stops,[]);assert.deepEqual(ordinary.errors,['CHAT_BUSY']);assert.ok(ordinary.loopState);
+ // The rate-limit wait keeps its rule: unattended loops wait, attended loops stop.
+ const rated=waitFixture(true,box=>{if(box.posts===1)throw refusal('LOOP_RATE_LIMIT',{},2);return {reply:'after the window'};},()=>({}));
+ assert.equal(await rated.sendChat('turn',true),'after the window');assert.equal(rated.clock,2000);assert.equal(rated.polls,0);
+ const attendedRate=waitFixture(false,()=>{throw refusal('LOOP_RATE_LIMIT',{},2);},()=>({}));
+ assert.equal(await attendedRate.sendChat('turn',true),null);assert.equal(attendedRate.posts,1);assert.deepEqual(attendedRate.stops,['loop stopped — LOOP_RATE_LIMIT']);
+ const copy=held=>held.errorCopy;
+ const errorCopy=copy(waitFixture(false,refusedOnce,overAfter(1)));
+ assert.equal(errorCopy(tuneBusy(),'CHAT_BUSY: busy').title,"The model's speed is being measured");
+ assert.ok(!/loop stop/.test(errorCopy(tuneBusy(),'CHAT_BUSY: busy').action),'a measurement has no turn to abort');
+ assert.equal(errorCopy(refusal('CHAT_BUSY',{cancel:'/api/chat/cancel'}),'CHAT_BUSY: busy').title,'A reply is still being generated');
+}
+console.log('A loop turn refused for the model speed measurement waits, within the cap, and is sent once more; stop, session change and other owners end it.');
+
 // Execute the actual slash branch too: preflight must use its own session guard.
 const loopCase=html.slice(html.indexOf("      case 'loop': {"),html.indexOf("      case 'tokens': {"));
 const loopConfigSrc=html.slice(html.indexOf('function applyLoopConfig('),html.indexOf('/* A turn that needed compaction'));
