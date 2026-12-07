@@ -690,9 +690,10 @@ A busy-model wait is stoppable and lasts at most two hours, without a failure.
 A `LOOP_RATE_LIMIT` refusal is waited out the same way (at most ten minutes,
 else the run fails with that code). A failed turn retries after the cooldown
 doubled per consecutive failure, at most five minutes. A model-server outage
-(connection refused or reset, HTTP 502–504) keeps retrying past
-`loop.max_failures` until its streak spans two minutes, unless the cooldown is
-zero; timeouts and bad replies count as before. `/loop stop` ends the
+(connection refused or reset, HTTP 502–504, on chat or Ollama's `/api/show`
+check) keeps retrying past `loop.max_failures` until its streak spans two
+minutes, unless the cooldown is zero; timeouts and bad replies count as before.
+`/loop stop` ends the
 turn in flight through the run's own token, never another turn's lease, and
 is not a failure. An abort names the last failing code.
 The budgets ship 200 turns and 200,000 completion tokens (#675). Zero or absent

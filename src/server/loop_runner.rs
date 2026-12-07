@@ -65,18 +65,24 @@ fn failure_backoff(cooldown_ms: u64, consecutive_failures: u64) -> std::time::Du
 
 /// How long a model-server outage may keep a run's failure streak alive past
 /// `loop.max_failures` (#1225): long enough for a model server restart or
-/// update and a model reload. With the shipped 2 s cooldown the doubling
-/// backoff fits about six attempts in it.
+/// update and a model reload. At the shipped 2 s cooldown and
+/// `max_failures: 5`, the count alone ends the run about a minute into an
+/// outage; the doubling backoff fits a sixth attempt in the grace.
 const OUTAGE_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The model server could not take the request: it refused or reset the
-/// connection, or answered 502–504 while it restarts. Codes and details only.
-/// A timeout, a truncated or malformed reply and every other status are the
-/// turn's own failure and count as before.
+/// connection, or answered 502–504 while it restarts. That shows on the chat
+/// request itself, or first on the Ollama `/api/show` read that precedes every
+/// local request (`ollama::refuse_remote_model`), whose refusal then names the
+/// same cause. Codes and details only. A timeout, a truncated or malformed
+/// reply, every other status and every other model-selection refusal (a remote
+/// host, a missing tag) are the turn's own failure and count as before.
 fn model_server_outage(error: &crate::server::errors::ApiError) -> bool {
-    error.code == crate::llm::openai_chat::LLM_ERROR_CODE
-        && (matches!(error.details["error"].as_str(), Some("ConnectError" | "TransportError"))
-            || matches!(error.details["status"].as_u64(), Some(502..=504)))
+    let unavailable = matches!(error.details["error"].as_str(), Some("ConnectError" | "TransportError"))
+        || matches!(error.details["status"].as_u64(), Some(502..=504));
+    let show_unreadable = error.code == crate::llm::ollama::MODEL_SELECTION_REJECTED
+        && error.details["reason"].as_str() == Some("show_unreadable");
+    unavailable && (error.code == crate::llm::openai_chat::LLM_ERROR_CODE || show_unreadable)
 }
 
 /// Whether a failed turn ends the run: at `max_failures` consecutive failures,
@@ -1190,8 +1196,8 @@ mod tests {
         assert_eq!(failure_backoff(u64::MAX, u64::MAX), FAILURE_BACKOFF_CAP);
     }
 
-    /// #1225: shipped `max_failures: 2` with a 2 s cooldown used to give a
-    /// restarting model server one 4 s retry. An outage now keeps the streak
+    /// #1225: `max_failures: 2` with a 2 s cooldown gave a restarting model
+    /// server one 4 s retry. An outage now keeps the streak
     /// alive for [`OUTAGE_GRACE`]; nothing else does, and a zero cooldown never.
     #[test]
     fn only_a_young_model_server_outage_outlasts_max_failures() {
@@ -1241,6 +1247,33 @@ mod tests {
         let other = crate::server::errors::ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "WEB_TIMEOUT", "x")
             .details(json!({"error": "ConnectError"}));
         assert!(!model_server_outage(&other), "only a model call's own failure");
+
+        // Ollama's /api/show read fails first when Ollama is down: an unreadable
+        // show with a server cause is the same outage; a model refusal is not.
+        let show = |details: Value| {
+            crate::server::errors::ApiError::new(
+                axum::http::StatusCode::BAD_GATEWAY,
+                crate::llm::ollama::MODEL_SELECTION_REJECTED,
+                "x",
+            )
+            .details(details)
+        };
+        for details in [
+            json!({"reason": "show_unreadable", "error": "ConnectError"}),
+            json!({"reason": "show_unreadable", "error": "TransportError"}),
+            json!({"reason": "show_unreadable", "status": 503}),
+        ] {
+            assert!(model_server_outage(&show(details.clone())), "{details}");
+        }
+        for details in [
+            json!({"reason": "show_unreadable"}),
+            json!({"reason": "show_unreadable", "status": 500}),
+            json!({"reason": "remote_host", "error": "ConnectError"}),
+            json!({"reason": "tag_missing", "status": 503}),
+            json!({"error": "ConnectError"}),
+        ] {
+            assert!(!model_server_outage(&show(details.clone())), "{details}");
+        }
     }
 
     /// A second start for a session is refused while the first holds its

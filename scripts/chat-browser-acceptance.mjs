@@ -1018,7 +1018,7 @@ try {
  // A compacted turn's summary counts toward the budget: 2 reply + 999 summary tokens reach 1000.
  summaryTokens=999;await evaluate('MAX_LOOP_TOTAL_COMPLETION_TOKENS = 1000');await send('/loop');assert.equal(await evaluate('loopState'),null,'the loop budget charges known_completion_tokens');await evaluate('MAX_LOOP_TOTAL_COMPLETION_TOKENS = 0');summaryTokens=0;
  mode='rate';await send('/loop');assert.equal(await evaluate('loopState'),null);
- mode='failure';await send('/loop');await send('/loop');assert.equal(await evaluate('loopState'),null);
+ mode='failure';const failureLimit=await evaluate('MAX_LOOP_FAILURES');assert.equal(failureLimit,5,'the console fallback matches loop.max_failures');for(let failure=1;failure<failureLimit;failure++){await send('/loop');assert.notEqual(await evaluate('loopState'),null,'failure '+failure+' of '+failureLimit+' keeps the loop');}await send('/loop');assert.equal(await evaluate('loopState'),null);
  mode='delay';const generation=send('/loop');await until('!!inflightChat');
  const beforeHelpStop=requests.filter(r=>r[1]==='/api/chat/cancel').length;
  for(const command of ['/loop stop --help','/ loop stop'])await send(command);

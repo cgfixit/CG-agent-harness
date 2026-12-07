@@ -1114,7 +1114,7 @@ const MAX_GOAL_CHARS = 2000;
    limits/SIGHUP): refreshStatus applies the server's /api/status values over
    these fallbacks. 0 means unlimited for the turn and token budgets; the
    browser fallback path then runs until another stop condition lands. */
-const LOOP_LIMITS_FALLBACK = {max_turns: 0, max_total_completion_tokens: 0, max_failures: 2, cooldown_ms: 2000};
+const LOOP_LIMITS_FALLBACK = {max_turns: 0, max_total_completion_tokens: 0, max_failures: 5, cooldown_ms: 2000};
 let MAX_LOOP_TURNS = LOOP_LIMITS_FALLBACK.max_turns;
 const DEFAULT_LOOP_TURNS = 3;
 /* Local 27b (qwen3.8:27b-mlx on Apple Silicon) needs a breath between auto

@@ -164,7 +164,10 @@ pub enum ShowRead<'a> {
     Body(&'a Value),
     /// Ollama answered with this non-2xx status (404: no such tag).
     Status(u16),
-    /// Unreachable, timed out, oversized or not JSON.
+    /// No response: the connection was refused or reset (`ConnectError` or
+    /// `TransportError`, as the chat client names it).
+    Unreachable(&'static str),
+    /// Timed out, oversized or not JSON, or not read in detail.
     Failed,
 }
 
@@ -172,22 +175,30 @@ pub enum ShowRead<'a> {
 /// no remote host: a model that cannot be shown cannot be shown to be local.
 /// The code matches [`cloud_tag`]'s refusals; `reason` says which check failed.
 /// A body that is not a JSON object carries no model facts, so it is unreadable.
+/// An unreadable show also names its cause as the chat client would (`status`,
+/// or `error` for no response), so a `/loop` can tell an Ollama restart from a
+/// model that cannot run; the refusal itself is the same.
 pub fn refuse_unless_shown_local(read: ShowRead<'_>) -> Result<()> {
-    let (reason, message) = match read {
+    let unreadable = "Ollama's /api/show for this model could not be read (is Ollama running?), so the harness \
+                      cannot confirm it runs on this machine; nothing was sent";
+    let (reason, message, cause) = match read {
         ShowRead::Body(show) if show.is_object() && !show_names_remote(show) => return Ok(()),
         ShowRead::Body(show) if show.is_object() => (
             "remote_host",
             "this Ollama model forwards to a remote host (its /api/show names remote_host or remote_model), \
              like a :cloud tag under another name, so a signed-in Ollama would send the prompt off this machine",
+            None,
         ),
-        ShowRead::Status(404) => ("tag_missing", "Ollama has no model with this exact tag"),
-        ShowRead::Body(_) | ShowRead::Status(_) | ShowRead::Failed => (
-            "show_unreadable",
-            "Ollama's /api/show for this model could not be read (is Ollama running?), so the harness cannot confirm \
-             it runs on this machine; nothing was sent",
-        ),
+        ShowRead::Status(404) => ("tag_missing", "Ollama has no model with this exact tag", None),
+        ShowRead::Status(code) => ("show_unreadable", unreadable, Some(("status", Value::from(code)))),
+        ShowRead::Unreachable(kind) => ("show_unreadable", unreadable, Some(("error", Value::from(kind)))),
+        ShowRead::Body(_) | ShowRead::Failed => ("show_unreadable", unreadable, None),
     };
-    Err(HarnessError::new(MODEL_SELECTION_REJECTED, message).detail("reason", reason))
+    let refusal = HarnessError::new(MODEL_SELECTION_REJECTED, message).detail("reason", reason);
+    Err(match cause {
+        Some((key, value)) => refusal.detail(key, value),
+        None => refusal,
+    })
 }
 
 /// The refusal code shared by every "this model is not local" gate.
@@ -206,7 +217,20 @@ pub fn show_payload(model: &str) -> Value {
 pub async fn refuse_remote_model(native: &str, model: &str, limits: InventoryLimits, api_key: &str) -> Result<()> {
     let client = http_client(limits.timeout)?;
     let request = with_backend_key(client.post(format!("{native}/api/show")), api_key).json(&show_payload(model));
-    match bounded_json(request, limits.max_bytes).await {
+    let read = match request.send().await {
+        Ok(response) => bounded_response(response, limits.max_bytes).await,
+        // A timeout is a slow reply, not a closed server: it stays unreadable.
+        Err(error) if !error.is_timeout() => {
+            let kind = if error.is_connect() {
+                "ConnectError"
+            } else {
+                "TransportError"
+            };
+            return refuse_unless_shown_local(ShowRead::Unreachable(kind));
+        }
+        Err(_) => Bounded::Failed,
+    };
+    match read {
         Bounded::Json(body) => refuse_unless_shown_local(ShowRead::Body(&body)),
         Bounded::Status(code) => refuse_unless_shown_local(ShowRead::Status(code)),
         Bounded::Failed => refuse_unless_shown_local(ShowRead::Failed),
@@ -278,9 +302,14 @@ pub(crate) enum Bounded {
 /// Sends `request` and parses at most `max_bytes` of JSON body. Oversized,
 /// malformed or unreachable responses are `Failed`; non-2xx is `Status`.
 pub(crate) async fn bounded_json(request: reqwest::RequestBuilder, max_bytes: usize) -> Bounded {
-    let Ok(mut response) = request.send().await else {
-        return Bounded::Failed;
-    };
+    match request.send().await {
+        Ok(response) => bounded_response(response, max_bytes).await,
+        Err(_) => Bounded::Failed,
+    }
+}
+
+/// [`bounded_json`] for a response already received.
+async fn bounded_response(mut response: reqwest::Response, max_bytes: usize) -> Bounded {
     if !response.status().is_success() {
         return Bounded::Status(response.status().as_u16());
     }
@@ -760,6 +789,48 @@ mod tests {
         let err = refuse_unless_shown_local(ShowRead::Failed).unwrap_err();
         assert_eq!(err.code, MODEL_SELECTION_REJECTED);
         assert!(!show_payload("glm-local").to_string().contains("num_ctx"));
+        // An unreadable show names its cause for a /loop retry; the refusal is the same.
+        let cause = |read: ShowRead<'_>| {
+            let err = refuse_unless_shown_local(read).unwrap_err();
+            (
+                err.details["reason"].clone(),
+                err.details["error"].clone(),
+                err.details["status"].clone(),
+            )
+        };
+        assert_eq!(
+            cause(ShowRead::Unreachable("ConnectError")),
+            (json!("show_unreadable"), json!("ConnectError"), Value::Null)
+        );
+        assert_eq!(
+            cause(ShowRead::Status(503)),
+            (json!("show_unreadable"), Value::Null, json!(503))
+        );
+        assert_eq!(
+            cause(ShowRead::Failed),
+            (json!("show_unreadable"), Value::Null, Value::Null)
+        );
+        assert_eq!(
+            cause(ShowRead::Status(404)),
+            (json!("tag_missing"), Value::Null, Value::Null)
+        );
+    }
+
+    /// A stopped Ollama refuses the connection: the show read says so, as the
+    /// chat client would, and still refuses the model.
+    #[tokio::test]
+    async fn a_closed_ollama_port_is_an_unreachable_show() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // DevSkim: ignore DS162092 because the fixture reserves an ephemeral loopback port only to close it.
+        let native = format!("http://{}", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 because the closed loopback port carries no credentials.
+        drop(listener);
+        let limits = crate::llm::inventory::InventoryLimits {
+            timeout: Duration::from_secs(2),
+            max_bytes: 1 << 16,
+        };
+        let err = refuse_remote_model(&native, "qwen3:8b", limits, "").await.unwrap_err();
+        assert_eq!(err.code, MODEL_SELECTION_REJECTED);
+        assert_eq!(err.details["reason"], "show_unreadable");
+        assert_eq!(err.details["error"], "ConnectError");
     }
 
     #[test]

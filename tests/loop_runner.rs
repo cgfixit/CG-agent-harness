@@ -397,33 +397,71 @@ async fn successful_loop_turn_counts_compaction_in_the_run_budget() {
     mock.abort();
 }
 
-/// #1225: a model server that answers 503 while it restarts outlasts the shipped
-/// `loop.max_failures: 2`, yet the run waits it out with its doubling backoff and
-/// finishes the turn once the server is back. A failure the server's state does
-/// not explain (HTTP 400 here) still ends the run at `max_failures`, at once.
+/// #1225: a model server that answers 503 while it restarts outlasts
+/// `loop.max_failures`, yet the run waits it out with its doubling backoff and
+/// finishes the turn once the server is back. That holds whether the 503 comes
+/// from the chat request or from the Ollama `/api/show` read that precedes it
+/// (`ollama::refuse_remote_model`), which fails first when Ollama is down. A
+/// failure the server's state does not explain (HTTP 400 on chat, a missing tag
+/// on show) still ends the run at `max_failures`, at once.
 #[tokio::test]
 async fn a_model_server_outage_outlasting_max_failures_does_not_end_the_run() {
     use axum::response::IntoResponse;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    for (refusal, refused, state, turns) in [(503u16, 3usize, "done", 1), (400, 2, "failed", 0)] {
-        let count = Arc::new(AtomicUsize::new(0));
-        let calls = count.clone();
-        let app = common::ollama_router().route(
-            "/v1/chat/completions",
-            axum::routing::post(move || {
-                let n = calls.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    if n < 3 {
-                        let status = axum::http::StatusCode::from_u16(refusal).unwrap();
-                        (status, axum::Json(json!({"error": "restarting"}))).into_response()
-                    } else {
-                        axum::Json(ok_reply("progress", 10, 5)).into_response()
+    for (target, refusal, refused, state, turns) in [
+        ("chat", 503u16, 3usize, "done", 1),
+        ("show", 503, 3, "done", 1),
+        ("chat", 400, 2, "failed", 0),
+        ("show", 404, 2, "failed", 0),
+    ] {
+        // Armed once the run's session exists: startup reads of /api/show pass.
+        let armed = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicUsize::new(0));
+        // The first three armed calls to `target` are refused; later ones answer.
+        let fail = {
+            let (armed, failed) = (armed.clone(), failed.clone());
+            move |route: &str| {
+                route == target
+                    && armed.load(Ordering::SeqCst)
+                    && failed
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < 3).then_some(n + 1))
+                        .is_ok()
+            }
+        };
+        let refused_reply = move || {
+            let status = axum::http::StatusCode::from_u16(refusal).unwrap();
+            (status, axum::Json(json!({"error": "restarting"}))).into_response()
+        };
+        let (show_fail, chat_fail) = (fail.clone(), fail);
+        let app = axum::Router::new()
+            .route(
+                "/api/show",
+                axum::routing::post(move || {
+                    let refuse = show_fail("show");
+                    async move {
+                        if refuse {
+                            refused_reply()
+                        } else {
+                            common::local_show().await.into_response()
+                        }
                     }
-                }
-            }),
-        );
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(move || {
+                    let refuse = chat_fail("chat");
+                    async move {
+                        if refuse {
+                            refused_reply()
+                        } else {
+                            axum::Json(ok_reply("progress", 10, 5)).into_response()
+                        }
+                    }
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
         let addr = listener.local_addr().unwrap();
         let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -434,6 +472,7 @@ async fn a_model_server_outage_outlasting_max_failures_does_not_end_the_run() {
         .await;
         assert_eq!(s.post_json("/api/web", json!({"enabled":false})).await.0, 200);
         let sid = session_with_goal(&s).await;
+        armed.store(true, Ordering::SeqCst);
         let (status, body) = s
             .post_json(
                 "/api/loop/start",
@@ -446,16 +485,17 @@ async fn a_model_server_outage_outlasting_max_failures_does_not_end_the_run() {
             run["state"] == "done" || run["state"] == "failed"
         })
         .await;
-        assert_eq!(run["state"], state, "HTTP {refusal}: {run}");
-        assert_eq!(run["stats"]["turns_completed"], turns, "HTTP {refusal}: {run}");
-        assert_eq!(count.load(Ordering::SeqCst), refused + turns, "HTTP {refusal}: {run}");
-        if refusal == 400 {
+        let case = format!("{target} HTTP {refusal}");
+        assert_eq!(run["state"], state, "{case}: {run}");
+        assert_eq!(run["stats"]["turns_completed"], turns, "{case}: {run}");
+        assert_eq!(failed.load(Ordering::SeqCst), refused, "{case}: {run}");
+        if state == "failed" {
             assert!(
                 run["reason"]
                     .as_str()
                     .unwrap()
                     .starts_with("loop aborted — 2 consecutive chat failures"),
-                "{run}"
+                "{case}: {run}"
             );
         }
         mock.abort();
