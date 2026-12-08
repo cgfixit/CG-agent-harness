@@ -44,10 +44,10 @@ fn shipped_web_and_workspace_settings_validate_for_a_fresh_home() {
 }
 
 /// #675: an unattended `/loop` stops on a finite turn and token budget out of
-/// the box. `0` stays an explicit opt-in to unlimited, and a home whose file
-/// lacks the key keeps the code fallback `0` (upgrades preserve behavior).
+/// the box. `0` stays an explicit opt-in to unlimited. #1225: a home whose file
+/// lacks the key gets the same finite budget, not an unlimited run.
 #[test]
-fn shipped_loop_budgets_are_finite_and_a_missing_key_stays_unlimited() {
+fn shipped_loop_budgets_are_finite_and_a_missing_key_gets_them() {
     use cgagentharness::server::config_reload::LoopLimits;
     let shipped = LoopLimits::load(&shipped()).unwrap();
     assert_eq!(
@@ -60,8 +60,8 @@ fn shipped_loop_budgets_are_finite_and_a_missing_key_stays_unlimited() {
         }
     );
     let absent = LoopLimits::load(&AppConfig::from_str("{}", Path::new("config.yaml")).unwrap()).unwrap();
-    assert_eq!(absent.max_turns, 0, "a missing key keeps the unlimited fallback");
-    assert_eq!(absent.max_total_completion_tokens, 0);
+    assert_eq!(absent, shipped, "a missing key gets the shipped budget");
+    assert!(!absent.is_unbounded());
 }
 
 #[test]

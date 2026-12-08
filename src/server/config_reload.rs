@@ -71,8 +71,9 @@ pub struct RuntimeLimits {
     pub web: Limits,
 }
 
-/// Server-side `/loop` runner bounds (`loop.*`). `0` marks "unlimited" for the
-/// turn and aggregate-token caps. The console reads these from `/api/status`.
+/// Server-side `/loop` runner bounds (`loop.*`). An explicit `0` marks
+/// "unlimited" for the turn and aggregate-token caps; a missing key is the
+/// shipped value (#1225). The console reads these from `/api/status`.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct LoopLimits {
     pub max_turns: u64,
@@ -81,7 +82,7 @@ pub struct LoopLimits {
     pub cooldown_ms: u64,
 }
 
-pub const LOOP_UNBOUNDED_WARNING: &str = "Configured /loop budgets are unlimited: loop.max_turns and loop.max_total_completion_tokens are both zero or absent. Other stop conditions still apply. Set a finite cap in config.yaml and use Reload limits.";
+pub const LOOP_UNBOUNDED_WARNING: &str = "Configured /loop budgets are unlimited: loop.max_turns and loop.max_total_completion_tokens are both zero. Other stop conditions still apply. Set a finite cap in config.yaml and use Reload limits.";
 
 impl LoopLimits {
     pub fn is_unbounded(&self) -> bool {
@@ -90,10 +91,11 @@ impl LoopLimits {
 
     pub fn load(cfg: &AppConfig) -> Result<Self> {
         Ok(Self {
-            max_turns: cfg.u64_in("loop.max_turns", 0, 0..=1_000_000)?,
-            max_total_completion_tokens: cfg.u64_in("loop.max_total_completion_tokens", 0, 0..=100_000_000)?,
-            // The shipped value, as for cooldown_ms: a home without the key
-            // gets the same failure tolerance as a new one.
+            // Every fallback is the shipped value: a home whose config.yaml
+            // predates a key gets what a new home gets, never an unlimited run
+            // (#1225). Only an explicit 0 lifts the turn or token cap.
+            max_turns: cfg.u64_in("loop.max_turns", 200, 0..=1_000_000)?,
+            max_total_completion_tokens: cfg.u64_in("loop.max_total_completion_tokens", 200_000, 0..=100_000_000)?,
             max_failures: cfg.u64_in("loop.max_failures", 5, 1..=100)?,
             cooldown_ms: cfg.u64_in("loop.cooldown_ms", 2000, 0..=300_000)?,
         })
@@ -305,15 +307,29 @@ mod tests {
     fn loop_limits_load_defaults_and_reject_invalid_values() {
         let parse = |text: &str| AppConfig::from_str(text, std::path::Path::new("fixture.yaml")).unwrap();
         let defaults = LoopLimits::load(&parse("{}")).unwrap();
-        assert!(defaults.is_unbounded(), "absent keys retain the zero fallback");
+        assert!(
+            !defaults.is_unbounded(),
+            "absent keys are finite, not unlimited (#1225)"
+        );
         assert_eq!(
             defaults,
             LoopLimits {
-                max_turns: 0,
-                max_total_completion_tokens: 0,
+                max_turns: 200,
+                max_total_completion_tokens: 200_000,
                 max_failures: 5,
                 cooldown_ms: 2000,
             }
+        );
+        // A home without the keys gets exactly what a new home is seeded with.
+        let shipped = AppConfig::from_str(
+            include_str!("../../assets/config.default.yaml"),
+            std::path::Path::new("config.default.yaml"),
+        )
+        .unwrap();
+        assert_eq!(
+            defaults,
+            LoopLimits::load(&shipped).unwrap(),
+            "fallbacks match the shipped loop.*"
         );
         let raised = LoopLimits::load(&parse(
             "loop: {max_turns: 0, max_total_completion_tokens: 0, max_failures: 5, cooldown_ms: 500}",

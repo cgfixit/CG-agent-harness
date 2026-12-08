@@ -719,8 +719,8 @@ minutes, unless the cooldown is zero; timeouts and bad replies count as before.
 `/loop stop` ends the
 turn in flight through the run's own token, never another turn's lease, and
 is not a failure. An abort names the last failing code.
-The budgets ship 200 turns and 200,000 completion tokens (#675). Zero or absent
-means unlimited. With both unlimited, startup and transitions into unbounded
+The budgets ship 200 turns and 200,000 completion tokens (#675). Zero means
+unlimited; a missing key uses the shipped value (#1225). With both unlimited, startup and transitions into unbounded
 warn and audit `loop_budgets_unlimited`; unchanged or finite reloads do not.
 `/api/status.loop.unbounded` is authoritative (audit is best effort); console
 `/status` and `/loop` preflight only warn.
