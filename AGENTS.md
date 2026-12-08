@@ -95,11 +95,11 @@ Read the feature's guide and `INVARIANTS.md` section first
 - Once per clone: `bash scripts/ensure-githooks.sh`.
 - CI gate: `cargo fmt --all -- --check`, `cargo clippy --all-targets
   --all-features -- -D warnings`, `cargo test --all-targets`,
-  `cargo deny check`. Rust 1.89 (desktop 1.90). `verify-local.sh` skips a
+  `cargo deny --all-features check`. Rust 1.89 (desktop 1.90). `verify-local.sh` skips a
   missing cargo-deny: not deny evidence.
 - Locally: lint (fmt, clippy, `python3 scripts/lint-diff.py`), then run the
   changed code and focused tests; full suites are CI's. Docs:
-  `cargo test --test invariant_guard markdown_stays_on_the_docs_budget`;
+  `cargo test --locked --test invariant_guard markdown_stays_on_the_docs_budget`;
   workflows: `scripts/lint-workflows.sh`.
 - Windows is unsupported (#1222). A green PR is not desktop evidence;
   `desktop-check.yml` runs only on a path-regex match.
@@ -110,8 +110,6 @@ Read the feature's guide and `INVARIANTS.md` section first
   `JSON_ACTIONS`), `agentic/commands.rs::dispatch`, the guard's whitelist.
 - `/api/agent/run`, `/api/agent/jobs` and schedules share `prepare_run`.
   MCP tools never attach to `/loop`.
-- Prefer a `#[cfg(test)]` unit test beside a pure parser to a new
-  integration test.
 - PRs: draft, one concern, driver-prefixed branch **based on `main`**, title
   `[prefix] - Sentence`, template body (`scripts/check-pr-template.sh`);
   core-path changes need an invariant statement. Before publishing, refresh
@@ -138,7 +136,7 @@ source-backed reason.
 
 Edit in place; only folder README indexes may be new (150 words unless
 budgeted). Link shared facts; evidence goes in PRs, screenshots in
-`docs/screenshots/`. Check `wc -w` against `DOCS_BUDGET` (1 MiB/file). Lower
+`docs/screenshots/`. `DOCS_BUDGET` caps every `.md` (1 MiB/file): lower
 trimmed caps; new rows or raises need approval and `// why:`. Remove deleted
 docs from budgets and references (CG008).
 

@@ -3105,11 +3105,11 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // restated stack details went, every rule stayed; lowered to 1250.
     // why: operator-requested (2026-11-26) 10-20% refresh-and-trim (1241 to 1113 words): restatements the
     // template, CLAUDE.md and INVARIANTS.md already own went, every rule stayed; lowered to 1140.
-    ("AGENTS.md", Agent, 1140),
+    ("AGENTS.md", Agent, 1130),
     // why: the per-session summary moved here from .claude/CLAUDE.md so Claude Code loads one file.
     // why: now `@AGENTS.md` plus Claude-only lines; 183 words, rounded up to the next 100.
     // why: operator-requested (2026-11-22) ~10% trim (377 to 334 words); lowered to 340.
-    ("CLAUDE.md", Agent, 340),
+    ("CLAUDE.md", Agent, 290),
     // why: #237 and #243 added the cloud-truncation and web-budget contracts;
     // #235 the process-global CSRF note and the I6 process map.
     // why: netconnect fail-closed LAN scope section; 5683 words, rounded up to the next 100.
