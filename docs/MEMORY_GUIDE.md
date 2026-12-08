@@ -15,35 +15,32 @@ Recalled text is untrusted background. See the
 
 ## Pinned notes
 
-`/memory add <note>` saves literal text. `/memory on` enables inclusion in
-later turns across sessions. `/memory forget <id>` removes one note and
-`/memory clear` removes all. `/memory off` excludes notes while keeping them.
-The store holds 20 notes of up to 500 characters each and shares the
-[prompt budget](STRUCTURED_MEMORY.md#prompt-budget) with structured facts.
-Check `/memory` and `/prompt` for status and inclusion.
+Administrators manage pins. `/memory add <note>` saves literal text;
+`/memory on` includes notes in later turns across sessions and `/memory off`
+excludes them while keeping them. `/memory forget <id>` removes one note and
+`/memory clear` removes all. The store holds 20 notes of up to 500
+characters each and shares the [prompt budget](STRUCTURED_MEMORY.md#prompt-budget)
+with structured facts. `/memory` and `/prompt` show status and inclusion.
 
-## Gates and configuration
+## Enable in an existing home
 
-### Enable in an existing home
-
-Set `structured_memory.enabled: true` in the home `config.yaml` and restart.
-Configure the needed [sub-gates](STRUCTURED_MEMORY.md#gates) and check
-`GET /api/structured-memory` for effective settings and `config_drift`.
-Live administrator overrides persist and take precedence over sub-gate YAML.
-Fresh homes seed all structured-memory gates on. Older homes keep their settings.
+Fresh homes seed all structured-memory gates on; older homes keep their
+settings. To open the store, set `structured_memory.enabled: true` in
+the home `config.yaml`, restart, set the
+[sub-gates](STRUCTURED_MEMORY.md#gates) and check `GET /api/structured-memory`
+for effective settings and `config_drift`. Persisted administrator
+overrides take precedence over sub-gate YAML.
 
 ## Automatic suggestions and review
 
-Store, capture and the chat or coding source gate must be on, and the exact
-local model and `suggestion_mode` must be listed in `suggestion_supported`.
+Store, capture and the chat or coding source gate must be on, and the
+local model must be [supported](STRUCTURED_MEMORY.md#completion-suggestions).
 
 Open **Memory** or `/memory proposals`. Review text, source, action and any
-affected fact. Enter a reason and use **Save memory** or **Dismiss**.
-The HTTP decision requires current revision, `confirm: true`, `reason`
-and boolean `apply` on `POST /api/structured-memory/proposals/{id}`.
-A stale revision requires another review. Check **Suggestion activity** for failures, expiry or
-empty results. Queued input is RAM-only. See
-[completion suggestions](STRUCTURED_MEMORY.md#completion-suggestions).
+affected fact, enter a reason and use **Save memory** or **Dismiss**; a
+stale revision requires another review ([contract](STRUCTURED_MEMORY.md#proposal-contract)).
+**Suggestion activity** shows failures, expiry or empty results. Queued
+input is RAM-only.
 
 ## Save a fact manually
 
@@ -54,15 +51,15 @@ with suggestions on it may become a proposal.
 ## Summarize and consolidate episodes
 
 `/memory remember <summary> :: <reason>` attaches a human summary to the
-latest completed episode. `/memory consolidate <episode-id...>` proposes
-facts from selected episodes using the local model. Review the result.
-Idle consolidation requires summarized episodes; completion suggestions
+latest completed episode. `/memory consolidate <episode-id...>` asks the
+local model for proposals from selected episodes. Idle consolidation requires summarized episodes; completion suggestions
 do not fill the human summary. Saving a proposal can create or change a
 fact.
 
 ## Retrieve and inspect
 
-- **Use in this session** selects a fact ID and revision.
+- `/memory facts` lists saved facts; **Use in this session** selects a
+  fact ID and revision.
 - `/memory search <query>` lists FTS candidates without injecting them.
 - `/memory retrieve <query>` force-includes eligible matches for one chat.
 - Gated auto retrieval can match meaningful terms in a local message.
@@ -71,9 +68,9 @@ fact.
 
 ## Turn automation or the store off
 
-Use `/memory capture off`, `/memory auto-suggest-chat off`,
-`/memory auto-suggest-coding off`, `/memory auto-consolidate off` and
-`/memory auto-retrieve off` as needed. `enabled: false` plus restart closes
-the store without deleting it. Sessions Clear removes owned uploaded notes
+Administrators can switch off `capture`, `auto-suggest-chat`,
+`auto-suggest-coding`, `auto-consolidate` and `auto-retrieve` with
+`/memory <gate> off`. `enabled: false` plus restart closes the store
+without deleting it. Sessions Clear removes owned uploaded notes
 and cancels chat suggestions. The optional `delete_derived_episodes` also
 removes eligible episodes. Facts, proposals and pinned notes survive.

@@ -134,7 +134,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## console: slash-command quick reference
 
-- `/agent [help]`: Coding command help; subcommands and approval: workflow.
+- `/agent [help]`: Coding commands and approval: workflow
 - `/analytics`: Read session, spend and coding analytics.
 - `/api`, `/api set <KEY> <value>`, `/api clear <KEY>`: Manage a supported credential.
 - `/browse <site> [site ...] <task>`, `/browse cancel`: Administrator browser task on the named sites only, stopped by `cancel`; **Page request details** lists others, and a redirect needs its exact…
@@ -142,138 +142,128 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/connectors`: Connector catalog; activates nothing
 - `/diag [status]`, `/diag audit|spend|unslop|errors [flags]`, `/diag inject|forget`: Read allowlisted logs or stage one excerpt. `--rotated` reads the `.1` generation; aliases `/diagnostics`, `/logs`.
 - `/github`: Read-only agentic GitHub status
-- `/goal`, `/goal [--web off|fetch|all] [text]`, `/goal clear`: Inspect, set or clear the saved goal and web mode.
+- `/goal [--web off|fetch|all] [text]`, `/goal clear`: Inspect, set or clear the saved goal and web mode
 - `/goal stage <branch>`, `/goal task`: Stage the goal for coding or read task status.
-- `/harness`: List retained optimizer runs; does not start optimization
-- `/help [topic|search words|all]`: Command help and searchable catalog.
+- `/harness`: List retained optimizer runs; starts nothing
+- `/help [topic|search words|all]`: Searchable command help
 
 ## console: slash-command quick reference (part 2)
 
 - `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Goal-driven chat continuation (§7.1); exact `stop` also cancels a streaming chat turn
 - `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes
-- `/memory capture|recall|retrieval|auto-retrieve|consolidation|auto-consolidate|auto-suggest-chat|auto-suggest-coding on|off`: Administrator sub-gate override.
-- `/memory consolidate <episode-id> [episode-id ...]`: Propose from selected episodes.
-- `/memory proposals`: Open the Memory panel; Apply/Reject requires review and a reason
-- `/memory remember <sentence> :: <reason>`: Confirm human summary on latest completed episode.
-- `/memory facts`, `/memory retrieve <query>`, `/memory search <query>`: List facts, retrieve for one turn or search without injection.
-- `/memory save <text> :: <reason>`: Confirm an immediate private fact write
+- `/memory <gate> on|off`: Administrator sub-gate override
+- `/memory save|remember <text> :: <reason>`, `consolidate <episode-id...>`, `proposals`, `facts`, `search|retrieve <query>`: Structured facts: memory guide
 - `/model [status]`, `profile`, `list`, `use <name>`: Inspect or select chat model; `use` refuses Ollama cloud tags and aliases (models).
 - `/net status`, `/net devices`, `/net diag`: LAN panel or budgeted diagnostics.
+- `/prompt`: Preview the next local turn's prompt
+- `/registry`: Combined skill, tool and connector catalog
+- `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: List, inspect, create, rename or reopen sessions
+- `/skill`, `status`, `use <id...>`, `clear`: Inspect, replace or clear the session's prompt skills
+- `/skill check:<profile>`: Select one fixed check for a staged coding request
 
 ## console: slash-command quick reference (part 3)
 
-- `/prompt`: Preview the next local chat turn's prompt
-- `/registry`: Combined skill, tool and connector catalog
-- `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: List, inspect, create, rename or reopen sessions
-- `/skill`, `status`, `use <id...>`, `clear`: Inspect, replace or clear session prompt-skill selection
-- `/skill check:<profile>`: Select one fixed check for an already staged coding request
 - `/skills [all|help|<name>]`: List or inspect skills.
-- `/soul`, `status`, `on`, `off`, `edit`, `history`, `propose`: Inspect, toggle or open persona editing/proposal flows
+- `/soul`, `status`, `on`, `off`, `edit`, `history`, `propose`: Inspect, toggle, edit or propose persona
 - `/soul apply <id> <reason>`, `reject <id> <reason>`, `review <id>`: Review a retained proposal, then apply or reject its exact revision
-- `/status`: Runtime status and unlimited-loop warning; account access required
-- `/style`, `/style <name>`, `/style off`: Inspect/select a session output style, or clear it without changing soul.md
+- `/status`: Runtime status and unlimited-loop warning; details need sign-in, auditors see less
+- `/style`, `/style <name>`, `/style off`: Inspect, select or clear the session style; soul.md is unchanged
 - `/tokens`: Current session token tally
 - `/tools [all|help|mcp|<name>]`: Collect tool and capability metadata.
 - `/users`: Administrator account panel
+- `/web [status|help]`, `on`, `off`: Inspect shared-home rules; administrators toggle web
+- `/web allow`, `deny`, `mode allowlist|denylist`, `block`, `unblock`: Administrator URL policy; denylist needs confirmation
+- `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
+- `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group selects permitted-page search
 
 ## console: slash-command quick reference (part 4)
 
-- `/web [status|help]`, `/web on`, `/web off`: Inspect shared-home rules; administrators enable/disable web
-- `/web allow <pattern> [pattern ...] [--group name] [--seed URL ...]`, `/web deny <id-or-pattern>`: Admin grant/remove.
-- `/web mode allowlist|denylist`, `/web block <pattern-or-host> [...]`, `/web unblock <id-or-pattern>`: Admin mode and blocks. Denylist needs confirmation.
-- `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
-- `/web cancel`, `/web fetch <URL> [URL ...] [--group name] [--crawl]`, `/web forget`, `/web inject`: Cancel research, fetch, drop or select extract.
-- `/web job [id]`, `/web jobs`: Inspect owned detached research.
-- `/web pages [--group name] <query>`, `/web research [--group name] [--url URL ...] <question>`: Search or research permitted pages. `--engine provider` uses a provider query instead of URL seeds.
-- `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group selects permitted-page search
+- `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget`: Read, search or research permitted pages; inspect or cancel owned jobs; select or drop an extract
 
 ## api: registered routes
 
-- GET `/`, `/static/{name}`, `/preview/html`: Console, assets, isolated preview
+- GET `/`, `/static/{name}`, `/preview/html`: Console, assets, preview
 - GET `/api/status`, `/api/tools`, `/api/registry`: Status, wiring, catalog
-- GET `/api/netconnect`, `/api/netconnect/diag`: LAN panel, configured probe
-- GET `/api/audit`, `/api/diag`, `/api/diag/read`: Audit and allowlisted log reads
-- POST `/api/diag/inject`, `/api/diag/forget`: Stage/drop local-turn excerpt
-- GET `/api/harness/runs`, `/api/analytics/summary`: Optimizer and analytics summaries
+- GET `/api/netconnect`, `/api/netconnect/diag`: LAN panel, probe
+- GET `/api/audit`, `/api/diag`, `/api/diag/read`: Audit, allowlisted logs
+- POST `/api/diag/inject`, `/api/diag/forget`: Stage/drop excerpt
+- GET `/api/harness/runs`, `/api/analytics/summary`: Optimizer runs, analytics
 - POST `/api/config/reload`: Admin limit reload
-- GET `/api/auth/setup-status`, `/api/auth/whoami`: Setup-code activity boolean, account identity
-- POST `/api/auth/login`, `/api/auth/logout`, `/api/auth/password`: Sign in, revoke, change password
+- GET `/api/auth/setup-status`, `/api/auth/whoami`: Setup-code state, identity
+- POST `/api/auth/login`, `/api/auth/logout`, `/api/auth/password`: Sign in, revoke, password
 - GET, POST `/api/auth/users`: Admin list/create
 - DELETE `/api/auth/users/{username}`: Admin delete
-- POST `/api/auth/users/{username}/disabled`, `/api/auth/users/{username}/password`, `/api/auth/users/{username}/role`: Admin account changes
-- GET, POST `/api/keys`: Masked presence, managed-key mutation
+- POST `/api/auth/users/{username}/disabled`, `/api/auth/users/{username}/password`, `/api/auth/users/{username}/role`: Admin changes
+- GET, POST `/api/keys`: Admin managed keys
 - POST `/api/chat`, `/api/chat/cancel`: Turn (JSON/SSE), cancel
-- POST `/api/chat/fetch-confirm`: Decide owned composed fetch
+- POST `/api/chat/fetch-confirm`: Decide composed fetch
+- POST `/api/chat/attachments`: Upload
+- GET, POST `/api/notes-corpus`: List/ingest notes
 
 ## api: registered routes (part 2)
 
-- POST `/api/chat/attachments`: Upload attachments
-- GET, POST `/api/notes-corpus`: List or ingest owned notes
-- DELETE `/api/notes-corpus/{id}`: Delete owned note
-- POST `/api/loop/start`, `/api/loop/stop`: Start/stop owned run
-- GET `/api/loop/status`, `/api/loop/events/{run_id}`: Status, progress SSE
-- POST `/api/model`: Chat selection
-- GET `/api/ollama/inventory`, `/api/ollama/profile`: Exact tags, active profile
+- DELETE `/api/notes-corpus/{id}`: Delete note
+- POST `/api/loop/start`, `/api/loop/stop`: Start/stop run
+- GET `/api/loop/status`, `/api/loop/events/{run_id}`: Status, SSE
+- POST `/api/model`: Admin selection
+- GET `/api/ollama/inventory`, `/api/ollama/profile`: Admin tags, profile
 - POST `/api/ollama/pull`, `/api/ollama/pull/cancel`: Admin pull/abort
-- POST `/api/prompt/preview`, `/api/slash/parse`: Prompt preview, command parse
-- GET `/api/spend/summary`: Retained spend summary
-- POST `/api/spend/predict`: Cloud draft estimate
-- GET, POST `/api/sessions`: Owned list/create
-- GET `/api/sessions/legacy`: Admin unassigned inventory
-- POST `/api/sessions/search`, `/api/sessions/clear`: Owned search/clear
-- GET `/api/sessions/{session_id}`, `/api/sessions/{session_id}/export`: Owned session, Markdown
-- POST `/api/sessions/{session_id}/adopt`, `/api/sessions/{session_id}/rename`: Admin confirmed adoption, owner rename
+- POST `/api/prompt/preview`, `/api/slash/parse`: Preview, parse
+- GET `/api/spend/summary`: Spend summary
+- POST `/api/spend/predict`: Draft estimate
+- GET, POST `/api/sessions`: List/create
+- GET `/api/sessions/legacy`: Admin unassigned list
+- POST `/api/sessions/search`, `/api/sessions/clear`: Search/clear
+- GET `/api/sessions/{session_id}`, `/api/sessions/{session_id}/export`: Session, Markdown
+- POST `/api/sessions/{session_id}/adopt`, `/api/sessions/{session_id}/rename`: Admin adoption, rename
+- POST `/api/sessions/{session_id}/goal`, `/api/sessions/{session_id}/prompt-history`: Goal, composer recall
+- GET, POST `/api/sessions/{session_id}/goal-stage`, `/api/sessions/{session_id}/skills`, `/api/sessions/{session_id}/structured-facts`: Stage, skills, fact selection
 
 ## api: registered routes (part 3)
 
-- POST `/api/sessions/{session_id}/goal`, `/api/sessions/{session_id}/prompt-history`: Saved goal/mode, composer recall
-- GET, POST `/api/sessions/{session_id}/goal-stage`, `/api/sessions/{session_id}/skills`, `/api/sessions/{session_id}/structured-facts`: Stage, skills, fact selection
 - DELETE `/api/sessions/{session_id}/attachment-pins`: Clear pins
-- GET, POST `/api/soul`, `/api/soul/document`, `/api/style`: Persona state/document, session style
+- GET, POST `/api/soul`, `/api/soul/document`, `/api/style`: Admin persona (operators read the document), style
 - POST `/api/soul/proposals`: Propose
-- GET, POST `/api/soul/proposals/{id}`: Review/decide
-- GET `/api/skills`: List skills
-- POST `/api/skills/check`: Fixed check description
-- GET, POST `/api/memory`: Pins status/toggle
-- POST `/api/memory/add`, `/api/memory/forget`, `/api/memory/clear`: Pin mutations
+- GET, POST `/api/soul/proposals/{id}`: Admin review/decide
+- GET `/api/skills`: Skills
+- POST `/api/skills/check`: Describe check
+- GET, POST `/api/memory`: Admin pins status/toggle
+- POST `/api/memory/add`, `/api/memory/forget`, `/api/memory/clear`: Admin pin edits
 - GET `/api/structured-memory`, `/api/structured-memory/search`, `/api/structured-memory/export`: Gates, FTS, export
-- GET, POST `/api/structured-memory/facts`, `/api/structured-memory/proposals`, `/api/structured-memory/consolidation`: List/add, list/propose, list/start
+- GET, POST `/api/structured-memory/facts`, `/api/structured-memory/proposals`, `/api/structured-memory/consolidation`: List; add, propose, start
+- GET `/api/structured-memory/facts/{id}`, `/api/structured-memory/episodes`, `/api/structured-memory/episodes/{id}`, `/api/structured-memory/consolidation/{id}`: Reads
+- GET, POST `/api/structured-memory/proposals/{id}`: Review/decide
+- POST `/api/structured-memory/gates`, `/api/structured-memory/facts/{id}/deactivate`: Admin gates, confirmed deactivation
 
 ## api: registered routes (part 4)
 
-- GET `/api/structured-memory/facts/{id}`, `/api/structured-memory/episodes`, `/api/structured-memory/episodes/{id}`, `/api/structured-memory/consolidation/{id}`: Record/status reads
-- GET, POST `/api/structured-memory/proposals/{id}`: Review/decide
-- POST `/api/structured-memory/gates`, `/api/structured-memory/facts/{id}/deactivate`: Admin override, confirmed deactivation
-- POST `/api/structured-memory/episodes/{id}/summary`, `/api/structured-memory/episodes/{id}/delete`, `/api/structured-memory/episodes/purge`, `/api/structured-memory/purge`: Confirmed summary/delete/purge
-- POST `/api/structured-memory/consolidation/{id}/cancel`: Cancel owned run
-- GET, POST `/api/web`: Status/toggle
-- POST `/api/web/allow`, `/api/web/deny`, `/api/web/mode`, `/api/web/block`, `/api/web/unblock`: URL policy
+- POST `/api/structured-memory/episodes/{id}/summary`, `/api/structured-memory/episodes/{id}/delete`, `/api/structured-memory/episodes/purge`, `/api/structured-memory/purge`: Confirmed edits
+- POST `/api/structured-memory/consolidation/{id}/cancel`: Cancel run
+- GET, POST `/api/web`: Status, admin toggle
+- POST `/api/web/allow`, `/api/web/deny`, `/api/web/mode`, `/api/web/block`, `/api/web/unblock`: Admin URL policy
 - POST `/api/web/check`, `/api/web/fetch`, `/api/web/search`: Check, read, search
-- POST `/api/web/research`, `/api/web/research/cancel`: Research/cancel. `engine: "provider"` opts into provider discovery.
-- GET, POST `/api/web/research/jobs`: List/start detached research with the same request fields
-- GET `/api/web/research/jobs/{job_id}`: Owned job
+- POST `/api/web/research`, `/api/web/research/cancel`: Research (`engine: "provider"` for provider discovery), cancel
+- GET, POST `/api/web/research/jobs`: List/start detached research
+- GET `/api/web/research/jobs/{job_id}`: Job
+- POST `/api/web/inject`, `/api/web/forget`: Stage/drop extract
+- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins}`
+- GET `/api/browser/jobs/{job_id}`: Admin report, pending request
+- POST `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny`: Admin stop/deny
+- POST `/api/browser/jobs/{job_id}/approve`: Admin one-shot `{request, sha256, confirm, reason}`
 
 ## api: registered routes (part 5)
 
-- POST `/api/web/inject`, `/api/web/forget`: Stage/drop extract
-- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins}`, sync/detached
-- GET `/api/browser/jobs/{job_id}`: Report or pending request
-- POST `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny`: Stop/deny
-- POST `/api/browser/jobs/{job_id}/approve`: One-shot `{request, sha256, confirm, reason}`
 - GET `/api/mcp`: Declared capabilities
-- POST `/api/mcp/call`: Confirmed declared tool call
-- GET `/api/github/status`, `/api/agent/checks`: Git posture, fixed profiles
+- POST `/api/mcp/call`: Confirmed tool call
+- GET `/api/github/status`, `/api/agent/checks`: Git posture, checks
 - POST `/api/agent/run`: Synchronous run
-- GET, POST `/api/agent/jobs`, `/api/agent/schedules`: List/start owned work
-- GET `/api/agent/jobs/{job_id}`, `/api/agent/schedules/{schedule_id}`: Owned status
-- POST `/api/agent/jobs/{job_id}/cancel`, `/api/agent/schedules/{schedule_id}/cancel`, `/api/agent/schedules/preview`: Cancel job/schedule, preview schedule
-- GET `/api/agent/runs`, `/api/agent/runs/{run_id}`: Retained runs, diff
-
-## api: registered routes (part 6)
-
+- GET, POST `/api/agent/jobs`, `/api/agent/schedules`: List/start
+- GET `/api/agent/jobs/{job_id}`, `/api/agent/schedules/{schedule_id}`: Status
+- POST `/api/agent/jobs/{job_id}/cancel`, `/api/agent/schedules/{schedule_id}/cancel`, `/api/agent/schedules/preview`: Cancel, preview
+- GET `/api/agent/runs`, `/api/agent/runs/{run_id}`: Runs, diff
 - POST `/api/agent/runs/{run_id}/decision`, `/api/agent/runs/{run_id}/push`, `/api/agent/runs/{run_id}/publish`, `/api/agent/runs/{run_id}/discard`: Decide, push, draft, discard
-- GET `/api/notifications`: Owned delivery metadata
-- POST `/api/notifications/{delivery_id}/replay`: Admin replay only
+- GET `/api/notifications`: Delivery metadata
+- POST `/api/notifications/{delivery_id}/replay`: Admin replay
 
 ## troubleshooting: symptom to fix
 
