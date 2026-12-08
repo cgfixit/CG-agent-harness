@@ -76,6 +76,18 @@ impl GoogleRefusal {
         }
     }
 
+    /// The first candidate the URL policy permits: the URL a keyless search
+    /// sends. A path rule such as `https://www.google.com/*` permits every
+    /// query; an exact-URL rule permits only the query it names.
+    fn first_permitted(policy: &super::web_policy::Policy, candidates: &[url::Url]) -> Option<url::Url> {
+        if policy.refuses_all() {
+            return None;
+        }
+        candidates
+            .iter()
+            .find_map(|url| policy.authorize(url.as_str(), None).ok())
+    }
+
     /// The one step that would permit public Google search.
     fn remedy(&self) -> String {
         let blocked = self.blocked.join(" and ");
@@ -595,13 +607,34 @@ impl WebTool {
         }
     }
 
-    /// `/web status`'s view of public Google under `policy`: the origins a
-    /// blocked rule covers, and the allow pattern for the first one none does
-    /// (#1311). The console words its setup advice from this, so it never
-    /// offers an allow rule that a block would override.
+    /// The search URLs a keyless search tries for `query`, in order.
+    fn public_google_candidates(&self, query: &str, count: usize) -> Vec<url::Url> {
+        self.public_google_bases()
+            .into_iter()
+            .map(|mut url| {
+                url.query_pairs_mut()
+                    .append_pair("q", query)
+                    .append_pair("num", &count.to_string());
+                url
+            })
+            .collect()
+    }
+
+    /// `/web status`'s view of public Google under `policy`: whether a keyless
+    /// search may send, the origins a blocked rule covers, and the allow
+    /// pattern for the first one none does (#1311). `permitted` is decided by
+    /// the check a search uses, on a sample query, so an exact-URL rule for one
+    /// query reads as not permitted. The console words its setup advice from
+    /// this, so it never offers a rule that is already there or that a block
+    /// would override.
     pub(super) fn public_google_status(&self, policy: &super::web_policy::Policy) -> Value {
-        let refusal = GoogleRefusal::of(policy, &self.public_google_bases());
-        json!({"blocked": refusal.blocked, "allow": refusal.allow})
+        let candidates = self.public_google_candidates("status", 10);
+        let refusal = GoogleRefusal::of(policy, &candidates);
+        json!({
+            "permitted": GoogleRefusal::first_permitted(policy, &candidates).is_some(),
+            "blocked": refusal.blocked,
+            "allow": refusal.allow,
+        })
     }
 
     /// Read the saved SerpAPI key on demand. An explicit process environment still wins
@@ -982,22 +1015,10 @@ impl WebTool {
         } else {
             None
         };
-        let candidates: Vec<url::Url> = self
-            .public_google_bases()
-            .into_iter()
-            .map(|mut url| {
-                url.query_pairs_mut()
-                    .append_pair("q", query)
-                    .append_pair("num", &count.to_string());
-                url
-            })
-            .collect();
+        let candidates = self.public_google_candidates(query, count);
         let target = match &policy {
             None => candidates.first().cloned(),
-            Some(policy) if policy.refuses_all() => None,
-            Some(policy) => candidates
-                .iter()
-                .find_map(|url| policy.authorize(url.as_str(), None).ok()),
+            Some(policy) => GoogleRefusal::first_permitted(policy, &candidates),
         };
         let target = match (target, &policy) {
             (Some(target), _) => target,
@@ -2153,7 +2174,7 @@ mod tests {
         let google = |chain: &chain::Chain| chain.web.status(true, "owner").unwrap()["public_google"].clone();
         assert_eq!(
             google(&chain),
-            json!({"blocked": [], "allow": "https://www.google.com/*"})
+            json!({"permitted": true, "blocked": [], "allow": "https://www.google.com/*"})
         );
         chain
             .web
@@ -2161,13 +2182,61 @@ mod tests {
             .unwrap();
         assert_eq!(
             google(&chain),
-            json!({"blocked": ["https://www.google.com"], "allow": "https://google.com/*"})
+            json!({"permitted": false, "blocked": ["https://www.google.com"], "allow": "https://google.com/*"})
         );
         chain.web.unblock("https://www.google.com/*", true).unwrap();
         chain.web.block_rules(&["https://google.com".into()], true).unwrap();
         assert_eq!(
             google(&chain),
-            json!({"blocked": ["https://www.google.com", "https://google.com"], "allow": null})
+            json!({"permitted": false, "blocked": ["https://www.google.com", "https://google.com"], "allow": null})
+        );
+    }
+
+    /// `permitted` is the check a keyless search makes, so the console stops
+    /// asking for a rule that is already there (a fresh home seeds
+    /// `SEEDED_WEB_RULE`). A path rule permits every query, an exact-URL rule
+    /// only its own, denylist mode whatever no block covers, and a block wins
+    /// over an allow rule.
+    #[tokio::test]
+    async fn web_status_says_when_public_google_is_already_permitted() {
+        let serp = chain::serpapi().await;
+        let chain = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, None).await;
+        let permitted =
+            |chain: &chain::Chain| chain.web.status(true, "owner").unwrap()["public_google"]["permitted"].clone();
+        assert_eq!(
+            permitted(&chain),
+            json!(true),
+            "a fresh home's seeded rule permits public Google"
+        );
+        chain.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        assert_eq!(permitted(&chain), json!(false), "no rule covers Google");
+        chain
+            .web
+            .allow("https://www.google.com/search?q=weather&num=5", true)
+            .unwrap();
+        assert_eq!(
+            permitted(&chain),
+            json!(false),
+            "an exact-URL rule permits only its own query"
+        );
+        chain.web.allow("https://google.com/*", true).unwrap();
+        assert_eq!(
+            permitted(&chain),
+            json!(true),
+            "the apex rule permits a search on the second candidate"
+        );
+        chain.web.block_rules(&["https://google.com".into()], true).unwrap();
+        assert_eq!(permitted(&chain), json!(false), "a block wins over the allow rule");
+        chain
+            .web
+            .set_mode(super::super::web_policy::Mode::Denylist, true, true)
+            .unwrap();
+        assert_eq!(permitted(&chain), json!(false), "denylist mode still honours the block");
+        chain.web.unblock("https://google.com", true).unwrap();
+        assert_eq!(
+            permitted(&chain),
+            json!(true),
+            "denylist mode permits an unblocked Google"
         );
     }
 

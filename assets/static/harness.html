@@ -1531,6 +1531,12 @@ function forcedPublicSearch(data) {
 /* The step that permits public Google search, worded from the server's view
    (web_google.rs public_google_status): a block wins over every allow rule,
    so a blocked host is never offered one. */
+function publicGooglePermitted(data) {
+  return !!(data && data.public_google && data.public_google.permitted === true);
+}
+function publicGoogleRefused(data) {
+  return !!(data && data.public_google && data.public_google.permitted === false);
+}
 function publicGoogleRemedy(data) {
   const google = (data && data.public_google) || {};
   const blocked = Array.isArray(google.blocked) ? google.blocked : [];
@@ -1551,6 +1557,7 @@ function renderWebStatus(data) {
     ['permission rules', (data.allowlist || []).length + (Number.isInteger(data.max_allow) ? ' of ' + data.max_allow + ' (web.max_rules)' : '') + ' — see groups below; empty denies content reads' + (data.policy_missing ? ' (no policy file yet; the first /web allow creates it)' : '')],
     ['keyword search', (data.search_provider || 'Google; /web pages for permitted-page passages') + (/serpapi|tavily/i.test(data.search_provider || '')
       ? ' — /web search needs no URL rule; reading a listed page does'
+      : publicGooglePermitted(data) ? ' — the URL policy permits public Google search' + (forcedPublicSearch(data) ? '; saved search keys are not used' : '')
       : ' — needs ' + publicGoogleRemedy(data) + (forcedPublicSearch(data) ? '; saved search keys are not used' : ' or a SerpAPI key in API Keys'))],
     ['web calls per chat', Number.isInteger(data.limits?.chat_tool_calls) ? data.limits.chat_tool_calls + ' maximum; token and time limits also apply' : 'unknown'],
     ['injected', data.injected ? 'yes' : 'no'],
@@ -1894,8 +1901,10 @@ async function refreshReadiness(s) {
     paintChip('hWeb', 'warn', 'block list' + (blocked ? ' (' + blocked + ')' : ''), 'Every public URL is readable except ' + blocked + ' blocked rule(s). /web status lists them; the globe button returns to the allowlist.');
   } else {
     const rules = Array.isArray(web.allowlist) ? web.allowlist.length : 0;
-    if (rules) paintChip('hWeb', 'ok', rules + (rules === 1 ? ' URL rule' : ' URL rules'), 'Search is on; pages matching the permitted URL rules can be read.' + (web.search_result_reads ? ' A chat turn may also read the exact URLs its own search listed.' : ''));
-    else if (/serpapi|tavily/i.test(web.search_provider || '')) paintChip('hWeb', 'warn', 'search only', 'Search is on, but no page URLs are permitted yet. Grant one with /web allow <url>.');
+    const keyed = /serpapi|tavily/i.test(web.search_provider || '');
+    if (rules && !keyed && publicGoogleRefused(web)) paintChip('hWeb', 'warn', rules + (rules === 1 ? ' URL rule' : ' URL rules'), 'Pages matching the permitted URL rules can be read, but keyword search is refused: public Google needs ' + publicGoogleRemedy(web) + (forcedPublicSearch(web) ? '; web.search.provider google-public uses no saved key.' : ', or add a SerpAPI key in API Keys.'));
+    else if (rules) paintChip('hWeb', 'ok', rules + (rules === 1 ? ' URL rule' : ' URL rules'), 'Search is on; pages matching the permitted URL rules can be read.' + (web.search_result_reads ? ' A chat turn may also read the exact URLs its own search listed.' : ''));
+    else if (keyed) paintChip('hWeb', 'warn', 'search only', 'Search is on, but no page URLs are permitted yet. Grant one with /web allow <url>.');
     else if (forcedPublicSearch(web)) paintChip('hWeb', 'warn', 'not configured', 'No URL rules: search and page reads both need setup. Search needs ' + publicGoogleRemedy(web) + ', and pages need /web allow for each site; web.search.provider google-public uses no saved key.');
     else paintChip('hWeb', 'warn', 'not configured', 'No URL rules and no SerpAPI key: search and page reads both need setup. Add a SerpAPI key in API Keys, or ' + publicGoogleRemedy(web) + ', and /web allow the sites to read.');
   }
