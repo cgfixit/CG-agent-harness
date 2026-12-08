@@ -1,5 +1,5 @@
 // Web search setup advice (#1311): forced public Google never offers a key it does
-// not read, and a refused Google search hint never claims an allow rule helps.
+// not read, and no hint, row or chip offers an allow rule that a block overrides.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -56,4 +56,34 @@ assert.equal(forced.value, 'not configured');
 assert.ok(!/SerpAPI|Add a .*key/.test(forced.detail), 'forced public Google offers no key: ' + forced.detail);
 assert.match(forced.detail, /\/web allow https:\/\/www\.google\.com\/\*/);
 assert.equal((await readiness(SERPAPI)).value, 'search only');
+// A block wins over every allow rule: the row and chip follow the server's
+// public_google view (web_google.rs public_google_status) and never offer an
+// allow rule for a blocked host.
+const WWW = 'https://www.google.com', APEX = 'https://google.com';
+const both = {blocked:[WWW, APEX], allow:null}, one = {blocked:[WWW], allow:APEX + '/*'};
+const rowWith = (label, google) => {
+  tables.length = 0;
+  context.renderWebStatus({search_provider:label, mode:'allowlist', allowlist:[], blocked:[], limits:{}, public_google:google});
+  return tables[0].find(([field]) => field === 'keyword search')[1];
+};
+for (const label of [AUTO_PUBLIC, FORCED]) {
+  const blocked = rowWith(label, both);
+  assert.match(blocked, /needs \/web unblock \(a block rule covers https:\/\/www\.google\.com and https:\/\/google\.com; an allow rule cannot override it\)/);
+  assert.ok(!blocked.includes('/web allow'), 'a blocked Google is never offered an allow rule: ' + blocked);
+  assert.match(rowWith(label, one), /needs \/web allow https:\/\/google\.com\/\* \(a block rule covers https:\/\/www\.google\.com\)/);
+  assert.equal(rowWith(label, {blocked:[], allow:WWW + '/*'}), keywordRow(label), 'nothing blocked: the advice is unchanged');
+}
+assert.match(rowWith(AUTO_PUBLIC, both), /or a SerpAPI key in API Keys$/, 'keyless auto still offers a key');
+assert.match(rowWith(FORCED, both), /saved search keys are not used$/);
+const chipWith = async (label, google) => {
+  context.webStatus = {enabled:true, mode:'allowlist', allowlist:[], blocked:[], search_provider:label, public_google:google};
+  await context.refreshReadiness({model:'m', base_url:null});
+  return chips.hWeb.detail;
+};
+for (const label of [AUTO_PUBLIC, FORCED]) {
+  const detail = await chipWith(label, both);
+  assert.match(detail, /\/web unblock/);
+  assert.ok(!detail.includes('/web allow https://www.google.com/*'), detail);
+}
+assert.ok(!/SerpAPI/.test(await chipWith(FORCED, both)), 'forced public Google offers no key');
 console.log('web search advice: ok');

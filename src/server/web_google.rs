@@ -584,6 +584,26 @@ fn split_leading_date(text: &str) -> (Option<String>, &str) {
 }
 
 impl WebTool {
+    /// The public Google search URLs a keyless search tries, in order.
+    fn public_google_bases(&self) -> Vec<url::Url> {
+        match self.public_search_fixture() {
+            Some(fixture) => vec![fixture],
+            None => ["https://www.google.com/search", "https://google.com/search"]
+                .into_iter()
+                .map(|base| url::Url::parse(base).unwrap())
+                .collect(),
+        }
+    }
+
+    /// `/web status`'s view of public Google under `policy`: the origins a
+    /// blocked rule covers, and the allow pattern for the first one none does
+    /// (#1311). The console words its setup advice from this, so it never
+    /// offers an allow rule that a block would override.
+    pub(super) fn public_google_status(&self, policy: &super::web_policy::Policy) -> Value {
+        let refusal = GoogleRefusal::of(policy, &self.public_google_bases());
+        json!({"blocked": refusal.blocked, "allow": refusal.allow})
+    }
+
     /// Read the saved SerpAPI key on demand. An explicit process environment still wins
     /// unless this process loaded the saved value itself (`search_key_from_file`).
     pub(super) fn search_key(&self) -> Result<String> {
@@ -962,14 +982,8 @@ impl WebTool {
         } else {
             None
         };
-        let bases = match self.public_search_fixture() {
-            Some(fixture) => vec![fixture],
-            None => ["https://www.google.com/search", "https://google.com/search"]
-                .into_iter()
-                .map(|base| url::Url::parse(base).unwrap())
-                .collect(),
-        };
-        let candidates: Vec<url::Url> = bases
+        let candidates: Vec<url::Url> = self
+            .public_google_bases()
             .into_iter()
             .map(|mut url| {
                 url.query_pairs_mut()
@@ -2126,6 +2140,34 @@ mod tests {
         assert_eq!(
             other.message,
             "No URL rule permits public Google; /web allow https://www.google.com/* permits it."
+        );
+    }
+
+    /// `/web status` names the Google hosts a blocked rule covers and the
+    /// allow pattern that would still work, from the same `GoogleRefusal` a
+    /// search uses, so the console never offers an allow rule a block wins over.
+    #[tokio::test]
+    async fn web_status_names_the_google_hosts_a_block_covers() {
+        let serp = chain::serpapi().await;
+        let chain = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, None).await;
+        let google = |chain: &chain::Chain| chain.web.status(true, "owner").unwrap()["public_google"].clone();
+        assert_eq!(
+            google(&chain),
+            json!({"blocked": [], "allow": "https://www.google.com/*"})
+        );
+        chain
+            .web
+            .block_rules(&["https://www.google.com/*".into()], true)
+            .unwrap();
+        assert_eq!(
+            google(&chain),
+            json!({"blocked": ["https://www.google.com"], "allow": "https://google.com/*"})
+        );
+        chain.web.unblock("https://www.google.com/*", true).unwrap();
+        chain.web.block_rules(&["https://google.com".into()], true).unwrap();
+        assert_eq!(
+            google(&chain),
+            json!({"blocked": ["https://www.google.com", "https://google.com"], "allow": null})
         );
     }
 

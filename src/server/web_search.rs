@@ -938,6 +938,7 @@ impl WebTool {
             "mode": policy.mode, "blocked": policy.blocked,
             "policy_scope":"shared_home", "context_scope":"account", "limits":self.limits,
             "search_provider": search_provider,
+            "public_google": self.public_google_status(&policy),
             // Whether a chat turn may read the exact URLs its own search listed.
             "search_result_reads": self.result_reads.enabled,
             "injected": enabled && stored, "context_stored": stored,
