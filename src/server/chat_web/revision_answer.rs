@@ -250,7 +250,7 @@ const ORIGINAL_DECLARANTS: &str = "Original declarants, their number and their s
 pub(super) const PLAN_UNAVAILABLE: &str =
     "The requested facts could not be inventoried from this question and its retrieved evidence.";
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum FactKind {
     Fact,
@@ -264,11 +264,36 @@ enum FactKind {
     CorrectingActor,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestedFact {
     label: String,
     kind: FactKind,
+}
+
+impl RequestedFact {
+    fn selection_kinds(&self) -> &'static [&'static str] {
+        match self.kind {
+            FactKind::AffiliationChange => &["affiliation_original", "affiliation_correction"],
+            FactKind::AffiliationAddition => &["affiliation_addition_subject", "affiliation_addition_value"],
+            _ if self.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS) => &["original_declarants"],
+            _ if journal_notice::public_reporter_label(&self.label.to_ascii_lowercase()) => &["public_reporter"],
+            _ if publication_date_fact(self) => &["publication_date"],
+            FactKind::Fact => &["fact"],
+            FactKind::AuthorAction => &["author_action"],
+            FactKind::JournalAction => &["journal_action"],
+            FactKind::CorrectingActor => &["correcting_actor"],
+            FactKind::ReportedAffiliation => &["reported_affiliation"],
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SelectionRow<'a> {
+    id: usize,
+    fact: usize,
+    label: &'a str,
+    kind: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -450,7 +475,7 @@ impl FactPlan {
                     });
                 }
             }
-            if plan.prompt().as_array()?.len() + missing.len() <= MAX_FACTS {
+            if plan.rows().count() + missing.len() <= MAX_FACTS {
                 plan.facts.extend(missing);
             }
         }
@@ -462,7 +487,7 @@ impl FactPlan {
         if self.facts.iter().any(|f| f.label == ORIGINAL_DECLARANTS)
             && self.facts.iter().any(|f| f.kind == FactKind::AuthorAction)
             && !self.facts.iter().any(|f| disclosure::compensation_topic(&f.label))
-            && self.prompt().as_array().is_some_and(|rows| rows.len() < MAX_FACTS)
+            && self.rows().count() < MAX_FACTS
             && disclosure::notice_pay(shown, question).is_some()
         {
             self.facts.push(RequestedFact {
@@ -490,31 +515,22 @@ impl FactPlan {
         });
     }
 
+    fn rows(&self) -> impl Iterator<Item = SelectionRow<'_>> {
+        self.facts
+            .iter()
+            .enumerate()
+            .flat_map(|(index, fact)| fact.selection_kinds().iter().map(move |kind| (index + 1, fact, *kind)))
+            .enumerate()
+            .map(|(index, (fact, requested, kind))| SelectionRow {
+                id: index + 1,
+                fact,
+                label: &requested.label,
+                kind,
+            })
+    }
+
     pub(super) fn prompt(&self) -> serde_json::Value {
-        let mut rows = Vec::new();
-        for (index, fact) in self.facts.iter().enumerate() {
-            let id = rows.len() + 1;
-            if fact.kind == FactKind::AffiliationChange {
-                rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "affiliation_original"}));
-                rows.push(serde_json::json!({"id": id + 1, "fact": index + 1, "label": fact.label, "kind": "affiliation_correction"}));
-            } else if fact.kind == FactKind::AffiliationAddition {
-                rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "affiliation_addition_subject"}));
-                rows.push(serde_json::json!({"id": id + 1, "fact": index + 1, "label": fact.label, "kind": "affiliation_addition_value"}));
-            } else if fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS) {
-                rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "original_declarants"}));
-            } else if journal_notice::public_reporter_label(&fact.label.to_ascii_lowercase()) {
-                rows.push(
-                    serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "public_reporter"}),
-                );
-            } else if publication_date_fact(fact) {
-                rows.push(
-                    serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": "publication_date"}),
-                );
-            } else {
-                rows.push(serde_json::json!({"id": id, "fact": index + 1, "label": fact.label, "kind": fact.kind}));
-            }
-        }
-        serde_json::Value::Array(rows)
+        serde_json::json!(self.rows().collect::<Vec<_>>())
     }
 
     /// Budget fitting can remove the second half of an adjacent quote or a competing group.
@@ -540,12 +556,14 @@ impl FactPlan {
     pub(super) fn render(&self, text: &str, shown: &[Passage]) -> String {
         let answer: Option<FactAnswer> = serde_json::from_str(reply_json_text(text)).ok();
         let mut reply = String::new();
-        let mut next_id = 1;
-        for (index, fact) in self.facts.iter().enumerate() {
-            writeln!(reply, "**{}. {}**\n", index + 1, fact.label).expect("writing into a String");
-            let row = answer.as_ref().and_then(|answer| answer.unique_row(next_id));
+        let rows: Vec<_> = self.rows().collect();
+        for group in rows.chunk_by(|left, right| left.fact == right.fact) {
+            let first = &group[0];
+            let fact = &self.facts[first.fact - 1];
+            writeln!(reply, "**{}. {}**\n", first.fact, fact.label).expect("writing into a String");
+            let row = answer.as_ref().and_then(|answer| answer.unique_row(first.id));
             let evidence = row.and_then(parse_evidence);
-            next_id += 1;
+            let paired_evidence = || parse_evidence(answer.as_ref()?.unique_row(group.get(1)?.id)?);
             if fact.label.eq_ignore_ascii_case(ORIGINAL_DECLARANTS) {
                 if write_declarants(&mut reply, row, evidence, shown).is_none() {
                     reply.push_str("Unresolved in the retrieved evidence.\n\n");
@@ -665,10 +683,7 @@ impl FactPlan {
                     continue;
                 }
                 (FactKind::AffiliationAddition, evidence) => {
-                    let next = answer
-                        .as_ref()
-                        .and_then(|answer| answer.unique_row(next_id).and_then(parse_evidence));
-                    next_id += 1;
+                    let next = paired_evidence();
                     let selections = [evidence, next]
                         .into_iter()
                         .map(|evidence| match evidence {
@@ -749,10 +764,7 @@ impl FactPlan {
                 }
                 (FactKind::ReportedAffiliation, _) => {}
                 (FactKind::AffiliationChange, evidence) => {
-                    let next = answer
-                        .as_ref()
-                        .and_then(|answer| answer.unique_row(next_id).and_then(parse_evidence));
-                    next_id += 1;
+                    let next = paired_evidence();
                     if let (
                         Some(FactEvidence::Cited {
                             excerpt: original,
@@ -1772,6 +1784,30 @@ mod tests {
         let answer = plan.render(&input.to_string(), &[single, notice]);
         assert!(answer.contains("**1. Affiliation change**\n\nUnresolved"));
         assert!(!answer.contains("South College"));
+    }
+
+    #[test]
+    fn a_paired_fact_with_a_reporter_label_cannot_shift_the_next_citation() {
+        let plan = FactPlan::parse(
+            r#"{"facts":[{"kind":"affiliation_change","label":"Who issued the correction notice"},{"kind":"fact","label":"Journal colour"}]}"#,
+            "Who issued the correction notice, which affiliation changed, and what was the journal colour?",
+        )
+        .unwrap();
+        let rows = plan.prompt();
+        assert_eq!(rows[1]["kind"], "affiliation_correction");
+        assert_eq!(rows[2]["label"], "Journal colour");
+        let selections = serde_json::json!({"facts":[
+            {"id": rows[0]["id"], "result":"gap"},
+            {"id": rows[1]["id"], "result":"cited", "excerpt":{"id":"S1","quote":"The laboratory moved to Hill College."}},
+            {"id": rows[2]["id"], "result":"cited", "excerpt":{"id":"S1","quote":"The journal was blue."}},
+        ]});
+        let shown = [passage(
+            "The laboratory moved to Hill College. The journal was blue.",
+            0,
+        )];
+        let text = plan.render(&selections.to_string(), &shown);
+        assert!(text.contains("**2. Journal colour**\n\n> The journal was blue."));
+        assert!(!text.contains("The laboratory moved"));
     }
 
     #[test]
