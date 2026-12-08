@@ -1,5 +1,11 @@
 //! Markdown export of a chat session. Local files are 0o600; the HTTP body is
 //! the same bytes. Round-trip parse does not invent Message fields.
+//!
+//! Framing (#1198): every message body is followed by exactly one framing
+//! newline, so `line` and `line\n` export differently. Header JSON escapes `<`
+//! and `>`, so no header value can end the metadata comment early. Exports
+//! written before this framing still read; a body that ended in `\n` there
+//! reads back without it.
 
 use std::path::PathBuf;
 
@@ -44,7 +50,12 @@ pub fn render(session: &Session, attachment_pins: Vec<ExportAttachmentPin>) -> S
         goal: session.goal.clone(),
         attachment_pins,
     };
-    let meta = serde_json::to_string(&header).unwrap_or_else(|_| "{}".into());
+    // `<` and `>` occur only inside JSON strings, where `\u003c`/`\u003e` are
+    // the same characters to a JSON reader but cannot close the comment.
+    let meta = serde_json::to_string(&header)
+        .unwrap_or_else(|_| "{}".into())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
     let mut out = String::new();
     out.push_str(META_OPEN);
     out.push_str(&meta);
@@ -66,9 +77,8 @@ pub fn render(session: &Session, attachment_pins: Vec<ExportAttachmentPin>) -> S
             msg.ts
         ));
         out.push_str(&msg.text);
-        if !msg.text.ends_with('\n') {
-            out.push('\n');
-        }
+        // One framing newline always, which `parse` removes.
+        out.push('\n');
         out.push_str(&closer);
         out.push('\n');
     }
@@ -224,6 +234,44 @@ mod tests {
         assert!(header.attachment_pins.is_empty());
         assert_eq!(messages[0].text, s.messages[0].text);
         assert_eq!(messages[1].text, "[session-compacted]\nkept");
+    }
+
+    #[test]
+    fn trailing_newlines_survive_the_round_trip() {
+        let bare = render(&session("line"), Vec::new());
+        let one = render(&session("line\n"), Vec::new());
+        assert_ne!(bare, one);
+        for text in ["line", "line\n", "line\n\n", "", "\n"] {
+            let (_, messages) = parse(&render(&session(text), Vec::new())).unwrap();
+            assert_eq!(messages[0].text, text, "body {text:?}");
+        }
+    }
+
+    #[test]
+    fn header_text_cannot_close_the_metadata_comment() {
+        let mut s = session("hi");
+        s.title = "a --> b <!-- c".into();
+        s.goal = "-->".into();
+        let md = render(&s, Vec::new());
+        let first_line = md.lines().next().unwrap();
+        assert_eq!(first_line.matches("-->").count(), 1, "{first_line}");
+        let (header, messages) = parse(&md).unwrap();
+        assert_eq!(header.title, "a --> b <!-- c");
+        assert_eq!(header.goal, "-->");
+        assert_eq!(messages[0].text, "hi");
+    }
+
+    #[test]
+    fn exports_written_before_the_framing_change_still_read() {
+        let old = concat!(
+            "<!--cgagentharness-meta {\"session_id\":\"aaaaaaaaaaaa\",\"title\":\"t\",",
+            "\"created_ts\":1.5,\"model\":\"qwen\",\"goal\":\"g\"} -->\n",
+            "\n<!--cgagentharness-msg role=\"user\" ts=\"1\"-->\nline\n<!--/cgagentharness-msg-->\n",
+        );
+        let (header, messages) = parse(old).unwrap();
+        assert_eq!(header.title, "t");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "line");
     }
 
     #[test]

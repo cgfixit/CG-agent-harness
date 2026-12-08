@@ -2,7 +2,7 @@
 
 C0 scores an HTML answer from supplied notes. C1–C5 grade tool use against `cases.json`. A routing pass requires a completed answer, the requested route, permitted calls and recorded results for the required sources. C2 requires consulting private notes before reporting a gap.
 
-**Historical correction.** The October 30 matrix in `results.json` records six incorrect C3 passes. Across three runs, A listed private files and B also read them in a web-only case. The tables in `report.md` preserve the original grading. The summaries lack raw transcripts for a complete re-score or revised model ranking.
+**Historical correction.** The October 30 matrix in `results.json` records six incorrect C3 passes. Across three runs, A listed private files and B also read them in a web-only case. `report.md` keeps the original grading, labels it pre-fix and marks those rows `true†`. The summaries lack raw transcripts for a complete re-score or revised model ranking.
 
 ## Run
 

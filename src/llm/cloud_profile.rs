@@ -19,6 +19,9 @@ pub struct CloudProfile {
     pub timeout_sec: f64,
     pub count_timeout_sec: f64,
     pub tool_support: bool,
+    /// Harness operations per minute: each chat or estimate takes one slot,
+    /// whatever provider requests it makes (a Claude chat can send a count and
+    /// a generation; a local Grok estimate sends none) (#1198).
     pub rpm: Option<u32>,
     pub sources: BTreeMap<&'static str, &'static str>,
 }

@@ -55,7 +55,8 @@ stays; re-evaluation requires restart.
 Cloud chat (`grok|xai`, `claude|anthropic`) needs an enabled provider, active
 key and per-account confirmation each server run. It sends only the new
 message, resets to local at restart and never runs in `/loop`. Restart-only
-cloud profiles can tighten shared limits. A truncated response
+cloud profiles can tighten shared limits; `rpm` counts chats and estimates
+per minute, not provider requests. A truncated response
 fails without saving the turn. `/model status` reports provider and key
 presence. Typed correction loops share [run-wide completion credits](WEB_DECISION_ROUTER.md#budgets-and-verification)
 with automatic compaction. See [spend](SPEND_AND_NOTIFICATIONS.md).

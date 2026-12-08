@@ -282,7 +282,7 @@ impl CloudChat {
         if config.profile.rpm.is_some() && !config.rate.allow("cloud") {
             return Err(HarnessError::new(
                 "CLOUD_RATE_LIMITED",
-                "cloud provider requests-per-minute limit reached; try again later",
+                "cloud rpm limit reached (counts chats and estimates, not provider requests); try again later",
             ));
         }
         Ok(())

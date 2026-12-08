@@ -1,8 +1,8 @@
 //! Per-owner in-memory Tantivy index over session transcripts. Not the web cache.
 //!
 //! Each search reconciles the caller's index to that owner's session files
-//! before the query. A missing index, a schema mismatch, or a doc-count
-//! mismatch is rebuilt from those files. The index is never written to disk.
+//! before the query. A missing index or a doc-count mismatch is rebuilt
+//! from those files. The index is never written to disk.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,6 @@ const MAX_QUERY_CHARS: usize = 200;
 const MAX_HITS: usize = 16;
 const SNIPPET_CHARS: usize = 160;
 const PER_SESSION: usize = 2;
-const SCHEMA_VERSION: u32 = 1;
 const WRITER_HEAP: usize = 32_000_000;
 /// `char::to_lowercase` yields at most 3 scalars. A query of `MAX_QUERY_CHARS`
 /// can therefore need this much overlap to keep a phrase inside one chunk.
@@ -130,7 +129,6 @@ struct Fields {
 }
 
 struct OwnerIndex {
-    schema_version: u32,
     index: Index,
     reader: IndexReader,
     fields: Fields,
@@ -249,7 +247,7 @@ fn failed(message: &'static str) -> HarnessError {
 }
 
 fn healthy(index: &OwnerIndex) -> bool {
-    index.schema_version == SCHEMA_VERSION && index.reader.searcher().num_docs() == index.expected_docs
+    index.reader.searcher().num_docs() == index.expected_docs
 }
 
 fn ensure_index(slot: &mut Option<OwnerIndex>, store: &OwnedSessionStore<'_>) -> Result<(DeltaStats, bool)> {
@@ -295,7 +293,6 @@ impl OwnerIndex {
         let index = Index::create_in_ram(builder.build());
         let reader = index.reader().map_err(|_| failed("could not open session index"))?;
         Ok(Self {
-            schema_version: SCHEMA_VERSION,
             index,
             reader,
             fields,
