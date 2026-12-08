@@ -3,11 +3,11 @@
 [![CI](https://github.com/cgfixit/CG-agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/cgfixit/CG-agent-harness/actions/workflows/ci.yml)
 [![Bundle](https://github.com/cgfixit/CG-agent-harness/actions/workflows/bundle.yml/badge.svg)](https://github.com/cgfixit/CG-agent-harness/actions/workflows/bundle.yml)
 
-**An affordable, secure research agent loop on your own machine.** One loopback-only Rust service researches with a local model; cloud calls are optional, output-capped; reads follow your URL rules or admin search listings.
+**An affordable, secure research agent loop on your own machine.** A loopback-only Rust service runs local-model research. Optional cloud calls have output caps. URL rules and admin search listings govern reads.
 
-[![Console chat with token counts](docs/screenshots/console-chat-2026-10-30.png)](docs/screenshots/console-chat-2026-10-30.png)
+[![Browser task result](docs/screenshots/demo/browser-use-cgfixit-2026-12-08.png)](docs/screenshots/demo/browser-use-cgfixit-2026-12-08.png)
 
-[60-second demo](docs/screenshots/demo/CG-Agent-Harness-60-second-demo.mp4)
+[Watch the demo (3:58)](docs/screenshots/demo/CG-Agent-Harness-Demo.mp4)
 
 ## What you can do
 
