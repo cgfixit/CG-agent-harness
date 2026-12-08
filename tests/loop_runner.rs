@@ -691,9 +691,10 @@ async fn unbounded_reload_warns_only_on_transition_and_preserves_config() {
     let model = start_mock_model().await;
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
     let mut raw = s.state.cfg.raw.clone();
-    // Missing keys keep the legacy zero fallback, including after reload.
+    // Missing keys get the shipped finite budgets, also after a reload (#1225);
+    // only an explicit 0 for both is unbounded, and only that transition warns.
     for (turns, tokens, expected, warnings) in [
-        (None, None, true, 1),
+        (None, None, false, 0),
         (Some(0), Some(0), true, 1),
         (Some(1), Some(0), false, 1),
         (Some(0), Some(1), false, 1),
