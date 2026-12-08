@@ -59,7 +59,7 @@ and 2,000,000 bytes and returns at most 16 hits, two per session. Memory
 holds at most 32 owners' indexes; clearing history or deleting the account
 drops that owner's. A session or account switch discards stale results.
 **Export .md** writes private Markdown under `exports/` with attachment
-metadata only. Both are owner-scoped.
+metadata only, keeping each message's trailing newlines. Both are owner-scoped.
 
 ### 7.2 Default soul, effective prompt and persona editing
 
