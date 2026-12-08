@@ -25,14 +25,19 @@ to exclude web tools/context or `fetch` for reads without search.
 Bare `/loop` defaults to three turns. Text sets a goal. Auto starts after
 five seconds. The last turn requests a complete answer.
 A goal change, a repeated reply, the turn or completion-token cap
-(compaction summaries count) or `loop.max_failures` consecutive failed
+or `loop.max_failures` consecutive failed
 turns (including turns whose web reads all failed) end a run.
+The reply displays its own token use. The run also charges compaction summaries.
+Server runs count known completion tokens even when a turn fails or is stopped mid-turn.
 A final non-empty `GOAL_DONE` line signals model-reported completion.
 At `web.run_limits`, the server requests a tools-off answer within the remaining caps.
 Opt-in publication corrections also finish at their [completion reserve](WEB_DECISION_ROUTER.md#budgets-and-verification) or after `GOAL_DONE` with retained passages.
 Tuned replies obey the chat reply cap. Two explicit zero caps warn; a
 missing key uses the shipped cap.
 See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
+
+An unattended browser loop retries a rate-limited turn once within five
+minutes. If the browser resumes after that deadline, the loop stops.
 
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist run state under `loops/` and recheck the owner per turn;

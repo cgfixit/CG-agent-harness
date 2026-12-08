@@ -5448,22 +5448,28 @@ async function sendChat(text, asLoop, extra) {
     const rateWait = waiting && (code === 'LOOP_RATE_LIMIT' || code === 'RATE_LIMIT') && wait > 0 && wait <= LOOP_RETRY_CAP_SEC && waiting.auto;
     const tuneWait = waiting && code === 'CHAT_BUSY' && e.details && e.details.busy === MODEL_TUNE_OWNER;
     if (rateWait || tuneWait) {
+      const retryCapMs = LOOP_RETRY_CAP_SEC * 1000;
+      const retryUntil = Date.now() + retryCapMs;
+      // A steady clock covers wall-clock rollback. The wall clock also counts system sleep.
+      const elapsedUntil = performance.now() + retryCapMs;
+      let ready = true;
       if (rateWait) {
         sys('rate limited (' + code + ') — waiting ' + wait + 's then retrying this turn; /loop stop ends the wait');
         await sleepUnlessStopped(wait * 1000, waiting);
       } else {
         sys('the model speed is being measured — this turn starts by itself when that ends; /loop stop ends the wait');
         refreshStatus();
-        const over = await measurementOver(Date.now() + LOOP_RETRY_CAP_SEC * 1000, waiting, revision);
-        if (revision !== sessionRevision || loopState !== waiting || waiting.stop) return null;
-        refreshStatus();
-        if (!over) {
-          showError(e);
-          stopLoop('loop stopped — the model speed measurement was still running after ' + LOOP_RETRY_CAP_SEC + ' s; /loop to retry');
-          return null;
-        }
+        ready = await measurementOver(retryUntil, waiting, revision);
       }
       if (revision !== sessionRevision || loopState !== waiting || waiting.stop) return null;
+      if (tuneWait) refreshStatus();
+      if (!ready || Date.now() > retryUntil || performance.now() > elapsedUntil) {
+        showError(e);
+        const expired = rateWait ? 'the rate-limit retry window expired'
+          : 'the model speed measurement was still running after ' + LOOP_RETRY_CAP_SEC + ' s';
+        stopLoop('loop stopped — ' + expired + '; /loop to retry');
+        return null;
+      }
       try {
         const retry = await api('/api/chat', 'POST', body, undefined, onDelta);
         if (revision !== sessionRevision) return null;

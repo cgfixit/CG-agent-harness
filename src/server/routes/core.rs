@@ -1050,6 +1050,22 @@ pub(crate) struct LoopTurn<'a> {
     pub stop: &'a tokio_util::sync::CancellationToken,
 }
 
+/// A provider may report a partial completion count on failure; a multi-call
+/// turn can supply a more complete subtotal. A pre-inference refusal costs zero.
+fn known_error_completion(error: &ApiError) -> u64 {
+    error.details["known_completion_tokens"]
+        .as_u64()
+        .or_else(|| error.details["completion_tokens"].as_u64())
+        .unwrap_or(0)
+}
+
+pub(crate) fn turn_completion(result: &ApiResult<Json<Value>>) -> u64 {
+    match result {
+        Ok(Json(reply)) => reply["known_completion_tokens"].as_u64().unwrap_or(0),
+        Err(error) => known_error_completion(error),
+    }
+}
+
 pub(crate) async fn chat_inner(
     state: Arc<AppState>,
     peer: SocketAddr,
@@ -2060,9 +2076,10 @@ pub(crate) async fn chat_inner(
         }
     }
 
+    let known_completion_tokens = reply.completion_tokens.saturating_add(summary_completion_tokens);
     let usage = TokenTally {
         prompt_tokens: reply.prompt_tokens.saturating_add(summary_prompt_tokens),
-        completion_tokens: reply.completion_tokens.saturating_add(summary_completion_tokens),
+        completion_tokens: known_completion_tokens,
         exchanges: 0,
     };
     let prompt_skills = selected_skills
@@ -2343,7 +2360,7 @@ pub(crate) async fn chat_inner(
         "usage": {"prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens},
         // What a loop budget charges: the reply plus this turn's compaction
         // summary, as the tally and the error path's field of the same name count.
-        "known_completion_tokens": reply.completion_tokens.saturating_add(summary_completion_tokens),
+        "known_completion_tokens": known_completion_tokens,
         "tally": updated.tally.to_json(),
         "episode": episode,
         "memory_suggestion": memory_suggestion,
@@ -2377,11 +2394,8 @@ pub(crate) async fn chat_inner(
     };
     result.map_err(|mut error: ApiError| {
         // Loop limits use known subtotals even when the complete usage is unknown.
-        let completion = error.details["known_completion_tokens"]
-            .as_u64()
-            .or_else(|| error.details["completion_tokens"].as_u64())
-            .unwrap_or(0);
-        error.details["known_completion_tokens"] = json!(completion.saturating_add(summary_completion_tokens));
+        error.details["known_completion_tokens"] =
+            json!(known_error_completion(&error).saturating_add(summary_completion_tokens));
         error
     })
 }

@@ -14,7 +14,7 @@
 | Capability | What it provides | Fresh home |
 |---|---|---|
 | **Web research** | Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and [opt-in chat and restored-passage capture](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation). Paid providers have daily caps. | On; one seeded Google rule. |
-| **Goal loops** | `/goal` and `/loop` outlive the tab; the last counted turn asks for its best answer. | 200 turns, 200,000 tokens, five failures; local only. |
+| **Goal loops** | Eligible [server runs](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation) outlive the tab. The last counted turn asks for its best answer. | 200 turns, 200,000 tokens, five failures; local only. |
 | **Memory** | Pinned and [uploaded notes](docs/CONSOLE.md#text-file-attachments-and-prompt-preview), account-private facts. | On; proposals need review. |
 | **Local chat** | Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models (tags or aliases). | Ollama on loopback. |
 | **Browser tasks** | `/browse <site> <task>` drives sandboxed Chrome on named sites only, never types passwords, and sends an approved held non-GET/HEAD request once. | On for administrators. |
@@ -24,7 +24,7 @@
 
 ## The research loop
 
-Code owns permission, budgets and deadlines; the model picks searches, pages and conclusions.
+Models choose searches, pages and conclusions within permissions, budgets and deadlines.
 
 ```mermaid
 flowchart TD
@@ -42,7 +42,7 @@ flowchart TD
     K -->|references survive compaction| A
 ```
 
-`all` is the default. The digest proves provenance, not support; `GOAL_DONE` is model advice ([#772](https://github.com/cgfixit/CG-agent-harness/issues/772)).
+`all` is the default. Digests establish provenance. Opt-in revision citations follow fact IDs. `GOAL_DONE` is advisory ([#772](https://github.com/cgfixit/CG-agent-harness/issues/772)).
 
 ## Design invariants
 
@@ -100,7 +100,9 @@ Open `https://127.0.0.1:8790/` and trust the [local certificate](docs/SECURE_RES
 
 ## Commands and docs
 
-CLI (`--help` each): `serve`, `account`, `web`, `tls`, `mcp-key`, `netconnect`; console: [slash reference](docs/CONSOLE.md#78-slash-command-quick-reference). First launch seeds `config.yaml` from [the defaults](assets/config.default.yaml); edit, then restart or **Reload limits** ([reloadable](docs/INSTALL.md#reload-limits-without-a-restart)). [docs/README.md](docs/README.md) indexes the guides; contributors read [AGENTS.md](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
+`--help` covers `serve`, `account`, `web`, `tls`, `mcp-key` and `netconnect`. See [console commands](docs/CONSOLE.md#78-slash-command-quick-reference). [Loop budgets include compaction summaries](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation).
+
+[Defaults](assets/config.default.yaml) seed new `config.yaml` files. After edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). See [guides](docs/README.md) and [contributor instructions](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
 
 ## License
 

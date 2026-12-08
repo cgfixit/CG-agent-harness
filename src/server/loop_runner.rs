@@ -25,7 +25,7 @@ use crate::common::auth_store::OwnerLapse;
 use crate::common::authz::Capability;
 use crate::common::errors::{HarnessError, Result};
 use crate::server::config_reload::LoopLimits;
-use crate::server::routes::core::{chat_inner, LoopTurn};
+use crate::server::routes::core::{chat_inner, turn_completion, LoopTurn};
 use crate::server::schemas::ChatRequest;
 
 /// Mirror of the console `LOOP_GOAL_REMINDER_CHARS`: the goal restated next to
@@ -918,6 +918,10 @@ async fn run_turns(
             stop: &cancel,
         };
         let result = chat_inner(state.clone(), peer, user, req, None, Some(loop_turn)).await;
+        run.stats.total_completion_tokens = run
+            .stats
+            .total_completion_tokens
+            .saturating_add(turn_completion(&result));
         let web_spent = state.loops.pending_web_synthesis(&run_id);
         let mut terminal: Option<(LoopRunState, String)> = None;
         // What a pass that does not end the run waits before the next one, and
@@ -940,12 +944,9 @@ async fn run_turns(
                     "tally": value["tally"],
                     "web_tools": value["web_tools"],
                 }));
-                // The reply and its compaction summary, as a failed turn is charged.
-                let completion = value["known_completion_tokens"].as_u64().unwrap_or(0);
                 let web_events: Vec<Value> = value["web_tools"].as_array().cloned().unwrap_or_default();
                 busy_retries = 0;
                 run.stats.turns_completed += 1;
-                run.stats.total_completion_tokens = run.stats.total_completion_tokens.saturating_add(completion);
                 run.stats.consecutive_failures = 0;
                 failure_streak_started = None;
                 // A retried turn's note (failed, paced) ends with the retry.
@@ -996,10 +997,6 @@ async fn run_turns(
             // generated still counts. A turn that failed some other way while
             // the stop arrived keeps its failure, below.
             Err(error) if cancel.is_cancelled() && error.code == "WEB_CANCELLED" => {
-                run.stats.total_completion_tokens = run
-                    .stats
-                    .total_completion_tokens
-                    .saturating_add(known_completion(&error));
                 terminal = Some((LoopRunState::Stopped, "stopped by operator".into()));
             }
             // Another generation took the model between the wait above and
@@ -1037,11 +1034,6 @@ async fn run_turns(
             }
             Err(error) => {
                 busy_retries = 0;
-                // Failed inference still spends tokens; missing usage contributes no known count.
-                run.stats.total_completion_tokens = run
-                    .stats
-                    .total_completion_tokens
-                    .saturating_add(known_completion(&error));
                 run.stats.consecutive_failures += 1;
                 let streak = failure_streak_started
                     .get_or_insert_with(tokio::time::Instant::now)
@@ -1105,14 +1097,6 @@ async fn run_turns(
         finish(&state, &run_id, run, final_state, reason, &events, &dir).await;
         return;
     }
-}
-
-/// Completion tokens a turn that ended in an error is known to have generated.
-fn known_completion(error: &crate::server::errors::ApiError) -> u64 {
-    error.details["known_completion_tokens"]
-        .as_u64()
-        .or_else(|| error.details["completion_tokens"].as_u64())
-        .unwrap_or(0)
 }
 
 async fn finish(

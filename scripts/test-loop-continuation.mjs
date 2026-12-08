@@ -108,7 +108,9 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
    AbortController,awaitStyleWrites:async()=>{},user(){},agent(){},releaseSendGate(){},apiRetryDelay:()=>0,modelEndpoint:()=>'',
    finishChat:async r=>r.reply};
   box.Date={now:()=>box.clock};
-  box.sleepMs=async ms=>{box.clock+=ms;};
+  box.elapsed=0;
+  box.performance={now:()=>box.elapsed};
+  box.sleepMs=async ms=>{box.clock+=ms;box.elapsed+=ms;};
   box.sys=m=>{box.notices.push(m);};
   box.showError=e=>{box.errors.push(e.code);};
   box.refreshStatus=()=>{box.refreshes++;};
@@ -174,8 +176,33 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
  assert.equal(await ordinary.sendChat('hello',false),null);assert.equal(ordinary.posts,1,'ordinary chat still refuses busy at once');
  assert.equal(ordinary.polls,0);assert.deepEqual(ordinary.stops,[]);assert.deepEqual(ordinary.errors,['CHAT_BUSY']);assert.ok(ordinary.loopState);
  // The rate-limit wait keeps its rule: unattended loops wait, attended loops stop.
- const rated=waitFixture(true,box=>{if(box.posts===1)throw refusal('LOOP_RATE_LIMIT',{},2);return {reply:'after the window'};},()=>({}));
- assert.equal(await rated.sendChat('turn',true),'after the window');assert.equal(rated.clock,2000);assert.equal(rated.polls,0);
+ const rateLimitedOnce = (code, wait) => box => {
+  if (box.posts === 1) throw refusal(code, {}, wait);
+  return {reply:'after the window'};
+ };
+ const rated = waitFixture(true, rateLimitedOnce('LOOP_RATE_LIMIT', 2), () => ({}));
+ assert.equal(await rated.sendChat('turn', true), 'after the window');
+ assert.equal(rated.clock, 2000);
+ assert.equal(rated.posts, 2);
+ assert.equal(rated.polls, 0);
+ const atCap = waitFixture(true, rateLimitedOnce('LOOP_RATE_LIMIT', rated.limits.cap), () => ({}));
+ assert.equal(await atCap.sendChat('turn', true), 'after the window', 'exactly the advertised maximum is eligible');
+ assert.equal(atCap.posts, 2);
+ for (const code of ['LOOP_RATE_LIMIT', 'RATE_LIMIT']) {
+  const late = waitFixture(true, rateLimitedOnce(code, 2), () => ({}));
+  late.sleepMs = async ms => { late.clock += ms + 3600 * 1000; };
+  assert.equal(await late.sendChat('turn', true), null, 'the expired turn ends without a reply');
+  assert.equal(late.posts, 1, 'an expired rate-limit wait sends no retry');
+  assert.deepEqual(late.errors, [code]);
+  assert.match(late.stops[0], /rate-limit retry window expired/);
+ }
+ const clockRollback = waitFixture(true, rateLimitedOnce('LOOP_RATE_LIMIT', 2), () => ({}));
+ clockRollback.sleepMs = async ms => {
+  clockRollback.clock += ms;
+  clockRollback.elapsed += ms + 3600 * 1000;
+ };
+ assert.equal(await clockRollback.sendChat('turn', true), null, 'wall-clock rollback cannot extend the elapsed cap');
+ assert.equal(clockRollback.posts, 1);
  const attendedRate=waitFixture(false,()=>{throw refusal('LOOP_RATE_LIMIT',{},2);},()=>({}));
  assert.equal(await attendedRate.sendChat('turn',true),null);assert.equal(attendedRate.posts,1);assert.deepEqual(attendedRate.stops,['loop stopped — LOOP_RATE_LIMIT']);
  const copy=held=>held.errorCopy;
