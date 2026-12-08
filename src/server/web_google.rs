@@ -47,6 +47,75 @@ fn blocked() -> crate::common::errors::HarnessError {
     error("WEB_GOOGLE_BLOCKED", "Public Google refused or redirected the request.")
 }
 
+/// The `details` key of a public Google policy refusal: its remedy, naming no
+/// key, which a keyed hop's failure repeats when the fallback is refused.
+const GOOGLE_REMEDY: &str = "public_google_remedy";
+
+/// Why the URL policy permits none of the public Google search URLs (#1311).
+/// A blocked rule wins over every allow rule (`Policy::permits`), so an allow
+/// pattern is offered only for a candidate no blocked rule covers.
+#[derive(Debug, PartialEq, Eq)]
+struct GoogleRefusal {
+    /// Origins of the candidates a blocked rule covers, in candidate order.
+    blocked: Vec<String>,
+    /// The allow pattern for the first candidate no blocked rule covers.
+    allow: Option<String>,
+    /// An allowlist with no rules (`Policy::refuses_all`).
+    empty: bool,
+}
+
+impl GoogleRefusal {
+    fn of(policy: &super::web_policy::Policy, candidates: &[url::Url]) -> Self {
+        let (blocked, open): (Vec<&url::Url>, Vec<&url::Url>) = candidates.iter().partition(|url| policy.blocks(url));
+        Self {
+            blocked: blocked.iter().map(|url| url.origin().ascii_serialization()).collect(),
+            allow: open
+                .first()
+                .map(|url| format!("{}/*", url.origin().ascii_serialization())),
+            empty: policy.refuses_all(),
+        }
+    }
+
+    /// The one step that would permit public Google search.
+    fn remedy(&self) -> String {
+        let blocked = self.blocked.join(" and ");
+        match &self.allow {
+            Some(allow) if self.blocked.is_empty() => format!("/web allow {allow} permits it."),
+            Some(allow) => format!(
+                "a blocked rule covers public Google search on {blocked}, and an allow rule cannot override it; /web allow {allow} permits it."
+            ),
+            None => format!(
+                "a blocked rule covers public Google search on {blocked}, and a block wins over every allow rule. /web status lists blocked rules; an administrator can remove one with /web unblock."
+            ),
+        }
+    }
+
+    /// The search's refusal. `key_unset` is keyless `auto`, the one mode that
+    /// read the SerpAPI key and found none; no other mode's text names a key.
+    fn error(&self, key_unset: bool) -> crate::common::errors::HarnessError {
+        let remedy = self.remedy();
+        let failure = match (self.empty && self.blocked.is_empty(), key_unset) {
+            (true, true) => error(
+                "WEB_ALLOWLIST_EMPTY",
+                "no SerpAPI key is configured and no URL rule permits public Google; add a SerpAPI key in API Keys (no URL rule needed) or /web allow https://www.google.com/*",
+            ),
+            (true, false) => crate::common::errors::HarnessError::new(
+                "WEB_ALLOWLIST_EMPTY",
+                format!("No URL rule permits public Google; {remedy}"),
+            ),
+            (false, _) if self.blocked.is_empty() => error(
+                "WEB_GOOGLE_PERMISSION",
+                "Public Google needs a URL rule for the exact search URL or a pattern such as https://www.google.com/*.",
+            ),
+            (false, _) => crate::common::errors::HarnessError::new(
+                "WEB_GOOGLE_PERMISSION",
+                format!("Public Google search is refused: {remedy}"),
+            ),
+        };
+        failure.with_details(json!({ GOOGLE_REMEDY: remedy }))
+    }
+}
+
 /// A provider paused after it refused us, and why.
 #[derive(Debug, Clone)]
 pub(super) struct Pause {
@@ -515,6 +584,26 @@ fn split_leading_date(text: &str) -> (Option<String>, &str) {
 }
 
 impl WebTool {
+    /// The public Google search URLs a keyless search tries, in order.
+    fn public_google_bases(&self) -> Vec<url::Url> {
+        match self.public_search_fixture() {
+            Some(fixture) => vec![fixture],
+            None => ["https://www.google.com/search", "https://google.com/search"]
+                .into_iter()
+                .map(|base| url::Url::parse(base).unwrap())
+                .collect(),
+        }
+    }
+
+    /// `/web status`'s view of public Google under `policy`: the origins a
+    /// blocked rule covers, and the allow pattern for the first one none does
+    /// (#1311). The console words its setup advice from this, so it never
+    /// offers an allow rule that a block would override.
+    pub(super) fn public_google_status(&self, policy: &super::web_policy::Policy) -> Value {
+        let refusal = GoogleRefusal::of(policy, &self.public_google_bases());
+        json!({"blocked": refusal.blocked, "allow": refusal.allow})
+    }
+
     /// Read the saved SerpAPI key on demand. An explicit process environment still wins
     /// unless this process loaded the saved value itself (`search_key_from_file`).
     pub(super) fn search_key(&self) -> Result<String> {
@@ -829,11 +918,17 @@ impl WebTool {
                             matches!(failure.code.as_str(), "WEB_ALLOWLIST_EMPTY" | "WEB_GOOGLE_PERMISSION");
                         let fell_back = hop == Hop::GooglePublic && policy_refused && keyed_failure.is_some();
                         if fell_back {
+                            // `GoogleRefusal::error` names the remedy that applies:
+                            // an allow rule, or the block list when a block wins.
+                            let remedy = failure.details[GOOGLE_REMEDY].as_str().map(str::to_owned);
                             failure = keyed_failure.take().expect("checked above");
-                            failure.message.push_str(
-                                " The URL policy permits no public Google fallback; \
-                                 /web allow https://www.google.com/* permits it.",
-                            );
+                            failure
+                                .message
+                                .push_str(" The URL policy permits no public Google fallback");
+                            match remedy {
+                                Some(remedy) => failure.message.push_str(&format!("; {remedy}")),
+                                None => failure.message.push('.'),
+                            }
                         }
                         if fell_back
                             || hop == Hop::GooglePublic
@@ -883,43 +978,35 @@ impl WebTool {
         // Provider listings require web/account authority, not page-content permission.
         // Public Google is a page fetch and retains the original URL policy checks.
         let policy = if key.is_empty() {
-            Some(self.require_enabled(enabled).map_err(|e| {
-                if e.code == "WEB_ALLOWLIST_EMPTY" {
-                    error(
-                        "WEB_ALLOWLIST_EMPTY",
-                        "no SerpAPI key is configured and no URL rule permits public Google; add a SerpAPI key in API Keys (no URL rule needed) or /web allow https://www.google.com/*",
-                    )
-                } else {
-                    e
-                }
-            })?)
+            Some(self.enabled_policy(enabled)?)
         } else {
             None
         };
-        let bases = match self.public_search_fixture() {
-            Some(fixture) => vec![fixture],
-            None => ["https://www.google.com/search", "https://google.com/search"]
-                .into_iter()
-                .map(|base| url::Url::parse(base).unwrap())
-                .collect(),
-        };
-        let target = bases
+        let candidates: Vec<url::Url> = self
+            .public_google_bases()
             .into_iter()
-            .find_map(|mut url| {
+            .map(|mut url| {
                 url.query_pairs_mut()
                     .append_pair("q", query)
                     .append_pair("num", &count.to_string());
-                match &policy {
-                    Some(policy) => policy.authorize(url.as_str(), None).ok(),
-                    None => Some(url),
-                }
+                url
             })
-            .ok_or_else(|| {
-                error(
-                    "WEB_GOOGLE_PERMISSION",
-                    "Public Google needs a URL rule for the exact search URL or a pattern such as https://www.google.com/*.",
-                )
-            })?;
+            .collect();
+        let target = match &policy {
+            None => candidates.first().cloned(),
+            Some(policy) if policy.refuses_all() => None,
+            Some(policy) => candidates
+                .iter()
+                .find_map(|url| policy.authorize(url.as_str(), None).ok()),
+        };
+        let target = match (target, &policy) {
+            (Some(target), _) => target,
+            // Only keyless `auto` read the SerpAPI key and found none.
+            (None, Some(policy)) => {
+                return Err(GoogleRefusal::of(policy, &candidates).error(expected_key.as_deref() == Some("")))
+            }
+            (None, None) => return Err(error("WEB_SEARCH_PROVIDER", "no search provider is available")),
+        };
         let provider = if key.trim().is_empty() {
             "google-public"
         } else {
@@ -1960,6 +2047,189 @@ mod tests {
             "one key hint is enough: {}",
             failure.message
         );
+    }
+
+    /// #1311: which Google candidates a blocked rule covers decides the remedy.
+    /// A blocked candidate is never offered an allow rule, since a block wins
+    /// over every allow; one that only lacks a rule is, by its own origin.
+    /// Only keyless `auto` names a key. Builds no request.
+    #[tokio::test]
+    async fn a_google_refusal_offers_only_a_remedy_that_applies() {
+        let serp = chain::serpapi().await;
+        let chain = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, None).await;
+        let candidates: Vec<url::Url> = [
+            "https://www.google.com/search?q=weather&num=5",
+            "https://google.com/search?q=weather&num=5",
+        ]
+        .iter()
+        .map(|raw| url::Url::parse(raw).unwrap())
+        .collect();
+        let refusal = || GoogleRefusal::of(&chain.web.enabled_policy(true).unwrap(), &candidates);
+        let block = |pattern: &str| chain.web.block_rules(&[pattern.to_string()], true).unwrap();
+        let unblock = |pattern: &str| chain.web.unblock(pattern, true).unwrap();
+        let www = "https://www.google.com".to_string();
+        let apex = "https://google.com".to_string();
+
+        // Another site's rule, none for Google: the allow advice is unchanged.
+        chain.web.allow("https://www.example.org/*", true).unwrap();
+        chain.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        let missing = refusal();
+        assert_eq!(missing.blocked, Vec::<String>::new());
+        assert_eq!(missing.allow.as_deref(), Some("https://www.google.com/*"));
+        let failure = missing.error(false);
+        assert_eq!(failure.code, "WEB_GOOGLE_PERMISSION");
+        assert!(
+            failure.message.contains("https://www.google.com/*"),
+            "{}",
+            failure.message
+        );
+
+        // www blocked, the apex only unruled: the allow rule names the apex.
+        block("https://www.google.com/*");
+        let one = refusal();
+        assert_eq!(
+            (one.blocked.clone(), one.allow.as_deref()),
+            (vec![www.clone()], Some("https://google.com/*"))
+        );
+        let failure = one.error(false);
+        assert_eq!(failure.code, "WEB_GOOGLE_PERMISSION");
+        assert!(
+            failure.message.contains("/web allow https://google.com/* permits it"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            !failure.message.contains("/web allow https://www.google.com/*"),
+            "{}",
+            failure.message
+        );
+        unblock("https://www.google.com/*");
+
+        // The issue's bare-host block covers both: no allow rule is offered.
+        block("https://google.com");
+        let both = refusal();
+        assert_eq!((both.blocked.clone(), both.allow.clone()), (vec![www, apex], None));
+        for key_unset in [true, false] {
+            let failure = both.error(key_unset);
+            assert_eq!(failure.code, "WEB_GOOGLE_PERMISSION");
+            for part in ["block wins over every allow rule", "/web status", "/web unblock"] {
+                assert!(failure.message.contains(part), "{}", failure.message);
+            }
+            assert!(!failure.message.contains("/web allow"), "{}", failure.message);
+            assert!(!failure.message.contains("key"), "{}", failure.message);
+            assert_eq!(failure.details[GOOGLE_REMEDY].as_str(), Some(both.remedy().as_str()));
+        }
+
+        // An empty allowlist with Google blocked: the block is the refusal.
+        chain.web.deny("https://www.example.org/*", true).unwrap();
+        assert!(refusal().empty);
+        assert_eq!(refusal().error(true).code, "WEB_GOOGLE_PERMISSION");
+
+        // An empty allowlist, nothing blocked: keyless `auto` keeps its key
+        // advice; any other mode names no key it did not read.
+        unblock("https://google.com");
+        let keyless = refusal().error(true);
+        assert_eq!(keyless.code, "WEB_ALLOWLIST_EMPTY");
+        assert!(
+            keyless.message.contains("no SerpAPI key is configured"),
+            "{}",
+            keyless.message
+        );
+        let other = refusal().error(false);
+        assert_eq!(other.code, "WEB_ALLOWLIST_EMPTY");
+        assert_eq!(
+            other.message,
+            "No URL rule permits public Google; /web allow https://www.google.com/* permits it."
+        );
+    }
+
+    /// `/web status` names the Google hosts a blocked rule covers and the
+    /// allow pattern that would still work, from the same `GoogleRefusal` a
+    /// search uses, so the console never offers an allow rule a block wins over.
+    #[tokio::test]
+    async fn web_status_names_the_google_hosts_a_block_covers() {
+        let serp = chain::serpapi().await;
+        let chain = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, None).await;
+        let google = |chain: &chain::Chain| chain.web.status(true, "owner").unwrap()["public_google"].clone();
+        assert_eq!(
+            google(&chain),
+            json!({"blocked": [], "allow": "https://www.google.com/*"})
+        );
+        chain
+            .web
+            .block_rules(&["https://www.google.com/*".into()], true)
+            .unwrap();
+        assert_eq!(
+            google(&chain),
+            json!({"blocked": ["https://www.google.com"], "allow": "https://google.com/*"})
+        );
+        chain.web.unblock("https://www.google.com/*", true).unwrap();
+        chain.web.block_rules(&["https://google.com".into()], true).unwrap();
+        assert_eq!(
+            google(&chain),
+            json!({"blocked": ["https://www.google.com", "https://google.com"], "allow": null})
+        );
+    }
+
+    /// #1311 acceptance: forced public Google with its host blocked refuses
+    /// before any request. It points to the block list and never to an allow
+    /// rule or a key, since this mode reads no saved key. Adding the allow rule
+    /// again changes nothing, and an empty allowlist names no key either.
+    #[tokio::test]
+    async fn forced_public_google_names_the_block_and_no_key() {
+        let serp = chain::serpapi().await;
+        let google = chain::google().await;
+        let yaml = "web: {request_seconds: 10, search: {provider: google-public}}";
+        let chain = chain::Chain::new(yaml, "good", &serp, Some(&google)).await;
+        let fixture = "http://google.fixture/*"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+        chain.web.block_rules(&[fixture.to_string()], true).unwrap();
+        for _ in 0..2 {
+            let failure = chain.search("weather").await.unwrap_err();
+            assert_eq!(failure.code, "WEB_GOOGLE_PERMISSION", "{}", failure.message);
+            assert!(failure.message.contains("/web unblock"), "{}", failure.message);
+            assert!(!failure.message.contains("/web allow"), "{}", failure.message);
+            assert!(!failure.message.contains("key"), "{}", failure.message);
+            chain.web.allow(fixture, true).unwrap();
+        }
+
+        chain.web.unblock(fixture, true).unwrap();
+        chain.web.deny(fixture, true).unwrap();
+        chain.web.deny(crate::common::home::SEEDED_WEB_RULE, true).unwrap();
+        let failure = chain.search("weather").await.unwrap_err();
+        assert_eq!(failure.code, "WEB_ALLOWLIST_EMPTY", "{}", failure.message);
+        let remedy = format!("/web allow {fixture} permits it.");
+        assert!(failure.message.ends_with(&remedy), "{}", failure.message);
+        assert!(!failure.message.contains("SerpAPI"), "{}", failure.message);
+        assert_eq!(google.hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(serp.hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// #1311 on #1306's path: a keyed failure whose public fallback is blocked
+    /// keeps its own code and says the block, not an allow rule that cannot
+    /// win over it. A server /loop still treats the spent day as transient.
+    #[tokio::test]
+    async fn a_keyed_fallback_to_a_blocked_google_names_the_block() {
+        let serp = chain::serpapi().await;
+        let yaml = "web: {request_seconds: 10, search: {provider: auto, fallback_to_public_google: true, \
+                    serpapi_units_per_day: 1}}";
+        let chain = chain::Chain::new(yaml, "good", &serp, None).await;
+        chain.web.block_rules(&["https://google.com".into()], true).unwrap();
+        assert_eq!(chain.search("one").await.unwrap()["provider"], "google-serpapi");
+        let failure = chain.search("two").await.unwrap_err();
+        assert_eq!(failure.code, "WEB_SEARCH_DAILY_CAP", "{}", failure.message);
+        assert!(
+            failure.message.contains(
+                "The URL policy permits no public Google fallback; a blocked rule covers public Google search \
+                 on https://www.google.com and https://google.com"
+            ),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.message.contains("/web allow"), "{}", failure.message);
+        assert!(!failure.message.contains("no SerpAPI key"), "{}", failure.message);
+        let event = json!({"tool": "web_search", "ok": false, "code": failure.code});
+        assert_eq!(super::super::loop_runner::loop_blocking_web_code(&[event]), None);
+        assert_eq!(serp.hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

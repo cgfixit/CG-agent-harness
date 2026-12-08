@@ -29,7 +29,10 @@ Public Google has a three-second pacing floor. Challenge/block cooldown
 ships 600 seconds; paid quota cooldown defaults to the next clock hour.
 `WEB_SEARCH_COOLDOWN` sends nothing. Public Google refusals show capped
 providers and UTC resets; after a keyed failure, URL-policy refusals
-return it. Audit records fallback hops and SerpAPI bursts.
+return it. A URL-policy refusal names only a remedy that works: a block
+beats any allow rule, so a blocked Google host points to `/web unblock`.
+`google-public` advice never offers a key. Audit records fallback hops and
+SerpAPI bursts.
 
 Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-only
 ceilings per home and UTC day ship at 30 Tavily credits, 8 SerpAPI searches and 30
