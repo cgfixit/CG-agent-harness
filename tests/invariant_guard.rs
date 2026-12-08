@@ -3071,6 +3071,27 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     (".claude/skills/fable-protocol/SKILL.md", Agent, 740),
     (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 500),
     (".claude/skills/verification-specialist/SKILL.md", Agent, 550),
+    // why: Linux loopback verification skill (2026-12-08). Replaces the Mac-only
+    // .cursor skill #1314 deleted. 940 words, cap 1000.
+    (".claude/skills/verify-cg-agent-harness/SKILL.md", Agent, 1_000),
+    // why: account sign-in journey for that skill. 461 words, cap 500.
+    (".claude/skills/verify-cg-agent-harness/features/account.md", Agent, 500),
+    // why: loopback console journey for that skill. 355 words, cap 400.
+    (".claude/skills/verify-cg-agent-harness/features/console.md", Agent, 400),
+    // why: signed Mac app journey, marked unverified on Linux. 296 words, cap 340.
+    (".claude/skills/verify-cg-agent-harness/features/native.md", Agent, 340),
+    // why: netconnect status journey for that skill. 248 words, cap 280.
+    (
+        ".claude/skills/verify-cg-agent-harness/features/netconnect.md",
+        Agent,
+        280,
+    ),
+    // why: web URL check journey for that skill. 299 words, cap 340.
+    (
+        ".claude/skills/verify-cg-agent-harness/features/web-check.md",
+        Agent,
+        340,
+    ),
     (".codex/skills/cgagentharness-config-guard/SKILL.md", Agent, 300),
     (".codex/skills/cgagentharness-gotchas/SKILL.md", Agent, 390),
     (".codex/skills/cgagentharness-invariant-guard/SKILL.md", Agent, 370),
@@ -3359,7 +3380,9 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
 // The Codex guidance refresh removed 1,613 Agent words. Preserve the group's headroom.
 // why: operator-approved (2026-11-25) +200 Guide words with the docs/SECURE_RESEARCH.md row raise (1190 to 1390); Guide was at 23,459 of 23,500.
 // why: Christopher Grady (2026-12-01) raised the Guide group cap from 23_700 to 24_000 rather than trim the 7 words over it (measured 23_707).
-const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 24_000), (Evidence, 500), (Agent, 20_297)];
+// why: the verify-cg-agent-harness skill (2026-12-08) put Agent at about 21,400 words.
+// 21,500 is the next 500 above that total. The old 20,297 cap could not hold the new files.
+const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 24_000), (Evidence, 500), (Agent, 21_500)];
 
 /// A group cap this far above its words fails too, so a deletion locks in
 /// instead of leaving room to regrow.

@@ -36,3 +36,7 @@ and procedures can differ. Claude-only entries are marked.
   Claude-only.** Fake-model console smoke run via `scripts/`.
 - [`verification-specialist/`](verification-specialist/SKILL.md): try to break a
   supplied change without modifying the tree.
+- [`verify-cg-agent-harness/`](verify-cg-agent-harness/SKILL.md): drive account
+  sign-in, the loopback console, a web URL check, and netconnect status from an
+  empty home. The signed Mac app is unverified on Linux. Links the verify,
+  release, and run skills instead of copying them.
