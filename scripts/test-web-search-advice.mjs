@@ -60,7 +60,7 @@ assert.equal((await readiness(SERPAPI)).value, 'search only');
 // public_google view (web_google.rs public_google_status) and never offer an
 // allow rule for a blocked host.
 const WWW = 'https://www.google.com', APEX = 'https://google.com';
-const both = {blocked:[WWW, APEX], allow:null}, one = {blocked:[WWW], allow:APEX + '/*'};
+const both = {permitted:false, blocked:[WWW, APEX], allow:null}, one = {permitted:false, blocked:[WWW], allow:APEX + '/*'};
 const rowWith = (label, google) => {
   tables.length = 0;
   context.renderWebStatus({search_provider:label, mode:'allowlist', allowlist:[], blocked:[], limits:{}, public_google:google});
@@ -86,4 +86,28 @@ for (const label of [AUTO_PUBLIC, FORCED]) {
   assert.ok(!detail.includes('/web allow https://www.google.com/*'), detail);
 }
 assert.ok(!/SerpAPI/.test(await chipWith(FORCED, both)), 'forced public Google offers no key');
+// A rule that already permits public Google (a fresh home seeds
+// https://www.google.com/*) is never asked for again, and a chip with URL rules
+// says search is on only when public Google search is actually permitted.
+const open = {permitted:true, blocked:[], allow:WWW + '/*'}, refused = {permitted:false, blocked:[], allow:WWW + '/*'};
+assert.equal(rowWith(AUTO_PUBLIC, open), AUTO_PUBLIC + ' — the URL policy permits public Google search');
+assert.equal(rowWith(FORCED, open), FORCED + ' — the URL policy permits public Google search; saved search keys are not used');
+for (const label of [AUTO_PUBLIC, FORCED]) assert.equal(rowWith(label, refused), keywordRow(label), 'not permitted, nothing blocked: the allow advice stays');
+assert.match(rowWith(SERPAPI, refused), /needs no URL rule/, 'a keyed provider ignores public Google');
+const ruledChip = async (label, google) => {
+  context.webStatus = {enabled:true, mode:'allowlist', allowlist:['https://example.org/*'], blocked:[], search_provider:label, public_google:google};
+  await context.refreshReadiness({model:'m', base_url:null});
+  return chips.hWeb;
+};
+for (const label of [AUTO_PUBLIC, FORCED]) {
+  const chip = await ruledChip(label, refused);
+  assert.equal(chip.state, 'warn');
+  assert.match(chip.detail, /keyword search is refused: public Google needs \/web allow https:\/\/www\.google\.com\/\*/);
+  assert.equal((await ruledChip(label, open)).state, 'ok');
+  assert.match((await ruledChip(label, both)).detail, /needs \/web unblock/);
+}
+assert.match((await ruledChip(AUTO_PUBLIC, refused)).detail, /or add a SerpAPI key in API Keys\.$/);
+assert.ok(!/SerpAPI/.test((await ruledChip(FORCED, refused)).detail), 'forced public Google offers no key');
+assert.equal((await ruledChip(SERPAPI, refused)).state, 'ok', 'a keyed provider searches without public Google');
+assert.equal((await ruledChip(AUTO_PUBLIC, undefined)).state, 'ok', 'a status without public_google keeps the old chip');
 console.log('web search advice: ok');

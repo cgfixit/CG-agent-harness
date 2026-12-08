@@ -41,7 +41,7 @@ mutate, save, then assign: `panels::commit_setting`); a request body or query
 struct without `#[serde(deny_unknown_fields)]`; a state change (`set_goal`)
 made before the refusal that should have prevented it.
 
-Explore and Plan agents do not load `CLAUDE.md`, so each brief carries everything:
+A subagent sees only its brief, so each brief carries everything:
 
 > Read-only: no edits, no cargo or builds, no network; never open
 > `docs/learning/`. Scan only `<paths>`. First read `AGENTS.md` Traps and the
@@ -76,16 +76,17 @@ reportable**: quote both sides.
 Behind a gate that ships closed: report it as **latent**, naming the gate key and
 the config that opens it. Drop it only if no operator setting or request can.
 
-No time box: subagents have no timeout and prompt text only steers
-(`AgentDefinition` has `maxTurns`, depth and spend caps). Stop when the paths are
-read or you hold 5 findings; the orchestrator trims to the top 5 by severity,
-then by how strong `refuted_by` is.
+Stop when the paths are read or you hold 5 findings; the orchestrator trims
+to the top 5 by severity, then by how strong `refuted_by` is.
 
 ## 2. Verify blind (separate read-only agents)
 
 Pool findings and merge duplicates (same file, within 30 lines). Give each
 verifier about 10 with only title, `path:lines`, trigger and impact: no scanner
-identity, no `refuted_by`. Its brief carries the scan brief's rules, the shard's
+identity, no `refuted_by`. Run verifiers on a different `model` than the
+scanners (the Agent tool takes `opus`, `sonnet`, `haiku` or `fable`; nothing
+costlier than the session's without the operator's yes), so no model grades
+its own claim. Its brief carries the scan brief's rules, the shard's
 read-first sections and the tells; it re-opens each line and tries to kill it.
 Return: `matches_claim`, `real` (defect, risk, coverage gap or measured cost),
 `already_handled` (grep tests and CI), `intentional` (true only if a doc line
@@ -94,14 +95,13 @@ states the behavior **and** the code matches it; a mismatch is `real`),
 re-read or a read-only command; quote both sides of a mismatch).
 
 **Keep** matches, real, not handled, not intentional, worth a PR, confidence at
-least medium. Latent findings stay, labelled. A model rechecking its own claim
-without new evidence is unreliable, hence mandatory evidence. Why this shape:
-PR #487 (one 2026-10-14 trial; recall was not measured).
+least medium. Latent findings stay, labelled. Evidence is mandatory: a model
+rechecking its own claim without new evidence is unreliable.
 
 ## 3. Dedup and select
 
-`gh pr list --state open --limit 100 --json number,title` (or read-only GitHub
-MCP list calls). Drop covered candidates and CyClaw-product ideas (a sibling
+List open PRs (`gh api 'repos/{owner}/{repo}/pulls?state=open&per_page=100'`
+or read-only GitHub MCP calls). Drop covered candidates and CyClaw-product ideas (a sibling
 project). Rank by severity (correctness and security, then auditability, CI,
 performance, maintainability), then confidence, then effort. Select 0-4 chunks,
 one concern each; one solid chunk beats four thin ones.

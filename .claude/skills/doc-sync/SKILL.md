@@ -1,17 +1,17 @@
 ---
-name: cg-doc-sync
+name: doc-sync
 description: |
   Make README.md and docs/*.md say what origin/main does. Full mode audits
   every doc against the code and trims each updated file by 5-15%; diff mode
-  (`/cg-doc-sync <ref>`) fixes only sections a diff made stale. Edit-only.
-  Manual-only; run it when asked to "cg-doc-sync", "sync the docs", "fix doc
+  (`/doc-sync <ref>`) fixes only sections a diff made stale. Edit-only.
+  Manual-only; run it when asked to "doc-sync", "sync the docs", "fix doc
   drift" or "refresh and trim the README".
 compatibility: |
   Requires: git, ripgrep, python3, cargo (focused tests only)
 disable-model-invocation: true
 ---
 
-# cg-doc-sync: docs that say what main does, in fewer words
+# doc-sync: docs that say what main does, in fewer words
 
 Two modes, one rule set. Code wins; the order is in `AGENTS.md` ("Where
 truth lives").
@@ -19,7 +19,7 @@ truth lives").
 - **Full** (no argument): read the whole product on `origin/main`, compare
   every in-scope doc to it, and leave each file you touch truer and 5-15%
   shorter. Steps 1-7.
-- **Diff** (`/cg-doc-sync <ref>`, or on a feature branch): diff `<ref>...HEAD`
+- **Diff** (`/doc-sync <ref>`, or on a feature branch): diff `<ref>...HEAD`
   (on `main`, from the last commit that touched the doc). List changed routes
   (`REGISTERED_PATHS`), shim `ACTIONS`, config keys, CLI flags, exit codes,
   gate names and moved paths; grep the docs for each and fix only the
@@ -102,7 +102,7 @@ not exist, no roadmap promises. Relative links only.
 ## 6. Verify
 
 ```bash
-python3 .claude/skills/cg-doc-sync/trim_report.py --base origin/main  # diff mode: add --min 0
+python3 .claude/skills/doc-sync/trim_report.py --base origin/main  # diff mode: add --min 0
 python3 scripts/lint-diff.py
 python3 scripts/docs-impact.py
 python3 scripts/build-self-manual.py

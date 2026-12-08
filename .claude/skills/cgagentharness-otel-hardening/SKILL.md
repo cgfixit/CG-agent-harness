@@ -15,8 +15,7 @@ for the external binary it launches**, and (c) **every network-capable
 component is classified** so a new crate, binary or spawn site cannot land
 unlabeled. **No pair below is a network kill switch**: they silence vendor
 telemetry readers, they close no socket. The sandbox denies network; the pairs
-are its second layer, and on Windows (Job Object, sockets still work) the only
-one.
+are its second layer.
 
 ## Where the contract lives
 
@@ -129,7 +128,7 @@ it actually calls, and an arm's names are never re-pinned at a site.
   sends no product telemetry from 1.5.4 (`docs/overview/oss`, read 2026-11-26);
   the pair stays for verified repos pinned below that.
 - **`NO_PROXY=*` bypasses proxies; it does not fail-close networking.** The
-  sandbox does. Windows is env-only.
+  sandbox does.
 - **Ollama has no telemetry switch to set.** `POST /api/ollama/pull` asks the
   daemon to fetch a model; the daemon's registry egress is outside this
   process. Do not add a speculative `OLLAMA_*` pair.
@@ -139,7 +138,7 @@ it actually calls, and an arm's names are never re-pinned at a site.
 - **Pinned web, webhook and MCP clients verify TLS with bundled Mozilla roots**
   (`tls_certs_only` plus `webpki-root-certs`). The OS verifier does not run for
   them, so it makes no revocation fetch. Cloud chat and the cloud proposer still
-  use `rustls-platform-verifier`. On macOS and Windows that verifier may fetch
+  use `rustls-platform-verifier`. On macOS that verifier may fetch
   revocation data, with no env control and no kill pair to invent. Loopback
   clients pin a certificate (`use_preconfigured_tls`) or dial loopback only.
 - Both locks resolve one `reqwest` (0.13); a second major would be reported as

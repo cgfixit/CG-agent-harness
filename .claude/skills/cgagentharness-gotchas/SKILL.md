@@ -5,11 +5,8 @@ description: Session-tested traps for working on CG-agent-harness. Load before i
 
 # CG-agent-harness gotchas
 
-Session-process traps for this repo. Canonical contracts and the standing traps live in `AGENTS.md`,
-`CLAUDE.md` and `INVARIANTS.md` (the otel re-run rule and the root-refusing Chrome fixtures among them);
-this file holds only what they do not: the "looks green for the wrong reason" list.
-Paths are relative to the repo root. Skills are repository guidance,
-not runtime `/api/skills` plugins.
+Traps that `AGENTS.md`, `CLAUDE.md` and `INVARIANTS.md` do not already cover:
+results that look green, or red, for the wrong reason.
 
 ## 1. Clippy is the wrong binary on some Macs
 
@@ -25,16 +22,9 @@ not runtime `/api/skills` plugins.
 - **Symptom:** CI red on chat-browser acceptance; intermittent "Chrome didn't
   start" / session attach failures.
 - **Wrong fix:** Delete the acceptance job or weaken assertions until green.
-- **Right fix:** Treat as known flake class (issue **#43** — Start Chrome
-  reliably). Retry/quarantine with tracking; fix the starter, don't hollow the
-  test.
-- **Also seen:** a *non*-startup flake where a saved key's `type="password"`
-  input in `chat-browser-acceptance.mjs` still held the typed value after a
-  refresh (once in eleven runs). It
-  now checks `visibleKeys` only.
-  First suspect: Chrome launched without `--password-store=basic` or any
-  autofill-disabling flag. Confirm before "fixing" it.
-- **Evidence:** #43.
+- **Right fix:** Known flake class (#43, Chrome startup). Fix the starter or
+  quarantine with tracking; never hollow the test. A password field that keeps
+  its value after a refresh points at autofill flags, not the console.
 
 ## 3. Desktop packaging: lipo / sign / embed-SHA256 order
 
@@ -80,13 +70,9 @@ not runtime `/api/skills` plugins.
   `comments.data.find(...)`. Audit every
   `await github.paginate` call site in `.github/workflows/` at once
   (`pr-template-check.yml`, `review-gate*.yml`); all must read the array directly.
-- **Check before pushing:** extract the `github-script` block and run it under
-  stubs (`github`, `context`, `core` are arguments), with `listComments` paging
-  by 30 and a marker on page 2. It reproduces the duplicate-comment bug and
-  the `TypeError`.
-- **Evidence:** `.github/workflows/pr-template-check.yml` — its comment jobs
-  (`comment-base`, `comment-template`) paginate `listComments`; an unpaginated
-  read missed a marker on page 2.
+- **Check before pushing:** run the extracted `github-script` block under
+  stubs (`github`, `context`, `core`) with `listComments` paging by 30 and a
+  marker on page 2.
 
 ## 7. Ephemeral port handed to a child, and `serve` exits **0** when it is taken
 
@@ -126,7 +112,6 @@ not runtime `/api/skills` plugins.
   comment `@codex review` without their approval. If they approve, check that
   the **Reviewed commit** SHA matches your head. A superseded run reads
   `cancelled` (`cancel-in-progress`): not a failure, and not a verdict.
-- **Evidence:** the Codex "About Codex in GitHub" block on any PR in this repo.
 
 ## 9. The docs audit agent can cite lines that do not exist
 
@@ -136,10 +121,7 @@ not runtime `/api/skills` plugins.
 - **Wrong fix:** Trust a subagent's line numbers or quoted text as evidence.
 - **Right fix:** Every audited claim is a *hypothesis*. Before editing, `grep`
   the quoted anchor in the named file; skip the finding if it does not match.
-  Quote code values (config defaults, ranges, alias spellings) from `rg`, never
-  from the report (the `cg-doc-sync` "quote from `rg`" rule).
-- **Evidence:** 2026-09-16 docs refresh (PR #131): 1 of ~20 findings was
-  fabricated.
+  Quote code values from `rg`, never from the report.
 
 ## 10. Memory gate slash aliases are not the config key names
 
@@ -166,8 +148,6 @@ not runtime `/api/skills` plugins.
   watch that run instead. The planner (`scripts/release-plan.py`) fails closed
   on collisions. A green `Bundle` run on the exact main
   SHA is a hard precondition for `workflow_run`/`workflow_dispatch` releases.
-- **Evidence:** 2026-09-16, `v0.1.14` tag push started run 26 while the docs
-  PR was being drafted; dispatch run 27 queued behind it.
 
 ## 12. PR CI is not main CI
 
@@ -206,19 +186,4 @@ not runtime `/api/skills` plugins.
   tree's files (`CARGO_MANIFEST_DIR`).
 - **Evidence:** 2026-11-27, PR #1205.
 
-## 16. `docs-impact.py` passes before the commit exists
-
-- **Symptom:** local `Docs impact check passed`; CI's `docs impact` is red.
-- **Right fix:** it compares `--head HEAD` with the base, so uncommitted edits
-  are not in it. Commit, then run it; a missing receipt goes in a
-  trailer-only commit.
-- **Evidence:** PRs #1204 and #1210.
-
-## Related skills
-
-Load `cgagentharness-project-guidance` for read order; `cgagentharness-config-guard`
-before merging config diffs; `cgagentharness-runtime-invariant-check` before pushing
-a core-path PR; `cgagentharness-write-policy-redteam` for write/git/argv/jail
-loops; `verification-specialist` to break a supplied patch; `fable-protocol` for
-evidence-first discipline. Before merging core-path diffs, ask the operator to run
-`/cgagentharness-invariant-guard` (it ships `disable-model-invocation: true`).
+Skill routing: `cgagentharness-project-guidance`.

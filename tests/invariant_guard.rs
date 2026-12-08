@@ -3039,20 +3039,15 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // Rows the 2026-10-13 doc-sync trimmed carry their new size plus about 2%, rounded up to the next 10.
     // why: operator-requested per-file index of the folder (one line per file); size plus about 10%, rounded up to the next 10.
     (".claude/skills/README.md", Agent, 440),
-    // why: operator-requested (2026-11-26) cg-doc-sync skill: whole-tree docs audit plus a 5-15% trim; 797 words,
-    // rounded up to the next 100.
-    // why: operator-requested (2026-11-26) merge of doc-sync's diff mode and rules into cg-doc-sync, whose 800-word
-    // row is removed with it; 945 words, rounded up to the next 100.
-    (".claude/skills/cg-doc-sync/SKILL.md", Agent, 1000),
-    (".claude/skills/cgagentharness-config-guard/SKILL.md", Agent, 900),
-    (".claude/skills/cgagentharness-gotchas/SKILL.md", Agent, 1700),
-    (".claude/skills/cgagentharness-invariant-guard/SKILL.md", Agent, 600),
+    (".claude/skills/cgagentharness-config-guard/SKILL.md", Agent, 720),
+    (".claude/skills/cgagentharness-gotchas/SKILL.md", Agent, 1450),
+    (".claude/skills/cgagentharness-invariant-guard/SKILL.md", Agent, 540),
     // why: operator-approved raise from 1400 to 1776 for the optimize skill rewrite. The file was 1277 words then
     // and 1520 on 2026-11-22; the Agent group cap, not this row, is the binding limit.
-    (".claude/skills/cgagentharness-optimize/SKILL.md", Agent, 1776),
+    (".claude/skills/cgagentharness-optimize/SKILL.md", Agent, 1490),
     // why: port of CyClaw's otel-hardening skill (telemetry-kill contract for a Rust tree); 1241 words, rounded up to the next 100.
     (".claude/skills/cgagentharness-otel-hardening/SKILL.md", Agent, 1500),
-    (".claude/skills/cgagentharness-project-guidance/SKILL.md", Agent, 910),
+    (".claude/skills/cgagentharness-project-guidance/SKILL.md", Agent, 550),
     (
         ".claude/skills/cgagentharness-runtime-invariant-check/SKILL.md",
         Agent,
@@ -3061,14 +3056,17 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     (
         ".claude/skills/cgagentharness-write-policy-redteam/SKILL.md",
         Agent,
-        1000,
+        780,
     ),
     // why: operator decision (2026-11-21): +130 words so dep-sync can name every cargo deny
     // command CI runs (all features, the cargo-sandbox fixture lock, the cargo-deny floor).
-    (".claude/skills/dep-sync/SKILL.md", Agent, 1100),
-    (".claude/skills/fable-protocol/SKILL.md", Agent, 990),
+    (".claude/skills/dep-sync/SKILL.md", Agent, 1020),
+    // why: operator-requested (2026-11-26) whole-tree docs audit plus a 5-15% trim, merged with the diff mode;
+    // 945 words, rounded up to the next 100. Renamed from cg-doc-sync on operator request (2026-12-08).
+    (".claude/skills/doc-sync/SKILL.md", Agent, 1000),
+    (".claude/skills/fable-protocol/SKILL.md", Agent, 740),
     (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 500),
-    (".claude/skills/verification-specialist/SKILL.md", Agent, 740),
+    (".claude/skills/verification-specialist/SKILL.md", Agent, 550),
     (".codex/skills/cgagentharness-config-guard/SKILL.md", Agent, 300),
     (".codex/skills/cgagentharness-gotchas/SKILL.md", Agent, 390),
     (".codex/skills/cgagentharness-invariant-guard/SKILL.md", Agent, 370),
@@ -3107,11 +3105,11 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // restated stack details went, every rule stayed; lowered to 1250.
     // why: operator-requested (2026-11-26) 10-20% refresh-and-trim (1241 to 1113 words): restatements the
     // template, CLAUDE.md and INVARIANTS.md already own went, every rule stayed; lowered to 1140.
-    ("AGENTS.md", Agent, 1140),
+    ("AGENTS.md", Agent, 1130),
     // why: the per-session summary moved here from .claude/CLAUDE.md so Claude Code loads one file.
     // why: now `@AGENTS.md` plus Claude-only lines; 183 words, rounded up to the next 100.
     // why: operator-requested (2026-11-22) ~10% trim (377 to 334 words); lowered to 340.
-    ("CLAUDE.md", Agent, 340),
+    ("CLAUDE.md", Agent, 290),
     // why: #237 and #243 added the cloud-truncation and web-budget contracts;
     // #235 the process-global CSRF note and the I6 process map.
     // why: netconnect fail-closed LAN scope section; 5683 words, rounded up to the next 100.
