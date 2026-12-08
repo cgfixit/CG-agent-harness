@@ -28,8 +28,9 @@ the model. The worker receives a bounded diff and guides and can commit to the e
 | File | Purpose and trigger |
 |---|---|
 | [`bundle.yml`](bundle.yml) | CLI archives and universal macOS app artifacts on main pushes; does not publish releases. |
-| [`desktop.yml`](desktop.yml) | Reusable universal macOS build, dependency policy and bundle verification; Bundle, release or manual. |
-| [`desktop-check.yml`](desktop-check.yml) | Advisory desktop fmt, Clippy, tests and dependency policy for changes to `desktop/`, `local_tls.rs`, the backend handshake (`src/server/desktop.rs`), `start-web.sh`, `package-desktop.sh`, `prepare-cargo.py` or this workflow; manual dispatch also supported. |
+| [`macbook-e2e.yml`](macbook-e2e.yml) | Manual main dispatch: `Mac` verifies arm64 archive, authenticated restart and Chrome takeover. |
+| [`desktop.yml`](desktop.yml) | Universal macOS build, policy and bundle verification; Bundle, release or manual. |
+| [`desktop-check.yml`](desktop-check.yml) | Advisory desktop fmt, Clippy, tests and policy; desktop, TLS, handshake, launcher, packaging or workflow changes; manual. |
 | [`release.yml`](release.yml) | Plan, probe release permission, verify, package and publish; stable tags, each green Bundle on main, or manual preview/publish. Only `publish` uses the `release` environment (wait timer). |
 
 ## Lint, security and targeted checks
