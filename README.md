@@ -93,14 +93,16 @@ Open `https://127.0.0.1:8790/` and trust the [local certificate](docs/SECURE_RES
 
 ### 3. Sign in
 
-1. **Set a password** (12+ characters) with the setup code from **Setup and recovery** or `<home>/setup-code`.
+1. **Set a password** (12+ characters) using the code in **Setup and recovery** or `<home>/setup-code`.
 2. `/model list`, `/model use <tag>`, `/help`.
-3. `/web allow https://example.org/*`, then `/web research <question>` or `/goal <question>` and `/loop 3`.
+3. `/web status` (provider), `/web allow https://example.org/*`, `/web research <question>` or `/goal <question>`, `/loop 3`.
 4. `/browse` needs Google Chrome and `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`: `/browse docs.python.org what does zipfile.Path do?`.
 
 ## Commands and docs
 
-CLI (`--help` each): `serve`, `account`, `web`, `tls`, `mcp-key`, `netconnect`; console: [slash reference](docs/CONSOLE.md#78-slash-command-quick-reference). First launch seeds `config.yaml` from [the defaults](assets/config.default.yaml); edit, then restart or **Reload limits** ([reloadable](docs/INSTALL.md#reload-limits-without-a-restart)). [docs/README.md](docs/README.md) indexes the guides; contributors read [AGENTS.md](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
+`--help` covers `serve`, `account`, `web`, `tls`, `mcp-key` and `netconnect`. See [console commands](docs/CONSOLE.md#78-slash-command-quick-reference). [Loop budgets include compaction summaries](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation).
+
+[Defaults](assets/config.default.yaml) seed new `config.yaml` files. After edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). See [guides](docs/README.md) and [contributor instructions](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
 
 ## License
 

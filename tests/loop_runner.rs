@@ -959,6 +959,10 @@ async fn a_rate_limited_loop_turn_waits_out_the_window_and_is_not_a_failure() {
     let run = wait_for(&s, &run_id, "five paced turns", |run| run["state"] == "done").await;
     assert_eq!(run["stats"]["turns_completed"], 5, "{run}");
     assert_eq!(run["stats"]["consecutive_failures"], 0, "{run}");
+    assert_eq!(
+        run["stats"]["total_completion_tokens"], 10,
+        "only the five replies cost tokens"
+    );
     assert_eq!(run["reason"], "loop budget exhausted (5 turn(s))", "{run}");
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
