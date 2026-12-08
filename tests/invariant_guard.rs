@@ -3159,7 +3159,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 78 words net of the post-#834 additions; measured 1675 after review restored one row per method and path.
     // why: operator decision (2026-11-12): cap set to 1776, about 100 words of room, so a new route row does not need a cap change.
-    ("docs/API_ROUTES.md", Guide, 880),
+    // why: the 2026-12-08 doc-sync trim cut 45 words (878 to 833); the row drops by the same amount, rounded up to the next 10.
+    ("docs/API_ROUTES.md", Guide, 840),
     // why: operator-requested (2026-11-14) browser- and computer-use status and roadmap; measured 869, about 100 words of room.
     // why: operator-approved (2026-11-15) +200 after #895, #896 and #897 left it at 967 of 970.
     // why: operator-approved (2026-11-17) +100 for #945: the auth requirement and the file-name check left it at 1169 of 1170.
@@ -3170,7 +3171,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 605 words net of the post-#834 additions; measured 2943, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2950, within a few words of the file.
-    ("docs/CODING_PIPELINE.md", Guide, 1200),
+    // why: the 2026-12-08 doc-sync trim cut 60 words (1166 to 1106); the row drops by the same amount, rounded up to the next 10.
+    ("docs/CODING_PIPELINE.md", Guide, 1140),
     // why: #246 folded CHAT_WORKFLOWS.md and CHAT_STREAMING.md in here.
     // why: read-only /net panel and slash row; 6605 words, rounded up to the next 100.
     // why: operator-approved +150 (2026-10-18), shared by the same four compaction follow-up PRs.
@@ -3182,7 +3184,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 5120, within a few words of the file.
     // why: operator-requested (2026-11-14) /browse row in the slash quick reference; +30 over 5320.
     // why: operator decision (2026-12-03): raise to 2400 after #1285 left the file at 2129, over 2120.
-    ("docs/CONSOLE.md", Guide, 2290),
+    // why: the 2026-12-08 doc-sync trim cut 115 words (2050 to 1935); the row drops by the same amount, rounded up to the next 10.
+    ("docs/CONSOLE.md", Guide, 2180),
     // why: dependency refresh removed 72 words of retired Tantivy and Reqwest constraints; keep the cut with prior headroom.
     // why: the 2026-10-20 dep-sync folded the dated 2026-09 audit notes into Retained constraints; 944 words, keep the cut.
     // why: operator-approved +200 (2026-10-22) so dated advisory notes such as RUSTSEC-2026-0384 fit without trimming history.
@@ -3214,7 +3217,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // section; measured count, rounded up to the next 10.
     // why: the 2026-11-11 trim-and-refresh pass cut 1145 words net (now 5666); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 5700, within a few words of the file.
-    ("docs/INSTALL.md", Guide, 1710),
+    // why: the 2026-12-08 doc-sync trim cut 86 words (1708 to 1622); the row drops by the same amount, rounded up to the next 10.
+    ("docs/INSTALL.md", Guide, 1630),
     // why: operator-approved (2026-11-08) consolidation of MCP_CLIENT.md (894) and MCP_SERVER.md (951) into one
     // guide with a topology diagram; measured count, rounded up to the next 10.
     // why: the 2026-11-11 trim-and-refresh pass cut 191 words net of the post-#834 additions; measured 1737, rounded up to the next 10 so the cut stays cut.
@@ -3224,12 +3228,14 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 210 words net of the post-#834 additions; measured 1474, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 1480, within a few words of the file.
-    ("docs/MEMORY_GUIDE.md", Guide, 540),
+    // why: the 2026-12-08 doc-sync trim cut 27 words (523 to 496); the row drops by the same amount, rounded up to the next 10.
+    ("docs/MEMORY_GUIDE.md", Guide, 520),
     // why: #237 documented refused truncated cloud replies.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 163 words net of the post-#834 additions; measured 820, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 820, within a few words of the file.
-    ("docs/MODELS.md", Guide, 460),
+    // why: the 2026-12-08 doc-sync trim cut 29 words (446 to 417); the row drops by the same amount, rounded up to the next 10.
+    ("docs/MODELS.md", Guide, 440),
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 177 words net (now 973); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 990, within a few words of the file.
@@ -3257,7 +3263,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-22 D10 pass (#772 provider-unit ledger) trimmed 167 words and added the ledger contract; measured 3369 with #1072's account-recheck sentence, rounded up to the next 10 so the cut stays cut.
     // why: operator-approved (2026-11-25) +200 after #1133, #1134 and #1135 each added 22 or 23 words to the 1165 on main; any two exceed 1190.
     // why: the 2026-11-26 trim cut 49 words (1306 to 1257) to bring Guide back under its group cap; the row drops by the same amount, rounded to 10, so the cut stays cut and the approved headroom is unchanged.
-    ("docs/SECURE_RESEARCH.md", Guide, 1210),
+    // why: the 2026-12-08 doc-sync trim cut 61 words (1205 to 1144); the row drops by the same amount, rounded up to the next 10.
+    ("docs/SECURE_RESEARCH.md", Guide, 1150),
     // why: operator-approved (2026-10-14) fold of ANALYTICS.md in here; 2157 words, cap set to 2750 for room to grow.
     // why: the 2026-11-11 trim-and-refresh pass cut 308 words net (now 1747); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
     ("docs/SPEND_AND_NOTIFICATIONS.md", Guide, 640),
@@ -3266,7 +3273,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 562 words net of the post-#834 additions; measured 2880, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2880, within a few words of the file.
-    ("docs/STRUCTURED_MEMORY.md", Guide, 1030),
+    // why: the 2026-12-08 doc-sync trim cut 50 words (999 to 949); the row drops by the same amount, rounded up to the next 10.
+    ("docs/STRUCTURED_MEMORY.md", Guide, 980),
     // why: operator-approved (2026-10-19) measured count with #546 and #550 together, raised instead of trimming.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 188 words net of the post-#834 additions; measured 1270, rounded up to the next 10 so the cut stays cut.
@@ -3283,7 +3291,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: Christopher Grady (2026-12-01, 1:25 PM ET) raised this Guide row from 1200 to 1250 rather than trim. Stacked on #1258 the file is 1204 words.
     // why: the operator approved (2026-12-07) raising this row by 30 words, from 1150 to 1180, for the #1311 block-precedence sentence (1179 words).
     // why: the operator approved (2026-12-08) raising this row by 20 words, from 1180 to 1200, for the #1231 Decision 7 sentence that the unit ceilings are local safety caps, not billing mirrors (1190 words).
-    ("docs/WEB_DECISION_ROUTER.md", Guide, 1200),
+    // why: the 2026-12-08 doc-sync trim cut 60 words (1190 to 1130); the row drops by the same amount, rounded up to the next 10.
+    ("docs/WEB_DECISION_ROUTER.md", Guide, 1140),
     // why: operator netconnect user guide; 3293 words after the doc-sync trim and the diag tier, rounded up to the next 100.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.
