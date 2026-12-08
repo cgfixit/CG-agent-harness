@@ -9,7 +9,8 @@
 # therefore merged green and broke the next main push. This workflow compiles,
 # lints and tests the crate the way desktop.yml does, without lipo, codesign
 # or packaging. `tests/invariant_guard.rs` pins every out-of-tree input the
-# crate includes to the classify regex below.
+# crate includes to the classify regex below. The backend handshake producer
+# also triggers these jobs because the native shell consumes its wire format.
 #
 # Not in the main ruleset. The classify job skips the compile jobs when no
 # desktop path changed, and a skipped job passes branch protection, so the
@@ -75,7 +76,7 @@ jobs:
              paths=$(git diff --no-renames --name-only "$base" HEAD) &&
              [ -n "$paths" ] &&
              ! printf '%s\n' "$paths" |
-               grep -Eq '^(desktop/|src/common/local_tls\.rs$|scripts/(start-web\.sh|package-desktop\.sh|prepare-cargo\.py)$|\.github/workflows/desktop-check\.yml$)'; then
+               grep -Eq '^(desktop/|src/common/local_tls\.rs$|src/server/desktop\.rs$|scripts/(start-web\.sh|package-desktop\.sh|prepare-cargo\.py)$|\.github/workflows/desktop-check\.yml$)'; then
             desktop=false
           fi
           echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
