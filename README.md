@@ -100,7 +100,9 @@ Open `https://127.0.0.1:8790/` and trust the [local certificate](docs/SECURE_RES
 
 ## Commands and docs
 
-CLI (`--help` each): `serve`, `account`, `web`, `tls`, `mcp-key`, `netconnect`; console: [slash reference](docs/CONSOLE.md#78-slash-command-quick-reference). First launch seeds `config.yaml` from [the defaults](assets/config.default.yaml); edit, then restart or **Reload limits** ([reloadable](docs/INSTALL.md#reload-limits-without-a-restart)). [docs/README.md](docs/README.md) indexes the guides; contributors read [AGENTS.md](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
+`--help` covers `serve`, `account`, `web`, `tls`, `mcp-key` and `netconnect`. See [console commands](docs/CONSOLE.md#78-slash-command-quick-reference). [Loop budgets include compaction summaries](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation).
+
+[Defaults](assets/config.default.yaml) seed new `config.yaml` files. After edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). See [guides](docs/README.md) and [contributor instructions](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
 
 ## License
 
