@@ -267,6 +267,29 @@ HTML parse/extract runs off async workers, stops on cancel/deadline, and keeps
 its permit; `web.html_parser_handles` bounds parser state, and excess
 complexity returns no partial evidence.
 
+### Outbound TLS trust boundaries
+
+Controlled public web, webhook and remote MCP clients share
+`src/server/web_search.rs::pinned_client_builder`, using bundled Mozilla roots
+exclusively (`tls_certs_only`, `webpki-root-certs`) without the OS verifier.
+
+After their existing cloud authorization gates, `CloudChat` (`src/llm/cloud_chat.rs`)
+and `CloudProposerClient` (`src/agentic/cloud_proposer.rs`) intentionally retain the
+OS store and platform verifier (operator decision, 2026-12-07). Machine-installed or
+MDM-installed roots can therefore affect provider certificate acceptance. On macOS,
+certificate evaluation may cause OCSP, CRL, AIA or root-update requests outside
+Reqwest's DNS pinning, proxy and redirect refusal, retry policy and request deadline,
+exposing provider-certificate metadata. This is an accepted cloud-provider residual,
+not a property of the controlled public web path.
+
+Loopback model (`src/llm/openai_chat.rs`, `src/agentic/proposer.rs`,
+`src/llm/ollama.rs`, `src/common/browser_host.rs`) and portal/sidecar
+(`src/server/client.rs`, `desktop/src/backend.rs`) clients remain separate.
+
+- Locked by: `tests/invariant_guard.rs::every_reqwest_builder_names_its_tls_verifier`
+  (proves source classification, not OS verifier behavior), `tests/pinned_tls.rs`,
+  `server::web_search::tests::bundled_roots_match_the_mozilla_certificate_set`.
+
 The one exception is opt-in `web.firecrawl.enabled` (ships off), for exact reads
 only, never discovery, crawl or search. After a pinned read gets a 403, 429 or
 503, a near-empty script shell, a body over `web.response_bytes` (a PDF:

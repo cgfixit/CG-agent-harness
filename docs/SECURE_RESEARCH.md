@@ -7,7 +7,7 @@ search grant. Existing homes keep their configuration. See
 ## Accounts and roles
 
 The private `<home>/setup-code` bootstraps `admin`; replace it with a
-password of at least 12 characters. Bootstrap sessions allow only identity,
+password (>=12 characters). Bootstrap sessions allow only identity,
 password change and logout. Administrators manage accounts in **USERS**.
 Password reset, role change, disablement and deletion revoke sessions and
 stop the account's running chat turn (401 `AUTH_REQUIRED`); a cloud turn
@@ -37,8 +37,8 @@ initialized database, bad schema or unsafe file refuses startup. Legacy
 names are kept too (HMAC-keyed, capped at 16,384 names), so a restart does not
 reset their lockout.
 `auth.session` sets idle and absolute expiry and the per-account cap. A
-sign-in past `max_per_account` (shipped 8) ends that account's least recently
-used session and logs `account.session_evicted`. Capacity refusals return
+sign-in past `max_per_account` (shipped 8) ends that account's oldest-used
+session and logs `account.session_evicted`. Capacity refusals return
 409 `AUTH_LIMIT`.
 
 ### Session ownership and legacy adoption
@@ -63,9 +63,8 @@ SHA-256. CLI equivalents: `cgagentharness tls certificate` and
 browser trust and CLI login.
 
 Host, origin and CSRF guards apply. HTTPS session cookies are Secure,
-HttpOnly and SameSite=Strict, but browser cookies do not isolate ports: use a
-trusted loopback environment. Forwarding headers and reverse proxies are
-unsupported.
+HttpOnly and SameSite=Strict, without port isolation: use a trusted
+loopback host. Forwarding headers and reverse proxies are unsupported.
 
 ## Terminal access
 
@@ -84,8 +83,8 @@ and prompt reuse. Revocation cannot retract text already delivered.
 
 - Default allowlist mode uses exact canonical grants or explicit
   wildcards. `https://example.com/docs/*` covers `/docs/` descendants
-  and their queries. `*.example.com` excludes the apex. Exact URLs include
-  the exact query. Schemes, nondefault ports and hostnames matter.
+  and queries; `*.example.com` excludes the apex; exact URLs match
+  exact queries. Schemes, nondefault ports and hostnames matter.
 - An administrator can confirm `/web mode denylist` to allow unblocked
   public URLs. Blocks win in either mode, across HTTP/HTTPS and `;` path
   parameters. A host-only block includes subdomains. Named groups stay
@@ -142,9 +141,12 @@ and CLI a group selects page search.
 Local fetch checks exact targets before dispatch, pins public DNS and
 validates TLS names. It refuses redirects, proxies, cookies and compression.
 Its bundled Mozilla roots exclude enterprise roots, update on release and
-make no OCSP, CRL or CA request; cloud uses OS trust. Policy gates
-discovered links. See [PDF extraction](CONSOLE.md#pdf-text)
-and [Firecrawl eligibility and slot refunds](WEB_DECISION_ROUTER.md#read-authority-and-fallback).
+make no OCSP, CRL or CA request through the OS verifier; cloud provider
+calls retain OS trust (machine roots and possible OS certificate-support
+retrieval), while loopback clients stay separate
+([TLS trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries)).
+Policy gates discovered links. See [PDF text](CONSOLE.md#pdf-text)
+and [Firecrawl fallback](WEB_DECISION_ROUTER.md#read-authority-and-fallback).
 HTML extraction skips scripts, styles, forms and marked-hidden content,
 not CSS-only hiding. Complexity refusals save no partial
 result. Receipts bind canonical URL, digest, time and passage offsets.
@@ -154,18 +156,18 @@ wildcards can return `WEB_SEED_REQUIRED`. Robots checks spend crawl budget;
 unreadable robots limits traversal to seeds.
 `/web research --engine provider` sends one short query to the configured
 provider. It reads exact results within policy, group and read limits.
-Listings grant no access. This mode takes no seeds and follows no links.
+Listings grant no access; no seeds or link following.
 Both modes check citation IDs and exact quotes against retrieved passages.
 
-`/web job` and `/web jobs` inspect owner-bound work that survives the tab;
-`/web cancel` stops research. Restart never resumes it.
+`/web job` and `/web jobs` inspect owner-bound work surviving the tab;
+`/web cancel` stops research (no restart resume).
 
 ### Saved web selection
 
 `/web inject` stages the owner's last eligible extract for local chat;
 `/web forget` clears it; `/prompt` shows it. Listings never become extracts.
-Research may reuse cache without changing the selection. Older selections are
-rechecked before prompt use, and a copied extract grants no continuing URL
+Research may reuse cache without changing the selection. Selections
+recheck before prompt use; copied extracts grant no continuing URL
 permission.
 
 ## Security boundaries

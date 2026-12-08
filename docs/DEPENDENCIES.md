@@ -25,7 +25,8 @@ browser uses installed Google Chrome); the daily advisory workflow audits it.
   the schedule chain by 2027-02-17. Drop a waiver when its crate leaves the lock.
 - Bundled SQLite, bounded Tantivy BM25 and the child PDF parser are
   intentional. Pinned web egress keeps pinned DNS and bundled Mozilla
-  roots; cloud clients keep OS trust. The locked AWS-LC build needs a C
+  roots; cloud clients keep OS trust, accepting machine roots and
+  possible secondary certificate-support retrieval. The locked AWS-LC build needs a C
   compiler. Review feature changes with their call sites. The DOCX reader
   uses ZIP deflate and namespace-aware XML; the PDF crate runs out of
   process with default features off.

@@ -279,20 +279,20 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 - `tag_missing` or unexpected fallback → Compare `/model` and Models. Restart to reevaluate fallback.
 - `CHAT_OTHER_ACCOUNT` → Wait for the owner to finish.
-- `HARNESS_LLM_ERROR` → Check `/model profile` and `chat_model_call` audit metadata, including `finish_reason` and `tools_offered`.
+- `HARNESS_LLM_ERROR` → Check `/model profile` and `chat_model_call` audit metadata (`finish_reason`, `tools_offered`).
 - `/loop` appears stuck → Check `/api/loop/status` and `/loop stop` if needed. See loop limits.
 - `/browse` cannot find Playwright → Prepare browser use and use an absolute desktop sidecar path.
 - `BROWSER_AUTH_REQUIRED` or `BROWSER_ORIGIN_BLOCKED` → Sign in as admin with accounts enabled and check `/web status`. Private origins also refuse.
 - `AUTH_REQUIRED` or login refused → Sign in again. Check account caps.
-- `AUTH_LIMIT` → Check the current account/session inventory before retrying.
+- `AUTH_LIMIT` → Check account/session inventory before retrying.
 - `WEB_SEARCH_COOLDOWN` → Read the provider code and cooldown. Check provider selection.
 - `WEB_UNITS_UNAVAILABLE` or `WEB_SEARCH_DAILY_CAP` → Inspect current provider and ledger metadata. Failed daily dispatch can use an eligible fallback.
-- Home lock or occupied port → Identify the owner. Quit it normally or use a separate home and port.
+- Home lock or occupied port → Identify and quit the owner, or use another home and port.
 
 ## troubleshooting: symptom to fix (part 2)
 
 - App waits at startup → Check macOS prompts and retry from the complete Applications bundle.
-- Config changes have no effect → Check Setup and reloadable limits. Closing the app window keeps the backend running.
+- Config changes have no effect → Check Setup and reloadable limits. Closing the window keeps the backend running.
 - No memory suggestions → Read **Suggestion activity** and `/api/structured-memory`. See memory.
 - A persona or skill is missing from chat → Check `/soul status`, `/skill status` and `/prompt`.
 - Coding check refuses before inference → Inspect offline Cargo verification and execution boundary.
@@ -300,9 +300,13 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - Spend is partial → Preserve the ledger and check coverage.
 - Webhook missing or duplicated → Check **Job webhooks** and the delivery audit. Deduplicate by `delivery_id`.
 - `stdio MCP child closed` → Reproduce under a controlled environment. See stdio diagnostics.
+- Cloud TLS fails behind enterprise inspection → Check the OS root store and TLS trust boundaries.
 - `DIAG_DISABLED` → Set literal true and restart.
 - `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since` or `--last`.
 - `DIAG_REFUSED` → Use an administrator or auditor.
+
+## troubleshooting: symptom to fix (part 3)
+
 - `DIAG_SURFACE_FORBIDDEN` → Use local chat or `/diag forget`.
 
 ## mcp: external client and private memory gateway
