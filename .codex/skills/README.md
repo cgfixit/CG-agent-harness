@@ -12,6 +12,6 @@ Start with [project guidance](cgagentharness-project-guidance/SKILL.md).
 - [Fable protocol](fable-protocol/SKILL.md) for contested claims.
 - [Verification specialist](verification-specialist/SKILL.md) for independent patch assessment.
 
-For Codex discovery, check each loaded path and enabled state. Codex
-app-server exposes `skills/list`. Harness's `GET /api/skills` lists Harness
-runtime skills.
+Codex's skill guide lists repository skills under `.agents/skills`, not
+`.codex/skills`: confirm with `/skills` that these load before relying on
+them. Harness's `GET /api/skills` lists Harness runtime skills.
