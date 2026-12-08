@@ -98,5 +98,5 @@ A home backup alone cannot restore Keychain items.
 
 ## Browser sessions
 
-Packaged apps do not include the Playwright sidecar; see
-[browser use](Browser-Use.md).
+The app bundles the sidecar, not its packages: run its
+`cgagentharness browser prepare` once ([browser use](Browser-Use.md)).

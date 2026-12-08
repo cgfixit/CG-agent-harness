@@ -639,16 +639,33 @@ sidecar_value() {
       gsub(/^["\047]|["\047]$/, "", v); print v; exit
     }' "$1"
 }
+# An app that bundles the sidecar finds it itself and loads Playwright from
+# <home>/browser: run its `browser prepare` instead, and leave browser.sidecar alone.
+locked_version() { sed -n '/"node_modules\/playwright": {/,/}/s/^ *"version": "\([^"]*\)".*/\1/p' "$1" | head -n 1; }
+installed_version() { sed -n 's/^ *"version": "\([^"]*\)".*/\1/p' "$1/node_modules/playwright/package.json" 2>/dev/null | head -n 1; }
+prepare_app_browser() {
+  local bundle=$app_path/Contents/Resources/browser prepared want
+  prepared=${home:-${CGAGENTHARNESS_HOME:-$HOME/.CGagentHarness}}/browser
+  want=$(locked_version "$bundle/package-lock.json")
+  [ -n "$want" ] || { warn "$bundle/package-lock.json names no playwright version; reinstall the app"; return 1; }
+  if [ "$(installed_version "$prepared")" = "$want" ]; then say "Playwright $want is prepared for the app in $prepared"; return "$PRESENT"; fi
+  command -v npm >/dev/null 2>&1 || { warn 'Node.js is not installed, so /browse stays unavailable: brew install node, then rerun'; return "$SKIP"; }
+  ask "Prepare /browse for the app (Playwright $want from the npm registry into $prepared, no install scripts, no browser download)? [Y/n]" y
+  case $REPLY in [Nn]*) say "/browse stays unavailable until you run: '$app_path/Contents/MacOS/cgagentharness' browser prepare"; return "$SKIP" ;; esac
+  CGAGENTHARNESS_HOME=${prepared%/browser} "$app_path/Contents/MacOS/cgagentharness" browser prepare 3>&- 4>&-
+}
 step_browse_helper() {
   local dir=$root/browser sidecar want have cfg current has line indent n mode tmp node_bin installed=0
   [ "$browse" = 1 ] || { say 'skipped (--no-browse)'; return "$SKIP"; }
-  sidecar=$dir/sidecar.mjs
-  if [ ! -f "$sidecar" ] || [ ! -f "$dir/package-lock.json" ]; then warn "no $sidecar here; /browse stays unavailable"; return "$SKIP"; fi
-  want=$(sed -n '/"node_modules\/playwright": {/,/}/s/^ *"version": "\([^"]*\)".*/\1/p' "$dir/package-lock.json" | head -n 1)
-  have=$(sed -n 's/^ *"version": "\([^"]*\)".*/\1/p' "$dir/node_modules/playwright/package.json" 2>/dev/null | head -n 1)
-  [ -n "$want" ] || { warn "browser/package-lock.json names no playwright version"; return 1; }
   [ -d '/Applications/Google Chrome.app' ] || [ -d "$HOME/Applications/Google Chrome.app" ] ||
     warn '/browse also needs Google Chrome; Playwright drives the installed Chrome and downloads no browser'
+  find_app
+  if [ -n "$app_path" ] && [ -f "$app_path/Contents/Resources/browser/sidecar.mjs" ]; then prepare_app_browser; return; fi
+  sidecar=$dir/sidecar.mjs
+  if [ ! -f "$sidecar" ] || [ ! -f "$dir/package-lock.json" ]; then warn "no $sidecar here; /browse stays unavailable"; return "$SKIP"; fi
+  want=$(locked_version "$dir/package-lock.json")
+  have=$(installed_version "$dir")
+  [ -n "$want" ] || { warn "browser/package-lock.json names no playwright version"; return 1; }
   if [ "$have" = "$want" ]; then
     say "Playwright $want is installed in $dir"
   else
@@ -665,7 +682,7 @@ step_browse_helper() {
     ask "Install the /browse helper (Playwright $want from the npm registry, no install scripts, no browser download) into $dir? [Y/n]" y
     case $REPLY in [Nn]*) say "/browse stays unavailable until you run: cd $dir && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts"; return "$SKIP" ;; esac
     (cd "$dir" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund) || return 1
-    have=$(sed -n 's/^ *"version": "\([^"]*\)".*/\1/p' "$dir/node_modules/playwright/package.json" 2>/dev/null | head -n 1)
+    have=$(installed_version "$dir")
     [ "$have" = "$want" ] || { warn "npm ci finished, but browser/node_modules has Playwright ${have:-none}, not $want"; return 1; }
     say "installed Playwright $want in $dir"
     installed=1
