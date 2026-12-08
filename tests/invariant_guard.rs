@@ -3080,14 +3080,6 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     (".codex/skills/fable-protocol/SKILL.md", Agent, 270),
     (".codex/skills/verification-specialist/SKILL.md", Agent, 310),
     // why: operator-approved (2026-10-14) raise to 2200 after the change-type, merge-order and ELI5 guidance grew it to 2162 words.
-    // why: operator requested the project-local Mac verification skill and feature map.
-    (".cursor/skills/verify-cg-agent-harness/SKILL.md", Agent, 270),
-    // why: operator requested the project-local Mac verification skill and feature map.
-    (".cursor/skills/verify-cg-agent-harness/features/browser.md", Agent, 78),
-    // why: operator requested the project-local Mac verification skill and feature map.
-    (".cursor/skills/verify-cg-agent-harness/features/cli.md", Agent, 83),
-    // why: operator requested the project-local Mac verification skill and feature map.
-    (".cursor/skills/verify-cg-agent-harness/features/native.md", Agent, 84),
     (".github/PULL_REQUEST_TEMPLATE.md", Agent, 2400),
     (".github/skills/repo-optimize/SKILL.md", Agent, 400),
     // why: operator-requested per-file index of the folder (one line per file); size plus about 10%, rounded up to the next 10.
