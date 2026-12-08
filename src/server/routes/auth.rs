@@ -418,6 +418,45 @@ fn audit_account_required(state: &AppState, event: &str, actor: &str, target: &s
         .map_err(|_| ApiError::audit_not_recorded())
 }
 
+/// An account change the store can still refuse after the route's own checks
+/// (#1223). The required `<event>_requested` line goes first, so a refused
+/// audit intake still blocks the change. `<event>` itself is written only
+/// once SQLite has committed, and only then is the target's staged /diag
+/// excerpt dropped; a failed commit writes `<event>_failed` and keeps it.
+/// The outcome lines are counted like `audit_account`: the change is already
+/// decided, so a refused outcome line shows up in the audit-gap report.
+fn audited_account_change(
+    state: &AppState,
+    event: &str,
+    actor: &str,
+    target: &UserSummary,
+    detail: Value,
+    change: impl FnOnce() -> crate::common::errors::Result<()>,
+) -> ApiResult<()> {
+    audit_account_required(
+        state,
+        &format!("{event}_requested"),
+        actor,
+        &target.username,
+        detail.clone(),
+    )?;
+    match change() {
+        Ok(()) => {
+            state.diag.forget_owner(&target.user_id);
+            audit_account(state, event, actor, &target.username, detail);
+            Ok(())
+        }
+        Err(error) => {
+            let mut failed = detail;
+            if let Some(map) = failed.as_object_mut() {
+                map.insert("code".into(), json!(error.code));
+            }
+            audit_account(state, &format!("{event}_failed"), actor, &target.username, failed);
+            Err(map_auth_error(&error))
+        }
+    }
+}
+
 pub async fn change_password(State(state): State<Arc<AppState>>, req: Request<Body>) -> ApiResult<Response> {
     let account = actor(&state, &req)?;
     let secure = crate::server::guards::request_scheme(&req) == "https";
@@ -456,32 +495,31 @@ pub async fn set_disabled(
     account_change(move || {
         let mgr = manager(&state)?;
         require_current_admin(mgr, &account)?;
-        let owner_id = mgr.get_user(&username).map(|user| user.user_id);
+        let target = mgr.get_user(&username);
+        let owner_id = target.as_ref().map(|user| user.user_id.clone());
         // Fail closed: last-admin refusal is unchanged (no audit line). The
-        // flag flips only after the record is queued.
+        // flag flips only after the request line is queued.
         if body.disabled && mgr.is_last_enabled_admin_account(&username) {
             return Err(map_auth_error(&HarnessError::auth_last_admin()));
         }
-        if let Some(user) = mgr.get_user(&username) {
-            audit_account_required(
+        let change = || {
+            if body.disabled {
+                mgr.disable_user(&username)
+            } else {
+                mgr.enable_user(&username)
+            }
+        };
+        match &target {
+            Some(user) => audited_account_change(
                 &state,
                 "account.disabled_set",
                 &account.username,
-                &user.username,
+                user,
                 json!({"disabled": body.disabled}),
-            )?;
+                change,
+            )?,
+            None => change().map_err(|e| map_auth_error(&e))?,
         }
-        // After every refusal, before the change: a refused change keeps the
-        // target's staged /diag excerpt, an applied one never outlives it.
-        if let Some(owner) = &owner_id {
-            state.diag.forget_owner(owner);
-        }
-        (if body.disabled {
-            mgr.disable_user(&username)
-        } else {
-            mgr.enable_user(&username)
-        })
-        .map_err(|e| map_auth_error(&e))?;
         if body.disabled {
             if let Some(owner) = owner_id {
                 retire_disabled_owner(&state, &owner)?;
@@ -718,26 +756,25 @@ pub async fn set_role(
     account_change(move || {
         let manager = manager(&state)?;
         require_current_admin(manager, &account)?;
+        let change = || manager.set_role(&username, &body.role);
         if let Some(user) = manager.get_user(&username) {
             let new_role = validate_role(&body.role).map_err(|e| map_auth_error(&e))?;
             // Fail closed: a last-admin refusal still writes no account event.
-            // The role changes only after the record is queued.
+            // The role changes only after the request line is queued.
             if !authz::is_role(&new_role, authz::Role::Admin) && manager.is_last_enabled_admin_account(&username) {
                 return Err(map_auth_error(&HarnessError::auth_last_admin()));
             }
-            audit_account_required(
+            audited_account_change(
                 &state,
                 "account.role_set",
                 &account.username,
-                &user.username,
+                &user,
                 json!({"role": new_role}),
+                change,
             )?;
-            // After every refusal, before the change (as `set_disabled`).
-            state.diag.forget_owner(&user.user_id);
+        } else {
+            change().map_err(|e| map_auth_error(&e))?;
         }
-        manager
-            .set_role(&username, &body.role)
-            .map_err(|e| map_auth_error(&e))?;
         if let Some(user) = manager.get_user(&username) {
             // A machine key reads its owner's facts and the gateway checks only
             // the key row, so a role that holds no memory read keeps no key.
@@ -788,19 +825,15 @@ pub async fn delete_user(
             return Err(map_auth_error(&HarnessError::auth_last_admin()));
         }
         if let Some(user) = &doomed {
-            audit_account_required(
+            audited_account_change(
                 &state,
                 "account.user_deleted",
                 &account.username,
-                &user.username,
+                user,
                 json!({}),
+                || manager.delete_user(&username),
             )?;
         }
-        // After every refusal, before the change (as `set_disabled`).
-        if let Some(owner) = &owner {
-            state.diag.forget_owner(owner);
-        }
-        manager.delete_user(&username).map_err(|e| map_auth_error(&e))?;
         // Cleanup is reported, never swallowed: a blob or uploaded note whose
         // unlink failed keeps its manifest row (still charged to the quota) and
         // is retried by the dead-owner sweeps at the next deletion or server start.
