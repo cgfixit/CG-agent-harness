@@ -28,10 +28,10 @@ the search. Public Google paces at least three seconds; challenge, block and
 quota refusals pause a provider (600 seconds; paid quota until the next clock hour).
 `WEB_SEARCH_COOLDOWN` sends nothing. Public Google refusals show capped
 providers and UTC resets; a URL-policy refusal of the fallback returns the
-keyed failure. Refusals and `/web status` name only working remedies:
-a blocked Google host points to `/web unblock` (blocks beat allow rules),
-forced `google-public` offers no key, and status says when public Google is
-already permitted. Audit records fallback hops and SerpAPI bursts.
+keyed failure. Blocks override allow rules. Refusals and `/web status` offer
+`/web unblock` for fully blocked Google. Forced `google-public` offers no key.
+Status shows public Google permission. `search_selection` identifies the primary
+provider and automatic selection. Audit records fallback hops and SerpAPI bursts.
 
 Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-only
 ceilings per home and UTC day ship 30 Tavily credits, 8 SerpAPI searches and 30

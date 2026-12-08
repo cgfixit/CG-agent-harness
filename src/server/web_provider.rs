@@ -45,17 +45,13 @@ impl SearchProvider {
         }
     }
 
-    /// The `/web status` wording. `keyed` and `tavily_keyed` say which keys are
-    /// active; only `Auto` reads them.
-    pub fn describe(&self, keyed: bool, tavily_keyed: bool) -> &'static str {
+    pub(super) fn primary(&self, keyed: bool, tavily_keyed: bool) -> Hop {
         match self {
-            Self::Auto if tavily_keyed => "Tavily (auto: a saved Tavily key is searched first)",
-            Self::Auto if keyed => "Google via SerpAPI",
-            Self::Auto => "public Google (may require JavaScript/CAPTCHA)",
-            // The console reads `google-public` here: this mode reads no saved key (#1311).
-            Self::GooglePublic => "public Google (web.search.provider: google-public; may require JavaScript/CAPTCHA)",
-            Self::Serpapi => "Google via SerpAPI (web.search.provider: serpapi)",
-            Self::Tavily => "Tavily (web.search.provider: tavily)",
+            Self::Tavily => Hop::Tavily,
+            Self::Serpapi => Hop::Serpapi,
+            Self::Auto if tavily_keyed => Hop::Tavily,
+            Self::Auto if keyed => Hop::Serpapi,
+            Self::Auto | Self::GooglePublic => Hop::GooglePublic,
         }
     }
 }
@@ -154,6 +150,19 @@ impl Hop {
     /// Every hop, for a bound that must cover whichever one answers.
     pub(super) const ALL: [Self; 3] = [Self::Tavily, Self::Serpapi, Self::GooglePublic];
 
+    pub(super) fn status_label(self, auto: bool) -> &'static str {
+        match (self, auto) {
+            (Self::Tavily, true) => "Tavily (auto: a saved Tavily key is searched first)",
+            (Self::Serpapi, true) => "Google via SerpAPI",
+            (Self::GooglePublic, true) => "public Google (may require JavaScript/CAPTCHA)",
+            (Self::GooglePublic, false) => {
+                "public Google (web.search.provider: google-public; may require JavaScript/CAPTCHA)"
+            }
+            (Self::Serpapi, false) => "Google via SerpAPI (web.search.provider: serpapi)",
+            (Self::Tavily, false) => "Tavily (web.search.provider: tavily)",
+        }
+    }
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Tavily => "tavily",
@@ -169,17 +178,12 @@ impl Hop {
 /// `Auto` starts at Tavily when its key is active (`tavily_keyed`), else at
 /// SerpAPI when that key is (`keyed`), else at public Google.
 pub(super) fn plan_hops(provider: &SearchProvider, keyed: bool, tavily_keyed: bool, fallback: &Fallback) -> Vec<Hop> {
-    let mut hops = match provider {
-        SearchProvider::Tavily => vec![Hop::Tavily],
-        SearchProvider::Serpapi => vec![Hop::Serpapi],
-        SearchProvider::Auto if tavily_keyed => vec![Hop::Tavily],
-        SearchProvider::Auto if keyed => vec![Hop::Serpapi],
-        SearchProvider::Auto | SearchProvider::GooglePublic => return vec![Hop::GooglePublic],
-    };
-    if hops[0] == Hop::Tavily && fallback.to_serpapi && keyed {
+    let first = provider.primary(keyed, tavily_keyed);
+    let mut hops = vec![first];
+    if first == Hop::Tavily && fallback.to_serpapi && keyed {
         hops.push(Hop::Serpapi);
     }
-    if fallback.to_public_google {
+    if first != Hop::GooglePublic && fallback.to_public_google {
         hops.push(Hop::GooglePublic);
     }
     hops
@@ -487,12 +491,15 @@ mod tests {
             "a forced public Google ignores both keys"
         );
         let auto = SearchProvider::Auto;
-        assert!(auto.describe(true, true).starts_with("Tavily"));
-        assert_eq!(auto.describe(true, false), "Google via SerpAPI");
-        assert!(auto.describe(false, false).starts_with("public Google"));
-        assert!(SearchProvider::Serpapi.describe(true, true).contains("serpapi"));
-        assert!(SearchProvider::GooglePublic
-            .describe(true, true)
+        assert!(auto.primary(true, true).status_label(true).starts_with("Tavily"));
+        assert_eq!(auto.primary(true, false).status_label(true), "Google via SerpAPI");
+        assert!(auto
+            .primary(false, false)
+            .status_label(true)
+            .starts_with("public Google"));
+        assert!(Serpapi.status_label(false).contains("serpapi"));
+        assert!(GooglePublic
+            .status_label(false)
             .contains("web.search.provider: google-public"));
     }
 
