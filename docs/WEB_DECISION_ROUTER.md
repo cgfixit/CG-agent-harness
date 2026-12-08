@@ -37,7 +37,8 @@ SerpAPI bursts.
 Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-only
 ceilings per home and UTC day ship at 30 Tavily credits, 8 SerpAPI searches and 30
 Firecrawl credits across turns, jobs, CLI and restarts. An unavailable ledger
-refuses paid dispatch. Only unsent requests release reservations. Check Firecrawl's
+refuses paid dispatch. Only unsent requests release reservations. These ceilings
+are local safety caps, not mirrors of provider billing. Check Firecrawl's
 dashboard for the account's remaining credits.
 
 Listings carry rank, title, URL, snippet and bounded optional metadata.
