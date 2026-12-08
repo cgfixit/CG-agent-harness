@@ -3,7 +3,7 @@
 [![CI](https://github.com/cgfixit/CG-agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/cgfixit/CG-agent-harness/actions/workflows/ci.yml)
 [![Bundle](https://github.com/cgfixit/CG-agent-harness/actions/workflows/bundle.yml/badge.svg)](https://github.com/cgfixit/CG-agent-harness/actions/workflows/bundle.yml)
 
-**An affordable, secure research agent loop on your own machine.** One loopback-only Rust service researches with a local model; cloud calls are optional and capped, and every read obeys your URL rules.
+**An affordable, secure research agent loop on your own machine.** One loopback-only Rust service researches with a local model; cloud calls are optional, output-capped; reads follow your URL rules or admin search listings.
 
 [![Console chat with token counts](docs/screenshots/console-chat-2026-10-30.png)](docs/screenshots/console-chat-2026-10-30.png)
 
@@ -14,7 +14,7 @@
 | Capability | What it provides | Fresh home |
 |---|---|---|
 | **Web research** | Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and [opt-in chat and restored-passage capture](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation). Paid providers have daily caps. | On; one seeded Google rule. |
-| **Goal loops** | `/goal` and `/loop` outlive the tab; a counted run ends on its best answer. | 200 turns, 200,000 tokens, two failures; local only. |
+| **Goal loops** | `/goal` and `/loop` outlive the tab; the last counted turn asks for its best answer. | 200 turns, 200,000 tokens, five failures; local only. |
 | **Memory** | Pinned and [uploaded notes](docs/CONSOLE.md#text-file-attachments-and-prompt-preview), account-private facts. | On; proposals need review. |
 | **Local chat** | Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models (tags or aliases). | Ollama on loopback. |
 | **Browser tasks** | `/browse <site> <task>` drives sandboxed Chrome on named sites only, never types passwords, and sends an approved held non-GET/HEAD request once. | On for administrators. |
@@ -53,8 +53,8 @@ Contracts: [INVARIANTS.md](INVARIANTS.md), checked by [the guard](tests/invarian
 - **Gated writes.** Gates ship false; approve, push and publish need a reason and confirmation; review tags expose a changed redacted value; checks run under Seatbelt or bubblewrap.
 - **Current permission.** Reads are DNS-pinned to public addresses; policy and sign-ins are rechecked after waits and before delivery. Replies render as text.
 - **Strict config.** Gates need literal YAML `true`; malformed numbers stop startup.
-- **No secrets out.** Keys live in the OS credential store, never in responses, logs or model context.
-- **No telemetry.** Both `deny.toml` files ban telemetry crates, enforced in CI.
+- **No secrets out.** Keys default to the OS credential store ([exceptions](docs/INSTALL.md#supported-managed-keys)), never in responses, logs or model context.
+- **No telemetry.** Both `deny.toml` files ban telemetry crates in CI.
 
 Accounts are not tenants ([shared state](SECURITY.md#local-authority-and-shared-resources)).
 
