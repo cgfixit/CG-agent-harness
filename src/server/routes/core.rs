@@ -401,11 +401,11 @@ pub async fn clear_sessions(
     crate::server::structured_memory_suggest::clear_chat_queue(&state, &owner);
     state.diag.forget(&owner);
     let _ = state.chat_owner.cancel_with(&owner, || state.abort_chat());
-    let deleted = state
-        .store
-        .for_owner(&owner)
+    let owned = state.store.for_owner(&owner);
+    let deleted = owned
         .clear()
         .map_err(|e| ApiError::from_err(StatusCode::BAD_GATEWAY, &e))?;
+    owned.forget_search_index();
     let mut derived_deleted = 0usize;
     let mut derived_retained = 0usize;
     // The sessions are already gone, so a cascade the store fails is reported
