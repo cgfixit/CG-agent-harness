@@ -151,6 +151,9 @@ pub(super) enum Hop {
 }
 
 impl Hop {
+    /// Every hop, for a bound that must cover whichever one answers.
+    pub(super) const ALL: [Self; 3] = [Self::Tavily, Self::Serpapi, Self::GooglePublic];
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Tavily => "tavily",
