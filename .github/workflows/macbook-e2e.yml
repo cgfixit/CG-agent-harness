@@ -1,0 +1,50 @@
+name: E2E - MacBook Pro
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: macbook-e2e
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'cgfixit/CG-agent-harness' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Verify runner identity before checkout
+        run: |
+          test "$RUNNER_NAME" = Mac
+          test "$(id -u)" != 0
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Package and verify the arm64 app
+        run: scripts/package-desktop.sh
+
+      - name: Exercise HTTPS login, guarded requests and chat across restart
+        run: |
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          scratch=$(mktemp -d "$RUNNER_TEMP/macbook-e2e.XXXXXX")
+          trap 'rm -rf "$scratch"' EXIT
+          ditto -x -k dist/CG-Agent-Harness-macos-arm64.zip "$scratch"
+          app="$scratch/CG Agent Harness.app"
+          scripts/verify-desktop-bundle.sh "$app" arm64
+          test "$(cat "$app/Contents/Resources/COMMIT")" = "$GITHUB_SHA"
+          CGAH_TEST_BINARY="$app/Contents/MacOS/cgagentharness" python3 scripts/test-desktop-backend.py -v \
+            DesktopBoundary.test_fresh_home_requires_https_login_and_password_replacement \
+            DesktopBoundary.test_chat_goal_memory_and_model_survive_authenticated_backend_restart
+
+      - name: Drive the console in Chrome with the loopback model fixture
+        run: |
+          npm ci --prefix browser --ignore-scripts --no-audit --no-fund
+          cargo build --locked --features test-support --bin cgagentharness
+          node scripts/browse-console-acceptance.mjs target/debug/cgagentharness
