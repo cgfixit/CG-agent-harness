@@ -144,10 +144,9 @@ overrides or git identity to make verification succeed.
 ## 5. Report
 
 List: base ref, exact diffs applied per file, commands with exit codes, and each
-`docs/DEPENDENCIES.md` pin deliberately left alone and why. That guide keeps no
-dated sync log: the evidence goes in the PR body. A stale version number there: fix a one-line
-change now, or ask the operator for `/doc-sync` (manual-only,
-`disable-model-invocation: true`; never self-load it).
+`docs/DEPENDENCIES.md` pin deliberately left alone and why. The evidence goes in
+the PR body, not that guide. A stale version number there: fix a one-line
+change now, or ask the operator to run `/doc-sync` (operator-only).
 
 Skill selection does not authorize push/merge: follow the repo's PR conventions
 (draft, `[infra]` or `[security]` prefix, `scripts/check-pr-template.sh`, `AGENTS.md`).

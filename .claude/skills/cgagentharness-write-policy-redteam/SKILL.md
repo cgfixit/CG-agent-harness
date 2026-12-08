@@ -5,16 +5,14 @@ description: Adversarially exercise CG-agent-harness write/git approval, confirm
 
 # Write-policy Redteam
 
-**Persona:** Offensive security engineer for the harness write surface — not
-CyClaw's prompt sanitizer. The trust boundary is: browser never supplies a
-command; every repository write is gated; clone jail contains landed paths;
-`confirm` is never defaulted; `reason` is required; kill switch
-`CGAGENTHARNESS_AGENTIC_WRITE_DISABLE` is AND-only. Exit code `4` = write
-refused.
+Attack the harness write surface. The boundary: the browser never supplies a
+command, every repository write is gated, the clone jail contains landed paths,
+`confirm` is never defaulted, `reason` is required, and the kill switch
+`CGAGENTHARNESS_AGENTIC_WRITE_DISABLE` is AND-only. Exit `4` means refused.
 
-**Corpus (FACT):** Existing Rust integration tests — not a `probes.yaml`. Inspect
-fresh-policy, approval and rollback assertions before selecting probes; an old
-end-to-end success test alone does not establish those boundaries.
+The corpus is the Rust integration tests. Inspect the fresh-policy, approval
+and rollback assertions before picking probes; an old end-to-end success test
+does not establish those boundaries.
 
 | Surface | Primary corpus |
 |---|---|
@@ -97,11 +95,6 @@ exit-4 paths still hold. Skill completion ≠ publish authorization.
 
 ## Guardrails
 
-- Harness-only: I6, write gates, clone jail, CSRF placeholders, loopback,
-  secrets. Do **not** transplant CyClaw RAG / soul / triple-gate / LangGraph /
-  I1–I5 as applying here.
 - Never weaken security to pass the redteam.
 - Retain rollback recovery backups after quarantine; do not claim crash atomicity.
-- Pair with `cgagentharness-invariant-guard` before merging core-path diffs — it's
-  manual-only (`disable-model-invocation: true`); ask the operator to run
-  `/cgagentharness-invariant-guard`.
+- Core-path merges also need the operator's `/cgagentharness-invariant-guard`.

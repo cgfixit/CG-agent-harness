@@ -3039,15 +3039,15 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // Rows the 2026-10-13 doc-sync trimmed carry their new size plus about 2%, rounded up to the next 10.
     // why: operator-requested per-file index of the folder (one line per file); size plus about 10%, rounded up to the next 10.
     (".claude/skills/README.md", Agent, 440),
-    (".claude/skills/cgagentharness-config-guard/SKILL.md", Agent, 900),
-    (".claude/skills/cgagentharness-gotchas/SKILL.md", Agent, 1700),
-    (".claude/skills/cgagentharness-invariant-guard/SKILL.md", Agent, 600),
+    (".claude/skills/cgagentharness-config-guard/SKILL.md", Agent, 720),
+    (".claude/skills/cgagentharness-gotchas/SKILL.md", Agent, 1450),
+    (".claude/skills/cgagentharness-invariant-guard/SKILL.md", Agent, 540),
     // why: operator-approved raise from 1400 to 1776 for the optimize skill rewrite. The file was 1277 words then
     // and 1520 on 2026-11-22; the Agent group cap, not this row, is the binding limit.
-    (".claude/skills/cgagentharness-optimize/SKILL.md", Agent, 1776),
+    (".claude/skills/cgagentharness-optimize/SKILL.md", Agent, 1490),
     // why: port of CyClaw's otel-hardening skill (telemetry-kill contract for a Rust tree); 1241 words, rounded up to the next 100.
     (".claude/skills/cgagentharness-otel-hardening/SKILL.md", Agent, 1500),
-    (".claude/skills/cgagentharness-project-guidance/SKILL.md", Agent, 910),
+    (".claude/skills/cgagentharness-project-guidance/SKILL.md", Agent, 550),
     (
         ".claude/skills/cgagentharness-runtime-invariant-check/SKILL.md",
         Agent,
@@ -3056,17 +3056,17 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     (
         ".claude/skills/cgagentharness-write-policy-redteam/SKILL.md",
         Agent,
-        1000,
+        780,
     ),
     // why: operator decision (2026-11-21): +130 words so dep-sync can name every cargo deny
     // command CI runs (all features, the cargo-sandbox fixture lock, the cargo-deny floor).
-    (".claude/skills/dep-sync/SKILL.md", Agent, 1100),
+    (".claude/skills/dep-sync/SKILL.md", Agent, 1020),
     // why: operator-requested (2026-11-26) whole-tree docs audit plus a 5-15% trim, merged with the diff mode;
     // 945 words, rounded up to the next 100. Renamed from cg-doc-sync on operator request (2026-12-08).
     (".claude/skills/doc-sync/SKILL.md", Agent, 1000),
-    (".claude/skills/fable-protocol/SKILL.md", Agent, 990),
+    (".claude/skills/fable-protocol/SKILL.md", Agent, 740),
     (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 500),
-    (".claude/skills/verification-specialist/SKILL.md", Agent, 740),
+    (".claude/skills/verification-specialist/SKILL.md", Agent, 550),
     (".codex/skills/cgagentharness-config-guard/SKILL.md", Agent, 300),
     (".codex/skills/cgagentharness-gotchas/SKILL.md", Agent, 390),
     (".codex/skills/cgagentharness-invariant-guard/SKILL.md", Agent, 370),

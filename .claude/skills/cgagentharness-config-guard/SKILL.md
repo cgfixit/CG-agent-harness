@@ -5,17 +5,15 @@ description: Statically assert assets/config.default.yaml still honors cg-agent-
 
 # Config Guard (CG-agent-harness)
 
-**Persona:** One question — does `assets/config.default.yaml` still honor the
-contracts the running system assumes? Not a code/topology review (see
-`cgagentharness-invariant-guard`). Config is the single source of every tunable
-(`AGENTS.md`); relations and fail-closed defaults are load-bearing.
+One question: does `assets/config.default.yaml` still honor the contracts the
+running system assumes? Code and topology belong to
+`cgagentharness-invariant-guard`.
 
-**Checker (FACT):** Rust tests — primarily
-`tests/invariant_guard.rs::shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed` and
-`quoted_true_is_off` and `security_switches_require_boolean_values` in
+The checker is the Rust tests:
+`tests/invariant_guard.rs::shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed`,
+and `quoted_true_is_off` and `security_switches_require_boolean_values` in
 `tests/common_layer.rs`. Inspect the assertions; a filter matching zero tests
-is not evidence. **Do not invent a Python parser** as the merge gate; a stdlib
-or PyYAML companion checker is INFERENCE only and never replaces cargo evidence.
+is not evidence, and a Python YAML check never replaces cargo evidence.
 
 ## Contract checks
 
@@ -58,8 +56,7 @@ also run `real_repo_loop` writer tests and `agentic_foundations`. Diff-read
 2. **Deliberate re-tune** — same change set must update comments +
    `INVARIANTS.md` / `AGENTS.md` as needed, with an explicit PR invariant
    statement. WARN items exist so re-tunes are conscious.
-3. **Env/test failure** — blank planner keys; do not require developer
-   `GROK_API_KEY`.
+3. **Env/test failure**: blank the planner keys.
 
 ### Report (pasteable)
 
@@ -73,11 +70,7 @@ Verdict: safe to merge / fix required: ...
 
 ## Guardrails
 
-- Read-oriented skill: report; do not edit config solely to silence a check
-  without an authorized change set.
-- Never open a shipped gate to green a convenience path.
+- Report; edit config only inside an authorized change set, never to silence
+  a check or open a shipped gate.
 - Never weaken `flag_is_true` or ship quoted `"true"` as ON.
-- Pair with `cgagentharness-invariant-guard` for core-path merges — it's manual-only
-  (`disable-model-invocation: true`); ask the operator to run `/cgagentharness-invariant-guard`.
-- No CyClaw soul/RAG/triple-gate transplantation; this is harness config only.
-- Skill ≠ publish authorization.
+- Core-path merges also need the operator's `/cgagentharness-invariant-guard`.

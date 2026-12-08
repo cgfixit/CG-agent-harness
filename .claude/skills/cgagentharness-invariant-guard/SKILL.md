@@ -6,19 +6,9 @@ disable-model-invocation: true
 
 # CG-agent-harness Invariant Guard
 
-Persona: answer only **"do the invariants still hold?"** — not style, not
-performance, not roadmap. Unlike CyClaw, the checker is **Rust integration
-tests**, not a Python stdlib script. Do not invent a Python checker.
-
-Core paths that always trigger this skill:
-
-- `src/shim`
-- `src/server/guards.rs`, `src/server/headers.rs`
-- `src/server/routes/mod.rs`, `src/common/authz.rs`
-- `src/agentic/writer.rs`
-- `src/agentic/executor/sandbox.rs`
-- `src/agentic/workspace.rs`
-- `assets/config.default.yaml`
+Answer one question: do the invariants still hold? Not style, performance or
+roadmap. The checker is the Rust integration tests; a diff to any core path
+(`AGENTS.md` intro) triggers this skill.
 
 ## Workflow
 
@@ -75,9 +65,7 @@ Core paths that always trigger this skill:
 
 ## Boundary
 
-- This skill does not change runtime gates, config defaults, or checker rules.
-- It does not authorize push, merge, or release.
-- CyClaw I1–I5 / soul / RAG / triple-gate do not apply here; do not grade this
-  tree against them.
-- Pair structural passes with behavioral tests for the changed path; a green
-  `invariant_guard` alone is not a full security review.
+- Changes no gate, default or checker rule, and authorizes no push, merge or
+  release. CyClaw I1–I5, RAG and triple-gate do not apply here.
+- A green `invariant_guard` alone is not a security review: pair it with the
+  changed path's behavioral tests.
