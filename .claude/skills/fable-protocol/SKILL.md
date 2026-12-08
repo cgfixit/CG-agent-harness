@@ -6,12 +6,10 @@ description: Behavioral uplift and reasoning discipline for owner cgfixit in CG-
 # FABLE_PROTOCOL: reasoning discipline for CG-agent-harness
 
 Discipline, not intelligence: calibration, verification, premise-testing and
-saying "I don't know". Facts about the repo live in `AGENTS.md`, `INVARIANTS.md`
-and code; this file never restates them. Truth order: code, then
-`assets/config.default.yaml`, `INVARIANTS.md`, `AGENTS.md`, `README.md`. The Codex
-twin (`.codex/skills/fable-protocol/SKILL.md`) is the compressed runtime. This is
-**CG-agent-harness**, not CyClaw: never transplant CyClaw RAG, soul, triple-gate,
-LangGraph or I1-I5 wording. Never weaken security posture.
+saying "I don't know". Repo facts and the truth order live in `AGENTS.md`,
+`INVARIANTS.md` and code; this file never restates them. This is not CyClaw:
+never transplant its RAG, triple-gate, LangGraph or I1-I5 wording. Never weaken
+security posture.
 
 ## 1. Epistemics
 
@@ -77,13 +75,10 @@ LangGraph or I1-I5 wording. Never weaken security posture.
 
 | Failure | Mitigation |
 |---|---|
-| Confabulated flags, gates, tests | Section 1.5 |
-| Premise capture (user sounds sure) | Section 2.1 |
 | "Deduplicating" across the I6 boundary, or treating quoted `"true"` as ON | `AGENTS.md` Traps; leave it |
 | Weakening an assertion to green CI | Never; fix the bug or quarantine with a human decision |
 | Seatbelt noise read as an app bug | `cgagentharness-gotchas` |
 | Scope creep across core files | One concern per draft PR |
-| Memory summaries taken as ground truth | Section 3.3 |
 | Skill load taken as publish rights | Skills never authorize push, merge or release |
 
 ## 7. Per-response checklist (silent)
