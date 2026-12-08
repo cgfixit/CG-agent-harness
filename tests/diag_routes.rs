@@ -1296,3 +1296,165 @@ async fn a_long_diag_session_is_compacted_to_the_web_budget_and_keeps_its_tools(
     assert!(peak <= 9000, "no diagnostic prompt outgrew the web budget: {peak}");
     mock.abort();
 }
+
+/// #1223: an account change the store fails to commit leaves no completion
+/// event and keeps the target's staged /diag excerpt. A SQLite trigger in the
+/// server's own database makes every account rewrite abort, after the route
+/// has queued its required `_requested` line.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_excerpt() {
+    let model = start_mock_model().await;
+    let s = server(&model, true).await;
+    let admin = account(&s, "ops-admin", "admin").await;
+    let target = account(&s, "ops-target", "auditor").await;
+    let auth = s.state.auth.as_ref().unwrap();
+    let owner = auth.get_user("ops-target").unwrap().user_id;
+    let (status, _) = json_call(&s, &target, Method::GET, "/api/diag/read?file=audit.jsonl&last=3", None).await;
+    assert_eq!(status, 200, "the target reads a log");
+    assert!(
+        s.state.diag.last(&owner).is_some(),
+        "the target has a /diag read to keep"
+    );
+
+    let db = rusqlite::Connection::open(s.home.join("auth.sqlite3")).unwrap();
+    let fail_writes = |on: bool| {
+        db.execute_batch(if on {
+            "CREATE TRIGGER fail_account_writes BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'injected'); END;"
+        } else {
+            "DROP TRIGGER fail_account_writes;"
+        })
+        .unwrap()
+    };
+    let events = |name: &str| {
+        s.audit_log()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|v| v["event"] == name && v["target"] == "ops-target")
+            .collect::<Vec<_>>()
+    };
+    let disable = |disabled: bool| {
+        json_call(
+            &s,
+            &admin,
+            Method::POST,
+            "/api/auth/users/ops-target/disabled",
+            Some(json!({ "disabled": disabled })),
+        )
+    };
+    let role = || {
+        json_call(
+            &s,
+            &admin,
+            Method::POST,
+            "/api/auth/users/ops-target/role",
+            Some(json!({"role": "operator"})),
+        )
+    };
+    let delete = || json_call(&s, &admin, Method::DELETE, "/api/auth/users/ops-target", None);
+
+    fail_writes(true);
+    for (what, (status, _)) in [
+        ("disable", disable(true).await),
+        ("role", role().await),
+        ("delete", delete().await),
+    ] {
+        assert_ne!(status, 200, "{what} must fail while SQLite refuses");
+    }
+    let user = auth.get_user("ops-target").expect("the failed delete kept the account");
+    assert_eq!(user.role, "auditor");
+    assert!(!user.disabled);
+    assert!(s.state.diag.last(&owner).is_some(), "a failed change keeps the excerpt");
+    for event in ["account.disabled_set", "account.role_set", "account.user_deleted"] {
+        assert!(events(event).is_empty(), "{event} was never committed");
+        assert_eq!(events(&format!("{event}_requested")).len(), 1, "{event}_requested");
+        let failed = events(&format!("{event}_failed"));
+        assert_eq!(failed.len(), 1, "{event}_failed");
+        assert!(failed[0]["code"].is_string(), "{failed:?}");
+    }
+
+    fail_writes(false);
+    let (status, _) = disable(true).await;
+    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
+    assert!(
+        s.state.diag.last(&owner).is_none(),
+        "a committed change drops the excerpt"
+    );
+    assert_eq!(events("account.disabled_set").len(), 1);
+    assert_eq!(events("account.disabled_set")[0]["disabled"], true);
+
+    fail_writes(true);
+    let (status, _) = disable(false).await;
+    assert_ne!(status, 200, "enable must fail while SQLite refuses");
+    assert!(
+        auth.get_user("ops-target").unwrap().disabled,
+        "the failed enable kept it disabled"
+    );
+    assert_eq!(events("account.disabled_set_failed").len(), 2);
+    fail_writes(false);
+    let (status, _) = disable(false).await;
+    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
+    assert!(!auth.get_user("ops-target").unwrap().disabled);
+    let committed: Vec<Value> = events("account.disabled_set")
+        .iter()
+        .map(|v| v["disabled"].clone())
+        .collect();
+    assert_eq!(committed, [json!(true), json!(false)]);
+    assert_eq!(events("account.disabled_set_requested").len(), 4);
+
+    let (status, _) = role().await;
+    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
+    assert_eq!(events("account.role_set").len(), 1);
+    assert_eq!(events("account.role_set")[0]["role"], "operator");
+    let (status, _) = delete().await;
+    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
+    assert!(auth.get_user("ops-target").is_none());
+    assert_eq!(events("account.user_deleted").len(), 1);
+}
+
+/// #1223: a refused required `_requested` line still blocks the change, and a
+/// change that never started keeps the target's staged /diag excerpt.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_request_line_blocks_the_account_change_and_keeps_the_excerpt() {
+    let model = start_mock_model().await;
+    // Inline appends: holding the audit lease past the wait refuses the line.
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("auth.enabled", "true")
+            .with("diagnostics.logs_enabled", "true")
+            .with("logging.audit_queue_lines", "0")
+            .with("logging.audit_lease_wait_ms", "0"),
+    )
+    .await;
+    let admin = account(&s, "ops-admin", "admin").await;
+    let target = account(&s, "ops-target", "auditor").await;
+    let auth = s.state.auth.as_ref().unwrap();
+    let owner = auth.get_user("ops-target").unwrap().user_id;
+    let (status, _) = json_call(&s, &target, Method::GET, "/api/diag/read?file=audit.jsonl&last=3", None).await;
+    assert_eq!(status, 200, "the target reads a log");
+
+    let lease = hold_audit_lease(&s.home).await;
+    let (status, body) = json_call(
+        &s,
+        &admin,
+        Method::POST,
+        "/api/auth/users/ops-target/role",
+        Some(json!({"role": "operator"})),
+    )
+    .await;
+    drop(lease);
+    assert_eq!(status, 503, "a refused request line blocks the change");
+    assert_eq!(body["detail"]["code"], "AUDIT_NOT_RECORDED");
+    assert_eq!(auth.get_user("ops-target").unwrap().role, "auditor");
+    assert!(
+        s.state.diag.last(&owner).is_some(),
+        "a blocked change keeps the excerpt"
+    );
+    let log = s.audit_log();
+    assert!(
+        !log.contains("\"account.role_set"),
+        "no account line was recorded: {log}"
+    );
+}
