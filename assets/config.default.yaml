@@ -294,7 +294,9 @@ browser:
   # auth.enabled: true, so without accounts it refuses. Restart-only.
   enabled: true
   # Playwright sidecar, relative to the server's working directory. Prepare it
-  # once with PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci in browser/.
+  # once with PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci in browser/. This default,
+  # missing there, falls back to the app's bundled copy (run the app's
+  # `cgagentharness browser prepare` once); any other value is used as given.
   sidecar: "browser/sidecar.mjs"
   max_turns: 12  # model turns per task, clamped to 1–40
   timeout_sec: 300  # whole task; the child tree is killed after it, clamped to 30–1800

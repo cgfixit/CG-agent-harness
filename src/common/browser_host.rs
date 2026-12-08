@@ -76,6 +76,219 @@ pub fn child_environment() -> std::collections::BTreeMap<String, String> {
     .collect()
 }
 
+/// The shipped `browser.sidecar`: relative to the server's working directory.
+pub const DEFAULT_SIDECAR: &str = "browser/sidecar.mjs";
+/// Where `browser prepare` installs the app's Playwright, under the home.
+const PREPARED_DIR: &str = "browser";
+/// `package.json` and `package-lock.json` are a few KiB; refuse anything larger.
+const MAX_PACKAGE_FILE_BYTES: u64 = 1024 * 1024;
+/// Names the sidecar's Playwright home to a bundled sidecar (sidecar.mjs).
+const PLAYWRIGHT_ROOT_ENV: &str = "CGAH_PLAYWRIGHT_ROOT";
+
+/// `Contents/Resources/browser` of the app bundle that `exe` runs from, when
+/// it runs as `<name>.app/Contents/MacOS/<binary>`.
+fn bundled_browser_dir(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    (macos.file_name()? == "MacOS" && contents.file_name()? == "Contents" && app.extension()? == "app")
+        .then(|| contents.join("Resources").join("browser"))
+}
+
+/// Whether `script` is an app bundle's own sidecar
+/// (`<name>.app/Contents/Resources/browser/<file>`).
+fn is_bundled_script(script: &Path) -> bool {
+    let names = |path: Option<&Path>| path.and_then(Path::file_name).map(|name| name.to_os_string());
+    let browser = script.parent();
+    let resources = browser.and_then(Path::parent);
+    let contents = resources.and_then(Path::parent);
+    let app = contents.and_then(Path::parent);
+    names(browser).is_some_and(|n| n == "browser")
+        && names(resources).is_some_and(|n| n == "Resources")
+        && names(contents).is_some_and(|n| n == "Contents")
+        && app.and_then(Path::extension).is_some_and(|ext| ext == "app")
+}
+
+/// The sidecar `browser` runs. An absolute path, or a relative one that exists
+/// under the working directory, is used as given. The shipped default, missing
+/// there, falls back to the copy bundled with the app, whose backend runs from
+/// `/` (`desktop/src/backend.rs`).
+fn resolve_sidecar(configured: &Path, cwd: &Path, exe: &Path) -> PathBuf {
+    if configured.is_absolute() || configured != Path::new(DEFAULT_SIDECAR) || cwd.join(configured).exists() {
+        return configured.to_path_buf();
+    }
+    match bundled_browser_dir(exe).map(|dir| dir.join("sidecar.mjs")) {
+        Some(bundled) if bundled.is_file() => bundled,
+        _ => configured.to_path_buf(),
+    }
+}
+
+/// A small JSON file, read with a size cap.
+fn read_small_json(path: &Path) -> Option<Value> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut text = String::new();
+    file.take(MAX_PACKAGE_FILE_BYTES + 1).read_to_string(&mut text).ok()?;
+    if text.len() as u64 > MAX_PACKAGE_FILE_BYTES {
+        return None;
+    }
+    serde_json::from_str(&text).ok()
+}
+
+/// The Playwright version a `package-lock.json` pins.
+fn locked_playwright(lock: &Path) -> Option<String> {
+    read_small_json(lock)?["packages"]["node_modules/playwright"]["version"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The Playwright version installed under `root/node_modules`.
+fn installed_playwright(root: &Path) -> Option<String> {
+    read_small_json(&root.join("node_modules/playwright/package.json"))?["version"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Checks that the sidecar can load Playwright before it starts. A clone's
+/// sidecar loads it from `node_modules` beside the script. The app's bundled
+/// copy loads it from `<home>/browser`, which `browser prepare` fills, and
+/// must match the version the bundle pins; that directory is returned.
+fn playwright_for(script: &Path, home: &Path) -> Result<Option<PathBuf>, String> {
+    if !is_bundled_script(script) {
+        return if script
+            .parent()
+            .is_some_and(|dir| dir.join("node_modules/playwright").exists())
+        {
+            Ok(None)
+        } else {
+            Err("playwright is not prepared. From browser/, run PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts. A session does not install it.".into())
+        };
+    }
+    let root = home.join(PREPARED_DIR);
+    let exe = std::env::current_exe().map_or_else(|_| "cgagentharness".into(), |exe| exe.display().to_string());
+    let prepare = format!("In Terminal, run '{exe}' browser prepare. A session does not install it.");
+    let want = script
+        .parent()
+        .and_then(|dir| locked_playwright(&dir.join("package-lock.json")));
+    match (installed_playwright(&root), want) {
+        (_, None) => {
+            Err("the app's bundled browser/package-lock.json names no Playwright version; reinstall the app".into())
+        }
+        (Some(have), Some(want)) if have == want => Ok(Some(root)),
+        (None, Some(_)) => Err(format!(
+            "playwright is not prepared for the app in {}. {prepare}",
+            root.display()
+        )),
+        (Some(have), Some(want)) => Err(format!(
+            "{} has Playwright {have}, and this app needs {want}. {prepare}",
+            root.display()
+        )),
+    }
+}
+
+/// Copies one bundled package file into the prepared directory. A temporary
+/// name, then a rename: a symlink at either name is replaced, not followed.
+fn stage_package_file(from: &Path, dir: &Path, name: &str) -> Result<(), String> {
+    let source = from.join(name);
+    let bytes = std::fs::metadata(&source)
+        .ok()
+        .filter(|meta| meta.is_file() && meta.len() <= MAX_PACKAGE_FILE_BYTES)
+        .and_then(|_| std::fs::read(&source).ok())
+        .ok_or_else(|| format!("the app's bundled browser/{name} is missing or too large; reinstall the app"))?;
+    let temporary = dir.join(format!(".{name}.tmp"));
+    let _ = std::fs::remove_file(&temporary);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|err| format!("cannot write {}: {err}", temporary.display()))?;
+    file.write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temporary, dir.join(name)))
+        .map_err(|err| {
+            let _ = std::fs::remove_file(&temporary);
+            format!("cannot write {}: {err}", dir.join(name).display())
+        })
+}
+
+/// `cgagentharness browser prepare`: the operator installs the Playwright
+/// version the app's bundle pins into `<home>/browser`, from the npm registry
+/// with install scripts off and no browser download. The server never runs
+/// it. Exit codes: 0 prepared, 2 npm or the result failed, 3 not an app
+/// bundle, no npm, or the home is unusable.
+fn prepare_browser(exe: &Path, home: &Path) -> u8 {
+    let Some(bundle) = bundled_browser_dir(exe) else {
+        eprintln!("cgagentharness: browser prepare is for the app; in a clone, run PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts in browser/");
+        return 3;
+    };
+    let Some(want) = locked_playwright(&bundle.join("package-lock.json")) else {
+        eprintln!("cgagentharness: the app's bundled browser/package-lock.json names no Playwright version; reinstall the app");
+        return 3;
+    };
+    let dir = home.join(PREPARED_DIR);
+    if std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        eprintln!("cgagentharness: {} is a symlink; remove it, then rerun", dir.display());
+        return 3;
+    }
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        eprintln!("cgagentharness: cannot create {}: {err}", dir.display());
+        return 3;
+    }
+    for name in ["package.json", "package-lock.json"] {
+        if let Err(err) = stage_package_file(&bundle, &dir, name) {
+            eprintln!("cgagentharness: {err}");
+            return 3;
+        }
+    }
+    println!(
+        "installing Playwright {want} into {} (npm ci, no install scripts, no browser download)",
+        dir.display()
+    );
+    let status = Command::new("npm")
+        .args([
+            "ci",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--no-update-notifier",
+        ])
+        .current_dir(&dir)
+        .env("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+        .stdin(Stdio::null())
+        .status();
+    match status {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("cgagentharness: npm was not found on PATH; install Node.js (brew install node), then rerun");
+            return 3;
+        }
+        Err(err) => {
+            eprintln!("cgagentharness: npm did not start: {err}");
+            return 2;
+        }
+        Ok(status) if !status.success() => {
+            eprintln!("cgagentharness: npm ci failed ({status}); the lines above say why");
+            return 2;
+        }
+        Ok(_) => {}
+    }
+    match installed_playwright(&dir) {
+        Some(have) if have == want => {
+            println!(
+                "prepared Playwright {want} in {}; /browse in the app can use it now",
+                dir.display()
+            );
+            0
+        }
+        have => {
+            eprintln!(
+                "cgagentharness: npm ci finished, but {} has Playwright {}, not {want}",
+                dir.display(),
+                have.as_deref().unwrap_or("none")
+            );
+            2
+        }
+    }
+}
+
 /// Prefix of a task's Chrome profile in the temporary directory. The sidecar
 /// names it `cgah-browser-<its pid>-<random>` (`freshProfile` in sidecar.mjs).
 const PROFILE_PREFIX: &str = "cgah-browser-";
@@ -385,12 +598,7 @@ impl Sidecar {
         takeover: Option<Takeover>,
         rewrite_approved_body: bool,
     ) -> Result<Self, String> {
-        if !script
-            .parent()
-            .is_some_and(|dir| dir.join("node_modules/playwright").exists())
-        {
-            return Err("playwright is not prepared. From browser/, run PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts. A session does not install it.".into());
-        }
+        let playwright_root = playwright_for(script, &Home::resolve(None).root)?;
         let child = Command::new("node")
             .arg(script)
             .stdin(Stdio::piped())
@@ -399,6 +607,8 @@ impl Sidecar {
             .env_clear()
             .envs(child_environment())
             .env("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+            // Only a bundled sidecar gets it: where `browser prepare` put Playwright.
+            .envs(playwright_root.iter().map(|root| (PLAYWRIGHT_ROOT_ENV, root)))
             .spawn()
             .map_err(|err| format!("node sidecar failed to start: {err}"))?;
         let wait = takeover
@@ -3491,7 +3701,7 @@ pub fn verify_cli(args: &[OsString]) -> u8 {
 /// Exit codes: 0 passed, 2 failed, 3 bad arguments or config. Options are
 /// single `--key=value` elements, so free text is always one argv element.
 fn dispatch(args: &[OsString], browse: bool) -> u8 {
-    let mut sidecar = PathBuf::from("browser/sidecar.mjs");
+    let mut sidecar = PathBuf::from(DEFAULT_SIDECAR);
     let mut headless = true;
     let mut model = None;
     let mut mode: Option<String> = None;
@@ -3517,7 +3727,9 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
                 takeover_wait = v.parse().ok().map(Duration::from_secs)
             }
             // Only general browsing runs model tasks; browser-verify keeps PR grants.
-            ("qwen" | "enter" | "reach" | "guards" | "takeover" | "run", None) if browse && mode.is_none() => {
+            ("qwen" | "enter" | "reach" | "guards" | "takeover" | "run" | "prepare", None)
+                if browse && mode.is_none() =>
+            {
                 mode = Some(key.to_string())
             }
             ("--model", Some(v)) if !v.is_empty() => model = Some(v.to_string()),
@@ -3546,6 +3758,17 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
                 return 3;
             }
         }
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    if mode.as_deref() == Some("prepare") {
+        if args.len() != 1 {
+            eprintln!("cgagentharness: browser prepare takes no options");
+            return 3;
+        }
+        return prepare_browser(&exe, &Home::resolve(None).root);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        sidecar = resolve_sidecar(&sidecar, &cwd, &exe);
     }
     if job && mode.as_deref() != Some("run") {
         eprintln!("cgagentharness: --job is for browser run only");
@@ -3725,6 +3948,145 @@ document.getElementById('filter').oninput = (e) => { filter = e.target.value; re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake `<name>.app` under `root`: its backend path, and its bundled
+    /// browser directory holding a sidecar and a lockfile pinning `version`.
+    fn fake_bundle(root: &Path, version: &str) -> (PathBuf, PathBuf) {
+        let contents = root.join("CG Agent Harness.app").join("Contents");
+        let browser = contents.join("Resources").join("browser");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        std::fs::create_dir_all(&browser).unwrap();
+        std::fs::write(browser.join("sidecar.mjs"), "// fixture\n").unwrap();
+        let lock = json!({"packages": {"node_modules/playwright": {"version": version}}});
+        std::fs::write(browser.join("package-lock.json"), lock.to_string()).unwrap();
+        (contents.join("MacOS").join("cgagentharness"), browser)
+    }
+
+    fn prepared(home: &Path, version: &str) {
+        let package = home.join(PREPARED_DIR).join("node_modules/playwright");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("package.json"), json!({"version": version}).to_string()).unwrap();
+    }
+
+    #[test]
+    fn only_an_app_bundle_layout_has_a_bundled_browser_dir() {
+        let app = Path::new("/Applications/CG Agent Harness.app/Contents/MacOS/cgagentharness");
+        assert_eq!(
+            bundled_browser_dir(app).as_deref(),
+            Some(Path::new(
+                "/Applications/CG Agent Harness.app/Contents/Resources/browser"
+            ))
+        );
+        for exe in [
+            "/home/me/clone/target/release/cgagentharness",
+            "/Applications/NotAnApp/Contents/MacOS/cgagentharness",
+            "/Applications/CG.app/Contents/Other/cgagentharness",
+            "cgagentharness",
+        ] {
+            assert_eq!(bundled_browser_dir(Path::new(exe)), None, "{exe}");
+        }
+        assert!(is_bundled_script(Path::new(
+            "/A/CG.app/Contents/Resources/browser/sidecar.mjs"
+        )));
+        assert!(!is_bundled_script(Path::new("/home/me/clone/browser/sidecar.mjs")));
+        assert!(!is_bundled_script(Path::new("browser/sidecar.mjs")));
+    }
+
+    #[test]
+    fn only_the_shipped_default_falls_back_to_the_bundled_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, browser) = fake_bundle(dir.path(), "1.65.1");
+        let root = Path::new("/");
+        let default = Path::new(DEFAULT_SIDECAR);
+        // The app's backend runs from `/`: the default resolves to the bundle.
+        assert_eq!(resolve_sidecar(default, root, &exe), browser.join("sidecar.mjs"));
+        // Absolute and custom relative paths are the operator's choice.
+        let absolute = Path::new("/srv/browser/sidecar.mjs");
+        assert_eq!(resolve_sidecar(absolute, root, &exe), absolute);
+        let custom = Path::new("mine/sidecar.mjs");
+        assert_eq!(resolve_sidecar(custom, root, &exe), custom);
+        // A clone's own browser/ under the working directory still wins.
+        let clone = dir.path().join("clone");
+        std::fs::create_dir_all(clone.join("browser")).unwrap();
+        std::fs::write(clone.join(DEFAULT_SIDECAR), "// clone\n").unwrap();
+        assert_eq!(resolve_sidecar(default, &clone, &exe), default);
+        // Not an app: the default stays relative, as before.
+        let plain = dir.path().join("target/release/cgagentharness");
+        assert_eq!(resolve_sidecar(default, root, &plain), default);
+        // An app whose bundle lacks the sidecar keeps the default too.
+        std::fs::remove_file(browser.join("sidecar.mjs")).unwrap();
+        assert_eq!(resolve_sidecar(default, root, &exe), default);
+    }
+
+    #[test]
+    fn a_bundled_sidecar_needs_the_pinned_playwright_in_the_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, browser) = fake_bundle(dir.path(), "1.65.1");
+        let script = browser.join("sidecar.mjs");
+        let home = dir.path().join("home");
+        let missing = playwright_for(&script, &home).unwrap_err();
+        assert!(
+            missing.contains("not prepared for the app") && missing.contains("browser prepare"),
+            "{missing}"
+        );
+        prepared(&home, "1.64.0");
+        let stale = playwright_for(&script, &home).unwrap_err();
+        assert!(
+            stale.contains("1.64.0") && stale.contains("1.65.1") && stale.contains("browser prepare"),
+            "{stale}"
+        );
+        prepared(&home, "1.65.1");
+        assert_eq!(playwright_for(&script, &home).unwrap(), Some(home.join(PREPARED_DIR)));
+        // A clone's sidecar still needs node_modules beside it; the home is not consulted.
+        let clone = dir.path().join("clone/browser");
+        std::fs::create_dir_all(&clone).unwrap();
+        let unprepared = playwright_for(&clone.join("sidecar.mjs"), &home).unwrap_err();
+        assert!(unprepared.contains("From browser/, run"), "{unprepared}");
+        std::fs::create_dir_all(clone.join("node_modules/playwright")).unwrap();
+        assert_eq!(playwright_for(&clone.join("sidecar.mjs"), &home).unwrap(), None);
+    }
+
+    #[test]
+    fn prepare_refuses_outside_an_app_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("target/release/cgagentharness");
+        assert_eq!(prepare_browser(&exe, &dir.path().join("home")), 3);
+        assert!(
+            !dir.path().join("home").exists(),
+            "a refused prepare must not create the home"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_refuses_a_symlinked_browser_dir_and_replaces_symlinked_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, _) = fake_bundle(dir.path(), "1.65.1");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join(PREPARED_DIR)).unwrap();
+        assert_eq!(prepare_browser(&exe, &home), 3);
+        assert_eq!(
+            std::fs::read_dir(&elsewhere).unwrap().count(),
+            0,
+            "nothing written through the link"
+        );
+        // A symlinked package file is replaced, never written through.
+        let target = dir.path().join("victim");
+        std::fs::write(&target, "keep").unwrap();
+        let staged = dir.path().join("staged");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::os::unix::fs::symlink(&target, staged.join("package-lock.json")).unwrap();
+        let bundle = exe.parent().unwrap().parent().unwrap().join("Resources/browser");
+        stage_package_file(&bundle, &staged, "package-lock.json").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(staged.join("package-lock.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
 
     #[test]
     fn a_reply_cut_inside_an_emoji_parses_once_the_sidecar_replaces_the_lone_half() {

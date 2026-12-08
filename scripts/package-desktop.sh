@@ -68,6 +68,10 @@ cp desktop/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set CFBundleVersion $version" "$app/Contents/Info.plist"
 cp desktop/icons/icon.icns scripts/prepare-cargo.py scripts/start-web.sh "$app/Contents/Resources/"
 cp docs/DESKTOP.md docs/PROCESS_LIFECYCLE.md docs/SECURE_RESEARCH.md docs/DEPENDENCIES.md "$app/Contents/Resources/"
+# The /browse sidecar and the Playwright pin it loads. Its packages live in
+# <home>/browser (`cgagentharness browser prepare`), never in the signed bundle.
+mkdir -p "$app/Contents/Resources/browser"
+cp browser/sidecar.mjs browser/package.json browser/package-lock.json "$app/Contents/Resources/browser/"
 git rev-parse HEAD > "$app/Contents/Resources/COMMIT"
 if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
   echo 'DEVELOPMENT BUILD: uncommitted changes' >> "$app/Contents/Resources/COMMIT"
