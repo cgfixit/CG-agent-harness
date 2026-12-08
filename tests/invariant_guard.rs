@@ -1314,6 +1314,10 @@ fn desktop_check_classifies_every_out_of_tree_compile_input() {
         .as_str()
         .to_string();
     let matcher = regex::Regex::new(&pattern).unwrap();
+    assert!(
+        matcher.is_match("src/server/desktop.rs"),
+        "the native shell consumes the backend handshake; match src/server/desktop.rs in desktop-check.yml"
+    );
     let include =
         regex::Regex::new(r#"(?:include_bytes!|include_str!)\("([^"]+)"\)|#\[path\s*=\s*"([^"]+)"\]"#).unwrap();
     // `read_tree_raw` hands back absolute paths; build.rs sits beside src/.
