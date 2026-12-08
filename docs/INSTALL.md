@@ -204,7 +204,7 @@ Invalid input returns `CONFIG_RELOAD_INVALID`. A restart-only change in the
 same edit returns `CONFIG_RESTART_REQUIRED`. Both retain the running
 snapshot and the edited disk file. Authority, credentials, provider selection,
 `web.concurrency` and notifications need a restart. An unbounded loop
-warns when both caps are zero or absent.
+warns when both caps are zero; a missing cap uses its shipped value.
 
 ### Supported managed keys
 
