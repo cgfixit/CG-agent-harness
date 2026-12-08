@@ -14,7 +14,7 @@
 | Capability | What it provides | Fresh home |
 |---|---|---|
 | **Web research** | Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and [opt-in chat and restored-passage capture](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation). Paid providers have daily caps. | On; one seeded Google rule. |
-| **Goal loops** | `/goal` and `/loop` outlive the tab; the last counted turn asks for its best answer. | 200 turns, 200,000 tokens, five failures; local only. |
+| **Goal loops** | Eligible [server runs](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation) outlive the tab. The last counted turn asks for its best answer. | 200 turns, 200,000 tokens, five failures; local only. |
 | **Memory** | Pinned and [uploaded notes](docs/CONSOLE.md#text-file-attachments-and-prompt-preview), account-private facts. | On; proposals need review. |
 | **Local chat** | Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models (tags or aliases). | Ollama on loopback. |
 | **Browser tasks** | `/browse <site> <task>` drives sandboxed Chrome on named sites only, never types passwords, and sends an approved held non-GET/HEAD request once. | On for administrators. |

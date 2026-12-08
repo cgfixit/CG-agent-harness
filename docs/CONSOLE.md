@@ -32,6 +32,9 @@ Opt-in publication corrections also finish at their [completion reserve](WEB_DEC
 Tuned replies obey the chat reply cap. Two unlimited caps warn.
 See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
 
+An unattended browser loop retries a rate-limited turn once within five
+minutes. If the browser resumes after that deadline, the loop stops.
+
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist run state under `loops/` and recheck the owner per turn.
 Loops wait out a bounded rate-limit delay; a server run's failed turn
