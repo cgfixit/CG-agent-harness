@@ -13,7 +13,7 @@ The shim launches `cgagentharness browser run`, which starts the
 [sidecar](../browser/sidecar.mjs) with Playwright 1.65.1, installed Chrome
 and a temporary profile. In `browser/` run
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts`.
-Desktop requires an absolute `browser.sidecar` path. The sidecar receives
+Desktop requires an absolute `browser.sidecar` path; `scripts/init.sh` offers both steps. The sidecar receives
 an allowlisted environment without provider or GitHub credentials.
 Task text travels in a private file and is hashed for audit.
 

@@ -4,7 +4,8 @@
 # pinned Rust, Ollama, the backend build, the checksummed release app), PATH
 # lines for your login shell (zsh or bash), the admin password (replaced and
 # kept in your login keychain), the web allowlist
-# (scripts/web-allowlist-bootstrap.sh), then it opens what you choose.
+# (scripts/web-allowlist-bootstrap.sh), the /browse helper in browser/ (asks
+# first), then it opens what you choose.
 # Rerunning is safe: finished steps are detected and skipped. Every line is
 # logged to scripts/logs/install.log; passwords and setup codes never are.
 #   scripts/init.sh                      # asks as it goes (works from zsh or bash)
@@ -20,6 +21,7 @@
 #   --no-profile      do not add Homebrew and Rust PATH lines to your shell profile
 #   --no-allowlist    do not grant the web allowlist
 #   --no-auto-memory  do not list the local model for automatic memory suggestions
+#   --no-browse       do not install the /browse helper or set browser.sidecar
 #   --reset-home      delete the previous install's home and Keychain entries first
 #                     (scripts/reset-macos.sh); asks you to confirm unless --yes, never
 #                     offered without this flag
@@ -42,9 +44,9 @@ if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then exec arch -ar
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 choice='' interactive=1 trust=0 profile_opt=1 allowlist=1 ollama=1 app_dir='' replace=0
-auto_memory=1 reset_home=0
+auto_memory=1 reset_home=0 browse=1
 install_args=()
-usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 while [ "$#" -gt 0 ]; do
   case $1 in
     --choice) case ${2:-} in 0 | 1 | 2 | 3) choice=$2; shift ;; *) echo 'init.sh: --choice takes 0, 1, 2 or 3' >&2; exit 3 ;; esac ;;
@@ -59,6 +61,7 @@ while [ "$#" -gt 0 ]; do
     --no-profile) profile_opt=0 ;;
     --no-allowlist) allowlist=0 ;;
     --no-auto-memory) auto_memory=0 ;;
+    --no-browse) browse=0 ;;
     --reset-home) reset_home=1 ;;
     -h | --help) usage; exit 0 ;;
     *) echo "init.sh: unknown option: $1 (see --help)" >&2; exit 3 ;;
@@ -622,6 +625,91 @@ step_auto_memory() {
   if [ -n "$(app_backends)" ] || { [ -n "$origin" ] && [ -z "$server_pid" ]; }; then warn 'restart the app or your server so it reads the new list'; fi
 }
 
+# /browse runs browser/sidecar.mjs with the pinned Playwright package from
+# browser/node_modules and installed Google Chrome (docs/Browser-Use.md). Nothing
+# else installs that package, and the shipped browser.sidecar is relative to the
+# server's working directory, which is / for the app's backend. On request:
+# npm ci (lockfile only, no install scripts, no browser download), then point
+# the home's browser.sidecar at this clone's absolute path, after a backup.
+sidecar_value() {
+  awk '
+    /^[^[:space:]#]/ { inb = ($0 ~ /^browser:[[:space:]]*(#.*)?$/) }
+    inb && /^[[:space:]]+sidecar:/ {
+      v = $0; sub(/^[[:space:]]+sidecar:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v)
+      gsub(/^["\047]|["\047]$/, "", v); print v; exit
+    }' "$1"
+}
+step_browse_helper() {
+  local dir=$root/browser sidecar want have cfg current has line indent n mode tmp node_bin installed=0
+  [ "$browse" = 1 ] || { say 'skipped (--no-browse)'; return "$SKIP"; }
+  sidecar=$dir/sidecar.mjs
+  if [ ! -f "$sidecar" ] || [ ! -f "$dir/package-lock.json" ]; then warn "no $sidecar here; /browse stays unavailable"; return "$SKIP"; fi
+  want=$(sed -n '/"node_modules\/playwright": {/,/}/s/^ *"version": "\([^"]*\)".*/\1/p' "$dir/package-lock.json" | head -n 1)
+  have=$(sed -n 's/^ *"version": "\([^"]*\)".*/\1/p' "$dir/node_modules/playwright/package.json" 2>/dev/null | head -n 1)
+  [ -n "$want" ] || { warn "browser/package-lock.json names no playwright version"; return 1; }
+  [ -d '/Applications/Google Chrome.app' ] || [ -d "$HOME/Applications/Google Chrome.app" ] ||
+    warn '/browse also needs Google Chrome; Playwright drives the installed Chrome and downloads no browser'
+  if [ "$have" = "$want" ]; then
+    say "Playwright $want is installed in $dir"
+  else
+    node_bin=$(command -v node || true)
+    if [ -z "$node_bin" ] || ! command -v npm >/dev/null 2>&1; then
+      warn 'Node.js is not installed, so /browse stays unavailable: brew install node, then rerun'
+      return "$SKIP"
+    fi
+    # The app's backend looks for node only in these directories (desktop/src/backend.rs).
+    case ${node_bin%/*} in
+      /opt/homebrew/bin | /usr/local/bin | /usr/bin) ;;
+      *) warn "node is at $node_bin; the app finds node only in /opt/homebrew/bin, /usr/local/bin or /usr/bin" ;;
+    esac
+    ask "Install the /browse helper (Playwright $want from the npm registry, no install scripts, no browser download) into $dir? [Y/n]" y
+    case $REPLY in [Nn]*) say "/browse stays unavailable until you run: cd $dir && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts"; return "$SKIP" ;; esac
+    (cd "$dir" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund) || return 1
+    have=$(sed -n 's/^ *"version": "\([^"]*\)".*/\1/p' "$dir/node_modules/playwright/package.json" 2>/dev/null | head -n 1)
+    [ "$have" = "$want" ] || { warn "npm ci finished, but browser/node_modules has Playwright ${have:-none}, not $want"; return 1; }
+    say "installed Playwright $want in $dir"
+    installed=1
+  fi
+  cfg=${home:-${CGAGENTHARNESS_HOME:-$HOME/.CGagentHarness}}/config.yaml
+  if [ ! -f "$cfg" ] || [ -L "$cfg" ]; then warn "no regular config.yaml at $cfg yet: start the app or console once, then rerun"; return 1; fi
+  current=$(sidecar_value "$cfg")
+  if [ "$current" = "$sidecar" ]; then
+    say "browser.sidecar already points at $sidecar"
+    [ "$installed" = 1 ] && return 0
+    return "$PRESENT"
+  fi
+  # Only the shipped relative value, a missing key or an absolute path that no
+  # longer exists (a moved clone) is replaced; any other choice is the operator's.
+  case $current in
+    '' | browser/sidecar.mjs) ;;
+    /*) [ ! -e "$current" ] || { say "keeping browser.sidecar: $current (set it to $sidecar to use this clone)"; return "$PRESENT"; } ;;
+    *) warn "browser.sidecar is $current, relative to the server's working directory; the app needs $sidecar"; return 1 ;;
+  esac
+  case $sidecar in *'"'* | *'\'* | *$'\n'*) warn "set browser.sidecar in $cfg to $sidecar yourself (the path needs YAML escaping)"; return 1 ;; esac
+  n=$(grep -Ec '^browser:[[:space:]]*(#.*)?$' "$cfg")
+  [ "$n" = 1 ] || { warn "could not find one browser: section in $cfg; set browser.sidecar to \"$sidecar\" yourself"; return 1; }
+  has=$(awk '/^[^[:space:]#]/ { inb = ($0 ~ /^browser:[[:space:]]*(#.*)?$/) } inb && /^[[:space:]]+sidecar:/ { print 1; exit }' "$cfg")
+  ask "Point browser.sidecar in $cfg at $sidecar so the app and console find it? A backup is kept. [Y/n]" y
+  case $REPLY in [Nn]*) say "keeping browser.sidecar: ${current:-unset}"; return "$SKIP" ;; esac
+  indent=$(awk '/^browser:/ { in_block = 1; next } in_block && /^[^[:space:]]/ { exit } in_block && /^[[:space:]]+[^[:space:]#]/ { match($0, /^[[:space:]]+/); print substr($0, 1, RLENGTH); exit }' "$cfg")
+  line="${indent:-  }sidecar: \"$sidecar\""
+  mode=$(stat -f %Lp "$cfg") || return 1
+  cp -p "$cfg" "$cfg.bak-$(date +%Y%m%d%H%M%S)" || return 1
+  tmp=$(mktemp "$cfg.XXXXXX") || return 1
+  if ! awk -v line="$line" -v has="$has" '
+      /^[^[:space:]#]/ { inb = ($0 ~ /^browser:[[:space:]]*(#.*)?$/) }
+      has && inb && !done && /^[[:space:]]+sidecar:/ { print line; done = 1; next }
+      { print }
+      !has && !done && /^browser:/ { print line; done = 1 }' "$cfg" >"$tmp" ||
+    [ "$(sidecar_value "$tmp")" != "$sidecar" ] || ! chmod "$mode" "$tmp" || ! mv -f "$tmp" "$cfg"; then
+    rm -f "$tmp"
+    warn "could not update $cfg; set browser.sidecar to \"$sidecar\" yourself"
+    return 1
+  fi
+  say "browser.sidecar now points at $sidecar (backup next to $cfg)"
+  if [ -n "$(app_backends)" ] || { [ -n "$origin" ] && [ -z "$server_pid" ]; }; then warn 'restart the app or your server so it reads the new path'; fi
+}
+
 launch() {
   local c=$choice ollama_flag=() trust_flag=() port
   [ "$ollama" = 1 ] || ollama_flag=(--no-ollama)
@@ -678,6 +766,7 @@ step 'Shell PATH for zsh or bash' optional step_shell_profile
 step 'Admin password (replaced, kept in Keychain)' optional step_admin_password
 step 'Web allowlist (web-allowlist-bootstrap.sh)' optional step_web_allowlist
 step 'Automatic memory model (structured_memory.suggestion_supported)' optional step_auto_memory
+step '/browse helper (browser/ Playwright, browser.sidecar)' optional step_browse_helper
 close_server
 summary
 failed=0
