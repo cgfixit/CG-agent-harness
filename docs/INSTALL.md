@@ -84,10 +84,19 @@ tag; [Models](MODELS.md) covers the context check, derived tag and pulls.
 Install `gh` and run `gh auth login`, then `gh auth status`.
 See [coding setup](CODING_PIPELINE.md).
 
+### 2.7 Linux server
+
+The app and `*-macos.sh` scripts are macOS-only. Building the server
+needs `pkg-config` and libdbus headers (`libdbus-1-dev` on Debian and Ubuntu). Coding checks need `bubblewrap`;
+without it they refuse unless `agentic.sandbox.allow_linux_netns_fallback`
+is literal `true` (network isolation only). [Managed keys](#supported-managed-keys)
+need Secret Service in a session with `DBUS_SESSION_BUS_ADDRESS`, else
+saving fails closed.
+[Strict MCP containment](MCP.md#lifecycle-choices) adds systemd and cgroup v2.
+
 ## 3. Get the code
 
-Clone as above. To refresh a clean local `main`, run `git fetch origin`
-and `git merge --ff-only origin/main` on it, preserving local edits.
+Clone as above; refresh a clean `main` with `git pull --ff-only`.
 
 ## 5. Build or install
 
@@ -266,11 +275,7 @@ desktop behavior changes.
 ## Tests and CI/CD
 
 [Workflow index](../.github/workflows/README.md) owns the matrix.
-Backend CI exercises process, policy, fixture and platform checks.
 Bundle packages Linux and macOS CLI targets and the universal app on main.
-Every PR runs the Linux and macOS test suites; docs-only PRs skip only the
-narrower code jobs. Windows is
-unsupported and untested
-([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). See [release controls](RELEASING.md). Release packaging,
-browser fixtures, native GUI interaction and live providers have separate
-evidence.
+Every PR runs the Linux and macOS test suites. Windows is unsupported
+([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). See [release controls](RELEASING.md). Packaging, browser
+fixtures, GUI and live providers have separate evidence.
