@@ -592,7 +592,7 @@ INVENTORY: tuple[dict[str, object], ...] = (
         "name": "local stores and logs", "category": 4, "controls": {},
         "url": "docs/SPEND_AND_NOTIFICATIONS.md",
         "versions": "rusqlite (bundled), tantivy 0.27, keyring-core =1.0.1 with one store crate per "
-                    "OS (apple-native keychain, windows-native, dbus-secret-service with crypto-rust + "
+                    "OS (apple-native keychain, dbus-secret-service with crypto-rust + "
                     "vendored; Linux Secret Service over D-Bus is local IPC), lopdf 0.47 (default "
                     "features off, parsed only in the env-empty pdf-text-worker child), "
                     "tracing-subscriber 0.3 (stderr + env-filter), audit and spend JSONL",
@@ -608,10 +608,9 @@ INVENTORY: tuple[dict[str, object], ...] = (
         "name": "hard-sandboxed verification children", "category": 4, "controls": {},
         "url": "docs/PROCESS_LIFECYCLE.md",
         "versions": "bwrap (--unshare-net) > unshare --net on Linux; sandbox-exec deny-default profile "
-                    "on Darwin ((allow network*) only on an explicit Unrestricted grant); Windows Job "
-                    "Object (process-tree kill only -- sockets keep working there)",
+                    "on Darwin ((allow network*) only on an explicit Unrestricted grant)",
         "enforcement": "src/agentic/executor/sandbox.rs fails closed when no backend probes; the "
-                       "executor-runner env pairs are the second layer, and the only layer on Windows",
+                       "executor-runner env pairs are the second layer",
         "scope": "caller-declared checks", "reviewed": "2026-10-13",
         "evidence": "network-denial literals confirmed in sandbox_wrap.rs / sandbox.rs (T12); Seatbelt "
                     "moved from (allow default)+(deny network*) to (deny default) in PR #425",
@@ -688,7 +687,6 @@ INVENTORY_ALIASES: dict[str, str] = {
     # backend crates
     "rusqlite": "local stores and logs", "tantivy": "local stores and logs",
     "keyring-core": "local stores and logs", "apple-native-keyring-store": "local stores and logs",
-    "windows-native-keyring-store": "local stores and logs",
     "dbus-secret-service-keyring-store": "local stores and logs",
     "lopdf": "local stores and logs", "tracing": "local stores and logs",
     "tracing-subscriber": "local stores and logs",
@@ -713,7 +711,7 @@ INVENTORY_ALIASES: dict[str, str] = {
     "scraper": "web search / fetch (Tavily, SerpAPI, public Google, Firecrawl, permitted URLs)",
     "html5ever": "web search / fetch (Tavily, SerpAPI, public Google, Firecrawl, permitted URLs)",
     "robotstxt": "web search / fetch (Tavily, SerpAPI, public Google, Firecrawl, permitted URLs)",
-    "libc": "pure library crates", "windows-sys": "pure library crates",
+    "libc": "pure library crates",
     # desktop crates
     "tauri": "tauri desktop shell", "tauri-plugin-dialog": "tauri desktop shell",
     "tauri-build": "tauri desktop shell", "objc2": "tauri desktop shell",
@@ -1313,7 +1311,7 @@ def check_launcher_posture(root: Path) -> None:
 def check_sandbox_network(root: Path) -> None:
     # The executor-runner pairs are the SECOND layer: the first is the sandbox
     # denying network. If those literals disappear the pairs become the only
-    # layer on every platform, which Windows already is. Seatbelt has been
+    # layer on every platform. Seatbelt has been
     # deny-default since PR #425: network is refused by `(deny default)`, and
     # `(allow network*)` may appear exactly once, on the Unrestricted branch.
     wrap = _strip_test_tail(_read(root, "src/common/sandbox_wrap.rs") or "")
@@ -1338,7 +1336,7 @@ def check_sandbox_network(root: Path) -> None:
         bad += 1
     if not bad:
         ok("T12", "sandbox network denial literals present (bwrap --unshare-net, seatbelt deny-default with "
-                  "network* only on Unrestricted, unshare --net); Windows Job Object remains env-only")
+                  "network* only on Unrestricted, unshare --net)")
 
 
 def main(argv: list[str] | None = None) -> int:
