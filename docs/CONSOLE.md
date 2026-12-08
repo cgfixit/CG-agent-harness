@@ -25,8 +25,10 @@ to exclude web tools/context or `fetch` for reads without search.
 Bare `/loop` defaults to three turns. Text sets a goal. Auto starts after
 five seconds. The last turn requests a complete answer.
 A goal change, a repeated reply, the turn or completion-token cap
-(compaction summaries count) or `loop.max_failures` consecutive failed
+or `loop.max_failures` consecutive failed
 turns (including turns whose web reads all failed) end a run.
+The reply displays its own token use. The run also charges compaction summaries.
+Server runs count known completion tokens even when a turn fails or is stopped mid-turn.
 A final non-empty `GOAL_DONE` line signals model-reported completion.
 At `web.run_limits`, the server requests a tools-off answer within the remaining caps.
 Opt-in publication corrections also finish at their [completion reserve](WEB_DECISION_ROUTER.md#budgets-and-verification) or after `GOAL_DONE` with retained passages.
