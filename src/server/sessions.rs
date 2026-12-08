@@ -649,6 +649,11 @@ impl OwnedSessionStore<'_> {
         &self.owner
     }
 
+    /// Drop this owner's in-memory transcript search index (#1198).
+    pub(crate) fn forget_search_index(&self) {
+        crate::server::session_search::forget_owner(&self.store.dir, &self.owner);
+    }
+
     /// Newest-first `(id, mtime, len)` for this owner, in `list` order.
     /// The stamp is the one `list` just recorded for that file, so a session
     /// id read from JSON is never joined onto a path. Transcript search

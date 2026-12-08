@@ -50,10 +50,11 @@ refuses busy immediately.
 
 **Search my transcripts** matches queries up to 200 characters as literal
 case-insensitive phrases. The per-owner index reads at most 200 sessions
-and 2,000,000 bytes and returns at most 16 hits, two per session. A session
-or account switch discards stale results. **Export .md** writes private
-Markdown under `exports/` with attachment metadata only. Both are
-owner-scoped.
+and 2,000,000 bytes and returns at most 16 hits, two per session. Memory
+holds at most 32 owners' indexes; clearing history or deleting the account
+drops that owner's. A session or account switch discards stale results.
+**Export .md** writes private Markdown under `exports/` with attachment
+metadata only. Both are owner-scoped.
 
 ### 7.2 Default soul, effective prompt and persona editing
 
