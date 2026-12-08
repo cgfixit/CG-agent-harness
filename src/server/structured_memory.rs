@@ -31,7 +31,7 @@ use crate::common::errors::{HarnessError, Result};
 use crate::common::injection::Scanner;
 use crate::common::private_sqlite::{self, present};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 pub const PUBLIC_ID_LEN: usize = 32;
 pub const SUMMARIZER_VERSION: &str = "consolidator-v2";
 /// Every completion-suggestion `summarizer_version` starts with this.
@@ -144,7 +144,7 @@ CREATE VIRTUAL TABLE facts_fts USING fts5(
   title,
   value,
   tags,
-  tokenize='unicode61 remove_diacritics 2',
+  tokenize='porter unicode61 remove_diacritics 2',
   content=''
 );
 CREATE TABLE facts_fts_state (
@@ -166,6 +166,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS consolidation_runs_idempotency
   ON consolidation_runs(owner_id, idempotency_key) WHERE length(idempotency_key) = 64;
 PRAGMA user_version=4;
 ";
+
+/// v5 stems the facts index (`porter`). Contentless FTS5 rows cannot be
+/// re-tokenized in place, so the upgrade rebuilds `facts_fts` from active
+/// facts (`backfill_facts_fts`) in the same transaction.
+const STEMMED_FTS_V5_DDL: &str = "PRAGMA user_version=5;";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -669,7 +674,7 @@ fn migrate_schema(conn: &mut Connection) -> Result<()> {
     if version == SCHEMA_VERSION {
         return Ok(());
     }
-    if version != 1 && version != 2 && version != 3 {
+    if !(1..SCHEMA_VERSION).contains(&version) {
         return Err(invalid("unsupported or corrupt structured memory database"));
     }
     let tx = conn
@@ -680,11 +685,13 @@ fn migrate_schema(conn: &mut Connection) -> Result<()> {
     }
     if version <= 2 {
         tx.execute_batch(FTS_DDL).map_err(sql)?;
-        backfill_facts_fts(&tx)?;
     }
     if version <= 3 {
         tx.execute_batch(CONSOLIDATION_V4_DDL).map_err(sql)?;
     }
+    // Every version below 5 indexed without stemming (or had no index).
+    backfill_facts_fts(&tx)?;
+    tx.execute_batch(STEMMED_FTS_V5_DDL).map_err(sql)?;
     tx.commit().map_err(sql)?;
     Ok(())
 }
@@ -720,20 +727,21 @@ fn fts_table_exists(conn: &Connection) -> Result<bool> {
     Ok(count > 0)
 }
 
+/// `facts_fts` as every rebuild recreates it; `fts_ddl_and_owner_ranking_agree`
+/// keeps it, `FTS_DDL` and `OWNER_RANK_DDL` tokenizing the same way.
+const FACTS_FTS_REBUILD_DDL: &str = "CREATE VIRTUAL TABLE facts_fts USING fts5(
+  title,
+  value,
+  tags,
+  tokenize='porter unicode61 remove_diacritics 2',
+  content=''
+);";
+
 fn backfill_facts_fts(tx: &rusqlite::Transaction<'_>) -> Result<usize> {
     // Contentless FTS5 cannot DELETE/UPDATE rows. Enable-time backfill is a
     // bounded rewrite of the virtual table from current active facts.
     tx.execute_batch("DROP TABLE IF EXISTS facts_fts;").map_err(sql)?;
-    tx.execute_batch(
-        "CREATE VIRTUAL TABLE facts_fts USING fts5(
-          title,
-          value,
-          tags,
-          tokenize='unicode61 remove_diacritics 2',
-          content=''
-        );",
-    )
-    .map_err(sql)?;
+    tx.execute_batch(FACTS_FTS_REBUILD_DDL).map_err(sql)?;
     let mut stmt = tx
         .prepare("SELECT id, category, content FROM facts WHERE active=1")
         .map_err(sql)?;
@@ -771,13 +779,18 @@ fn fts_insert(tx: &rusqlite::Transaction<'_>, rowid: i64, category: &str, conten
 /// path that activates a fact enforces.
 const OWNER_RANKED_FACTS: usize = 256;
 
+/// How much of a chat message auto-retrieval scans for terms. Separate from
+/// `max_search_query_chars`, which bounds typed keyword searches; the MATCH
+/// expression stays bounded by `max_retrieval_tokens` either way.
+const MAX_PROMPT_SCAN_CHARS: usize = 4096;
+
 /// The shared index's columns and tokenizer, for an index of one owner's
 /// facts only. `fts_ddl_and_owner_ranking_agree` keeps the two the same.
 const OWNER_RANK_DDL: &str = "CREATE VIRTUAL TABLE owner_fts USING fts5(
   title,
   value,
   tags,
-  tokenize='unicode61 remove_diacritics 2',
+  tokenize='porter unicode61 remove_diacritics 2',
   content=''
 );";
 
@@ -984,6 +997,7 @@ impl StructuredMemoryStore {
             tx.execute_batch(FTS_DDL).map_err(sql)?;
             backfill_facts_fts(&tx)?;
             tx.execute_batch(CONSOLIDATION_V4_DDL).map_err(sql)?;
+            tx.execute_batch(STEMMED_FTS_V5_DDL).map_err(sql)?;
             tx.commit().map_err(sql)?;
             check_schema(&conn)?;
             conn.close().map_err(|(_, e)| sql(e))?;
@@ -1272,9 +1286,13 @@ impl StructuredMemoryStore {
         self.search_facts_fts_inner(owner, query, limit, false)
     }
 
+    /// Auto-retrieval over a chat message. The whole message (up to
+    /// [`MAX_PROMPT_SCAN_CHARS`]) is tokenized and `safe_prompt_match` keeps
+    /// the best `max_retrieval_tokens` terms: cutting the message to
+    /// `max_search_query_chars` first never searched a keyword asked late.
     fn search_prompt_facts_fts(&self, owner: &str, message: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let query: String = message.chars().take(self.limits.max_search_query_chars).collect();
-        self.search_facts_fts_inner(owner, &query, limit, true)
+        let message: String = message.chars().take(MAX_PROMPT_SCAN_CHARS).collect();
+        self.search_facts_fts_inner(owner, &message, limit, true)
     }
 
     fn search_facts_fts_inner(
@@ -1285,7 +1303,12 @@ impl StructuredMemoryStore {
         natural_language: bool,
     ) -> Result<Vec<SearchHit>> {
         Self::require_owner(owner)?;
-        if query.chars().count() > self.limits.max_search_query_chars {
+        let max_chars = if natural_language {
+            MAX_PROMPT_SCAN_CHARS
+        } else {
+            self.limits.max_search_query_chars
+        };
+        if query.chars().count() > max_chars {
             return Err(HarnessError::new(
                 "STRUCTURED_MEMORY_SEARCH",
                 "search query exceeds the configured character bound",
@@ -5068,6 +5091,11 @@ mod tests {
             body[..=body.find(')').unwrap()].to_string()
         };
         assert_eq!(spec(FTS_DDL), spec(OWNER_RANK_DDL));
+        assert_eq!(spec(FTS_DDL), spec(FACTS_FTS_REBUILD_DDL));
+        assert!(
+            spec(FTS_DDL).contains("tokenize='porter "),
+            "plural and verb forms must match"
+        );
         let over = AppConfig::from_str(
             "structured_memory: {max_facts_per_owner: 100000}",
             std::path::Path::new("config.yaml"),
@@ -5186,6 +5214,143 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(cols, 1);
+        });
+    }
+
+    /// Auto-retrieval probes with the shipped config: a different word form,
+    /// a filler-heavy message, and a keyword past `max_search_query_chars`.
+    #[test]
+    fn auto_retrieval_recalls_stemmed_and_late_keywords_without_filler_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg(dir.path());
+        assert!(cfg.flag_is_true("structured_memory.auto_retrieval"));
+        assert!(cfg.limit("structured_memory.max_search_query_chars") < 80);
+        let store = StructuredMemoryStore::open(&dir.path().join("structured.sqlite3"), &cfg).unwrap();
+        let units = store
+            .add_fact(
+                "user_alice",
+                "The operator prefers metric units.",
+                "preference",
+                "fixture",
+            )
+            .unwrap();
+        let lesson = store
+            .add_fact(
+                "user_alice",
+                "Run cargo clippy before pushing a branch.",
+                "coding_lesson",
+                "fixture",
+            )
+            .unwrap();
+        store
+            .add_fact(
+                "user_alice",
+                "The deploy host is in Frankfurt.",
+                "environment",
+                "fixture",
+            )
+            .unwrap();
+        store
+            .add_fact("user_bob", "Bob prefers imperial units.", "preference", "fixture")
+            .unwrap();
+        let recall = |message: &str| -> Vec<String> {
+            let intent = RetrievalIntent {
+                force: false,
+                query: None,
+                message: Some(message),
+            };
+            let (recalled, error) =
+                assemble_retrieval_facts(Some(&store), &cfg, "user_alice", &intent, &OperatorGates::default());
+            assert_eq!(error, None, "{message}");
+            assert!(recalled.injected.iter().all(|fact| fact.source == "fts"));
+            recalled.injected.iter().map(|fact| fact.id.clone()).collect()
+        };
+        let only_units = vec![units.id.clone()];
+        assert_eq!(recall("what units do I prefer?"), only_units);
+        assert_eq!(recall("which unit system should the examples use?"), only_units);
+        assert_eq!(recall("remind me of my preferences"), only_units);
+        let long = "Hey, quick question before we start on the refactor today: which units do I like?";
+        assert!(long.chars().count() > cfg.limit("structured_memory.max_search_query_chars") as usize);
+        let hits = recall(long);
+        assert_eq!(hits, only_units, "lesson {} must not ride on filler words", lesson.id);
+        // Typed keyword search keeps its char bound, AND semantics and every word.
+        assert!(store.search_facts_fts("user_alice", long, 4).is_err());
+        assert!(store
+            .search_facts_fts("user_alice", "units clippy", 4)
+            .unwrap()
+            .is_empty());
+        assert_eq!(store.search_facts_fts("user_alice", "before", 4).unwrap().len(), 1);
+        // Other owners' facts stay out; a prompt past the scan bound is refused.
+        assert!(store
+            .search_prompt_facts_fts("user_alice", "imperial Bob", 4)
+            .unwrap()
+            .is_empty());
+        let huge = "units ".repeat(MAX_PROMPT_SCAN_CHARS);
+        assert!(store.search_facts_fts_inner("user_alice", &huge, 4, true).is_err());
+        assert_eq!(store.search_prompt_facts_fts("user_alice", &huge, 4).unwrap().len(), 1);
+    }
+
+    /// v4 indexed without stemming. The upgrade rebuilds `facts_fts` with
+    /// `porter` from active facts only.
+    #[test]
+    fn schema_v4_upgrade_rebuilds_a_stemmed_fact_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("structured.sqlite3");
+        let unstemmed_v3 = FTS_DDL.replace("porter unicode61", "unicode61");
+        assert_ne!(unstemmed_v3, FTS_DDL);
+        {
+            let staged = tempfile::Builder::new()
+                .prefix(".structured.")
+                .tempfile_in(dir.path())
+                .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                staged
+                    .as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+            let mut conn = connect(staged.path()).unwrap();
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(FACTS_PROPOSALS_DDL).unwrap();
+            tx.execute_batch(EPISODE_DDL).unwrap();
+            tx.execute_batch(&unstemmed_v3).unwrap();
+            tx.execute_batch(CONSOLIDATION_V4_DDL).unwrap();
+            for (content, active) in [("Prefer metric units", 1), ("Retired imperial units", 0)] {
+                let fact_id = crate::common::random_hex(16);
+                let digest = crate::common::sha256_hex(content);
+                tx.execute(
+                    "INSERT INTO facts(public_id,owner_id,content,category,content_digest,revision,active,created_ts,updated_ts)
+                     VALUES(?1,'user_alice',?2,'pref',?3,1,?4,1,1)",
+                    params![fact_id, content, digest, active],
+                )
+                .unwrap();
+                let rowid = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO facts_fts(rowid, title, value, tags) VALUES(?1, 'pref', ?2, '')",
+                    params![rowid, content],
+                )
+                .unwrap();
+            }
+            let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, 4);
+            tx.commit().unwrap();
+            conn.close().ok();
+            staged.persist_noclobber(&path).unwrap();
+        }
+        write_atomic(&marker_path(&path), MARKER_BODY, Some(0o600)).unwrap();
+        let store = StructuredMemoryStore::open(&path, &cfg(dir.path())).unwrap();
+        let hits = store.search_facts_fts("user_alice", "unit", 8).unwrap();
+        assert_eq!(hits.len(), 1, "stemmed and active only");
+        assert_eq!(hits[0].fact.content, "Prefer metric units");
+        store.with_connection(|conn| {
+            let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            let ddl: String = conn
+                .query_row("SELECT sql FROM sqlite_master WHERE name='facts_fts'", [], |r| r.get(0))
+                .unwrap();
+            assert!(ddl.contains("porter unicode61"), "{ddl}");
         });
     }
 

@@ -74,19 +74,32 @@ pub fn safe_match(raw: &str, max_tokens: usize, max_token_chars: usize) -> Optio
     match_expression(&tokenize_query(raw, max_tokens, max_token_chars))
 }
 
+/// Words a chat message uses to ask rather than to name a topic. A saved fact
+/// rarely contains them, and each one kept would take one of the few token
+/// slots and match unrelated facts ("before" in a coding lesson).
+const PROMPT_STOP_WORDS: &[&str] = &[
+    "a", "about", "after", "again", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "before",
+    "but", "by", "can", "could", "did", "do", "does", "doing", "for", "from", "get", "give", "go", "got", "had", "has",
+    "have", "he", "hello", "her", "here", "hey", "hi", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its",
+    "just", "know", "let", "like", "me", "mine", "my", "need", "now", "of", "ok", "okay", "on", "or", "our", "please",
+    "question", "quick", "remember", "remind", "say", "she", "should", "so", "some", "tell", "than", "thanks", "that",
+    "the", "their", "them", "then", "there", "these", "they", "this", "those", "to", "today", "up", "us", "want",
+    "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "yes", "you", "your",
+];
+
 /// Chat contains question words absent from saved facts. Match any meaningful
 /// term and let BM25 rank the bounded candidates; explicit keyword search stays AND.
+/// The whole message is scanned; when it holds more distinct terms than
+/// `max_tokens`, the longest are kept (earlier first among equals): a longer
+/// word is usually the more specific one, whatever its position.
 pub fn safe_prompt_match(raw: &str, max_tokens: usize, max_token_chars: usize) -> Option<String> {
-    const QUESTION_WORDS: &[&str] = &[
-        "a", "an", "the", "i", "me", "my", "we", "our", "you", "your", "it", "its", "is", "are", "am", "was", "were",
-        "be", "been", "do", "does", "did", "have", "has", "what", "which", "who", "when", "where", "why", "how", "can",
-        "could", "would", "should", "please", "tell", "about", "for", "to", "of", "in", "on", "with", "and", "or",
-    ];
     let mut tokens = tokenize_query(raw, raw.chars().count(), max_token_chars);
-    tokens.retain(|token| !QUESTION_WORDS.iter().any(|word| token.eq_ignore_ascii_case(word)));
+    tokens.retain(|token| !PROMPT_STOP_WORDS.iter().any(|word| token.eq_ignore_ascii_case(word)));
     // A repeated word would spend another of the few token slots on nothing new.
     let mut seen = std::collections::HashSet::new();
     tokens.retain(|token| seen.insert(token.to_lowercase()));
+    // Stable: equal lengths keep message order.
+    tokens.sort_by_key(|token| std::cmp::Reverse(token.chars().count()));
     tokens.truncate(max_tokens);
     joined_expression(&tokens, " OR ")
 }
@@ -121,15 +134,38 @@ mod tests {
     #[test]
     fn prompt_match_spends_token_slots_on_distinct_words() {
         let expr = safe_prompt_match("use /web search and /web research to research hvac near Web", 4, 32).unwrap();
-        for word in ["use", "web", "search", "research"] {
+        // Distinct words: use, web, search, research, hvac ("near" is an FTS
+        // operator). The four longest win; ties keep message order.
+        for word in ["research", "search", "hvac", "use"] {
             assert_eq!(
                 expr.matches(&format!("\"{word}\"")).count(),
                 3,
                 "{word} once per column: {expr}"
             );
         }
+        assert!(!expr.contains("\"web\""), "{expr}");
         let expr = safe_prompt_match("web web WEB hvac", 2, 32).unwrap();
-        assert!(expr.contains("\"hvac\""), "{expr}");
+        assert!(expr.contains("\"hvac\"") && expr.contains("\"web\""), "{expr}");
+    }
+
+    /// Filler words take no slot, and a keyword late in a long message is
+    /// still searched.
+    #[test]
+    fn prompt_match_skips_filler_and_reaches_late_keywords() {
+        let message = "Hey, quick question before we start on the refactor today: which units do I like?";
+        let tokens: Vec<String> = ["refactor", "start", "units"].iter().map(|t| t.to_string()).collect();
+        assert_eq!(
+            safe_prompt_match(message, 8, 32),
+            joined_expression(&tokens, " OR "),
+            "only the topic words remain"
+        );
+        let late = format!("{} units", "padding ".repeat(40));
+        assert!(safe_prompt_match(&late, 2, 32).unwrap().contains("\"units\""));
+        for filler in ["remind me of this", "that is like before today", "hey, quick question"] {
+            assert_eq!(safe_prompt_match(filler, 8, 32), None, "{filler}");
+        }
+        // Explicit keyword search keeps every word it is given.
+        assert!(safe_match("before units", 8, 32).unwrap().contains("\"before\""));
     }
 
     #[test]
