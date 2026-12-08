@@ -477,32 +477,44 @@ INVENTORY: tuple[dict[str, object], ...] = (
                     "rustup 1.28.2 binary was checked instead; it still reads RUSTUP_AUTO_INSTALL",
     },
     {
-        "name": "cloud chat providers (xAI Grok, Anthropic Claude, OpenAI-compatible)", "category": 3,
+        "name": "cloud chat providers (xAI Grok, Anthropic Claude)", "category": 3,
         "controls": {},
         "url": "docs/MODELS.md",
         "versions": "reqwest 0.13 (feature rustls: aws-lc-rs provider, rustls-platform-verifier 0.7); "
-                    "src/llm/cloud_chat.rs, src/llm/openai_chat.rs",
+                    "src/llm/cloud_chat.rs",
         "enforcement": "provider key present (OS credential store or inherited env) + model selection; "
-                       "spend ledger records tokens; no vendor-SDK telemetry switch exists -- the only "
-                       "egress IS the model call",
-        "scope": "console chat and coding runs", "reviewed": "2026-11-26",
+                       "spend ledger records tokens; no vendor-SDK telemetry switch exists -- primary "
+                       "Reqwest egress IS the model call (no proxy, no redirects)",
+        "scope": "console chat", "reviewed": "2026-12-07",
         "evidence": "feature traffic, not telemetry; never block with an env pair. reqwest "
                     "0.12.28->0.13.5 changelog read 2026-11-20: no telemetry or update check; 0.13.0 "
-                    "made the OS platform verifier the default for public TLS. Re-read 2026-11-26: "
-                    "pinned web, webhook and MCP clients call tls_certs_only with webpki-root-certs "
-                    "and do not build that verifier. Cloud chat and the cloud proposer still do, so "
-                    "on macOS and Windows the OS trust evaluator may fetch revocation or intermediate "
-                    "data on its own (rustls-platform-verifier 0.7.1 apple.rs says it does not limit "
-                    "that). No env control exists for those clients; loopback portal clients pin a "
-                    "certificate through use_preconfigured_tls and never reach the verifier",
+                    "made the OS platform verifier the default for public TLS. Re-reviewed 2026-12-07 "
+                    "(#992): pinned web, webhook and remote MCP clients call tls_certs_only with "
+                    "webpki-root-certs and do not instantiate the OS verifier. CloudChat "
+                    "(src/llm/cloud_chat.rs) and CloudProposerClient (src/agentic/cloud_proposer.rs) "
+                    "intentionally retain OS trust (tls-verifier: platform-public); operator accepted "
+                    "this cloud residual on 2026-12-07 (machine/MDM roots and possible macOS "
+                    "verifier-initiated OCSP, CRL, AIA or root-update traffic separate from primary "
+                    "Reqwest traffic; Windows is unsupported, #1222). No env control exists for those "
+                    "clients. Local OpenAI-compatible chat (src/llm/openai_chat.rs) and local proposer "
+                    "(src/agentic/proposer.rs) are loopback-only (LoopbackOnlyDns, tls-verifier: "
+                    "loopback); loopback portal clients pin a certificate through "
+                    "use_preconfigured_tls and never reach the verifier",
     },
     {
         "name": "agentic cloud proposer", "category": 3, "controls": {},
         "url": "docs/CODING_PIPELINE.md",
-        "versions": "reqwest blocking; src/agentic/proposer.rs, src/agentic/cloud_proposer.rs",
-        "enforcement": "--provider / --confirm-online on the agentic child; agentic.enabled ships false",
-        "scope": "agentic planner only", "reviewed": "2026-10-03",
-        "evidence": "policy-gated feature traffic",
+        "versions": "reqwest blocking (platform verifier); src/agentic/cloud_proposer.rs",
+        "enforcement": "--provider / --confirm-online on the agentic child; agentic.enabled ships false; "
+                       "primary Reqwest traffic uses no_proxy and no redirects",
+        "scope": "agentic planner only", "reviewed": "2026-12-07",
+        "evidence": "policy-gated feature traffic. Re-reviewed 2026-12-07 (#992): CloudProposerClient "
+                    "(src/agentic/cloud_proposer.rs) is the public platform-trust path (tls-verifier: "
+                    "platform-public); operator accepted the OS-trust residual on 2026-12-07 "
+                    "(machine/MDM roots and possible macOS verifier-initiated certificate-support "
+                    "traffic outside primary Reqwest controls; Windows unsupported). "
+                    "LocalProposerClient (src/agentic/proposer.rs) is loopback-only (LoopbackOnlyDns, "
+                    "tls-verifier: loopback)",
     },
     {
         "name": "ollama (loopback daemon)", "category": 3, "controls": {},
