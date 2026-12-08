@@ -579,13 +579,17 @@ Server audit lines go through one ordered writer thread behind a bounded queue
 does not block. A refused record merges into `<audit file>.gaps` (0600).
 `/api/status` and `/api/diag` show `audit_gap`, and the next process loads it.
 Sign-in, account create, role, disable, delete, keys and adoption return
-`AUDIT_NOT_RECORDED` and do not commit. The server
+`AUDIT_NOT_RECORDED` and do not commit. Role, disable and delete require
+`<event>_requested`; after SQLite, best-effort `<event>` (committed) or
+`<event>_failed`. Queue acceptance is not durability: gaps show in
+`audit_gap`; a missing outcome means unknown. The server
 flushes (at most 10 s) before an agentic child, `GET /api/audit`,
 `GET /api/diag/read`, and Ctrl-C/SIGTERM or desktop shutdown. An expired
 flush does not stop the spawn.
 
 - Locked by: `tests/common_layer.rs`, `tests/panels.rs`, `tests/chat_and_sessions.rs`,
   `src/common/audit.rs` units,
+  `tests/diag_routes.rs::an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_excerpt`,
   `tests/shim_and_agent_routes.rs::an_agentic_child_starts_after_the_audit_line_that_authorized_it`,
   `tests/secure_portal.rs::ctrl_c_and_sigterm_stop_serve_after_its_queued_audit_lines_land`.
 
