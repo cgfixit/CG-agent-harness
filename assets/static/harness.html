@@ -2928,6 +2928,7 @@ function agentRecord(r) {
   return r.parsed;
 }
 let agentWatchGeneration = 0;
+const AGENT_RECEIPT_WAITS_MS = [150, 300, 600, 1200];
 function rememberedAgentJob() {
   const id = new URLSearchParams(location.hash.slice(1)).get('agent-job') || '';
   return /^[0-9a-f]{32}$/.test(id) ? id : '';
@@ -2941,12 +2942,20 @@ async function watchAgentJob(id) {
   const stale = () => generation !== agentWatchGeneration || revision !== sessionRevision;
   try {
     const settings = await api('/api/agent/checks');
-    let previous = '';
+    let previous = '', receiptWaits = 0;
     while (!stale()) {
       const job = await api('/api/agent/jobs/' + encodeURIComponent(id));
       if (stale()) return;
       if (job.status !== previous) sys('job ' + id + ': ' + job.status);
       previous = job.status;
+      /* The server persists the outcome before it annotates the memory
+         receipt (agent_jobs.rs annotate_completion), so a poll can land in
+         between. Re-poll briefly; an older job without a receipt still renders. */
+      if ((job.status === 'finished' || job.status === 'failed') && job.result && !job.error
+          && !('memory_suggestion' in job.result) && receiptWaits < AGENT_RECEIPT_WAITS_MS.length) {
+        await new Promise(resolve => setTimeout(resolve, AGENT_RECEIPT_WAITS_MS[receiptWaits++]));
+        continue;
+      }
       if (job.status !== 'running') {
         if (job.result) {
           const record = agentRecord(job.result);
