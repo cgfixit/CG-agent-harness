@@ -93,9 +93,9 @@ Open `https://127.0.0.1:8790/` and trust the [local certificate](docs/SECURE_RES
 
 ### 3. Sign in
 
-1. **Set a password** (12+ characters) with the setup code from **Setup and recovery** or `<home>/setup-code`.
+1. **Set a password** (12+ characters) using the code in **Setup and recovery** or `<home>/setup-code`.
 2. `/model list`, `/model use <tag>`, `/help`.
-3. `/web allow https://example.org/*`, then `/web research <question>` or `/goal <question>` and `/loop 3`.
+3. `/web status` (provider), `/web allow https://example.org/*`, `/web research <question>` or `/goal <question>`, `/loop 3`.
 4. `/browse` needs Google Chrome and `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`: `/browse docs.python.org what does zipfile.Path do?`.
 
 ## Commands and docs

@@ -928,7 +928,7 @@ impl WebTool {
         let stored = self.read_page(&self.context_path(owner), None).is_ok();
         // Only `auto` follows the saved keys: a Tavily key first, then SerpAPI.
         let auto = self.search_provider == super::web_provider::SearchProvider::Auto;
-        let search_provider = self.search_provider.describe(
+        let primary = self.search_provider.primary(
             auto && !self.search_key()?.trim().is_empty(),
             auto && !self.tavily_key()?.trim().is_empty(),
         );
@@ -937,7 +937,8 @@ impl WebTool {
             "rules": policy.rules, "policy_revision": policy.revision,
             "mode": policy.mode, "blocked": policy.blocked,
             "policy_scope":"shared_home", "context_scope":"account", "limits":self.limits,
-            "search_provider": search_provider,
+            "search_provider": primary.status_label(auto),
+            "search_selection": {"primary": primary.name(), "automatic": auto},
             "public_google": self.public_google_status(&policy),
             // Whether a chat turn may read the exact URLs its own search listed.
             "search_result_reads": self.result_reads.enabled,
