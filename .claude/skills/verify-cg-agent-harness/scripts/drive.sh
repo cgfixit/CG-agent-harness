@@ -8,9 +8,11 @@ usage() {
   printf '%s\n' \
     "usage: drive.sh launch EVIDENCE" \
     "       drive.sh doctor EVIDENCE" \
+    "       drive.sh account EVIDENCE" \
     "       drive.sh cleanup EVIDENCE" \
     "EVIDENCE must be a new directory outside the checkout." \
-    "Set CGAH_BIN to the cgagentharness binary. CARGO_TARGET_DIR may live outside the checkout." >&2
+    "Set CGAH_BIN to the cgagentharness binary." \
+    "If CGAH_BIN is unset, CARGO_TARGET_DIR must already hold release or debug and must sit outside the checkout." >&2
   exit 2
 }
 
@@ -34,41 +36,74 @@ fail() {
 
 owned_tmpdir() {
   local path=$1 prefix=$2
-  local base dir
+  local base dir tmp root
   [[ -n "$path" && "$path" != "/" ]] || return 1
   base=$(basename -- "$path")
   [[ "$base" == "$prefix".* ]] || return 1
   dir=$(cd "$(dirname -- "$path")" && pwd -P) || return 1
-  case "$dir" in
-    /tmp|"${TMPDIR:-/tmp}") ;;
-    *) return 1 ;;
-  esac
-  [[ "$dir/$base" == "$path" ]]
+  # macOS TMPDIR is under /var/folders and /tmp is a symlink of /private/tmp.
+  # Compare the resolved parent with the resolved temp root.
+  root=${TMPDIR:-/tmp}
+  root=${root%/}
+  tmp=$(cd "$root" && pwd -P) || return 1
+  [[ "$dir" == "$tmp" ]] || return 1
+  [[ "$dir/$base" == "$path" ]] || return 1
+}
+
+abs_path() {
+  python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk 'NR == 1 { print $1 }'
+  else
+    shasum -a 256 "$1" | awk 'NR == 1 { print $1 }'
+  fi
+}
+
+same_server() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import os, subprocess, sys
+pid, home, bin_path = sys.argv[1:]
+needle = f"CGAGENTHARNESS_HOME={home}"
+want = os.path.realpath(bin_path) if os.path.exists(bin_path) else os.path.abspath(bin_path)
+if os.path.isdir(f"/proc/{pid}"):
+    raw = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+    if needle.encode() not in raw:
+        sys.exit(1)
+    exe = os.readlink(f"/proc/{pid}/exe")
+    deleted = exe.endswith(" (deleted)")
+    if deleted:
+        exe = exe[: -len(" (deleted)")]
+    got = os.path.abspath(exe) if deleted else os.path.realpath(exe)
+    sys.exit(0 if got == want else 1)
+env = subprocess.check_output(["ps", "-p", pid, "-wwE"], text=True, errors="replace")
+if needle not in env:
+    sys.exit(1)
+text = subprocess.check_output(
+    ["lsof", "-nP", "-a", "-p", pid, "-d", "txt", "-Fn"], text=True, errors="replace"
+)
+paths = [line[1:] for line in text.splitlines() if line.startswith("n") and len(line) > 1]
+sys.exit(0 if any(os.path.exists(path) and os.path.realpath(path) == want for path in paths) else 1)
+PY
 }
 
 stop_owned() {
-  local pid=$1 home=$2
+  local pid=$1 home=$2 bin=$3
   [[ "$pid" =~ ^[0-9]+$ ]] || return 0
-  if [[ -d "/proc/$pid" ]]; then
-    python3 - "$pid" "$home" <<'PY' || return 1
-import os, sys
-pid, home = sys.argv[1], sys.argv[2]
-raw = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
-needle = f"CGAGENTHARNESS_HOME={home}".encode()
-if needle not in raw:
-    sys.exit(1)
-exe = os.readlink(f"/proc/{pid}/exe")
-if not exe.endswith("cgagentharness") and not exe.endswith("cgagentharness (deleted)"):
-    sys.exit(1)
-PY
-    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  [[ -n "$bin" ]] || return 1
+  if kill -0 "$pid" 2>/dev/null; then
+    same_server "$pid" "$home" "$bin" || return 1
+    # BSD kill rejects a "--" end-of-options marker. A leading dash is the group.
+    kill -TERM "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     local _i
     for _i in 1 2 3 4 5 6 7 8 9 10; do
       kill -0 "$pid" 2>/dev/null || break
       sleep 0.2
     done
     if kill -0 "$pid" 2>/dev/null; then
-      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
     fi
   fi
 }
@@ -108,8 +143,18 @@ load_env() {
 
 listener_owned() {
   python3 - "$1" "$2" <<'PY'
-import os, pathlib, sys
+import os, pathlib, subprocess, sys
 pid, port = sys.argv[1], int(sys.argv[2])
+if not os.path.isdir(f"/proc/{pid}/fd"):
+    try:
+        text = subprocess.check_output(
+            ["lsof", "-nP", "-a", "-p", pid, f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN"],
+            text=True,
+            errors="replace",
+        )
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit(1)
+    sys.exit(0 if "LISTEN" in text else 1)
 hexport = f"{port:04X}"
 inodes = set()
 for fd in pathlib.Path(f"/proc/{pid}/fd").iterdir():
@@ -160,13 +205,20 @@ launch() {
   repo=$(repo_of_script)
   [[ -d "$repo/.git" || -f "$repo/.git" ]] || fail "cannot find the checkout from $repo"
   bin=${CGAH_BIN:-}
-  if [[ -z "$bin" && -x "$repo/target/release/cgagentharness" ]]; then
-    bin=$repo/target/release/cgagentharness
-  elif [[ -z "$bin" && -x "$repo/target/debug/cgagentharness" ]]; then
-    bin=$repo/target/debug/cgagentharness
+  local inferred=0
+  if [[ -z "$bin" && -n "${CARGO_TARGET_DIR:-}" ]]; then
+    inferred=1
+    if [[ -x "$CARGO_TARGET_DIR/release/cgagentharness" ]]; then
+      bin=$CARGO_TARGET_DIR/release/cgagentharness
+    elif [[ -x "$CARGO_TARGET_DIR/debug/cgagentharness" ]]; then
+      bin=$CARGO_TARGET_DIR/debug/cgagentharness
+    fi
   fi
   [[ -n "$bin" && -x "$bin" ]] || fail "set CGAH_BIN to an executable cgagentharness"
-  bin=$(readlink -f -- "$bin")
+  bin=$(abs_path "$bin")
+  if [[ "$inferred" -eq 1 && "$bin" == "$repo"/* ]]; then
+    fail "CARGO_TARGET_DIR is inside the checkout; set CGAH_BIN to the binary you built"
+  fi
   [[ ! -e "$evidence" ]] || refuse "evidence already exists: $evidence (pick a new directory)"
   local parent
   parent=$(dirname -- "$evidence")
@@ -194,8 +246,15 @@ PY
   [[ "$port" =~ ^[0-9]+$ && "$port" -ge 1024 && "$port" -le 65535 ]] || fail "could not choose a port"
   url="https://127.0.0.1:${port}"
   source_sha=$(git -C "$repo" rev-parse HEAD)
-  bin_sha=$(sha256sum -- "$bin" | awk 'NR == 1 { print $1 }')
+  bin_sha=$(file_sha256 "$bin")
   version=$(version_of "$bin")
+  # Linux has setsid. macOS does not; python starts the new session, then execs.
+  local -a starter
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    starter=(setsid)
+  else
+    starter=(python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])')
+  fi
   # env -i drops the operator's provider keys. Empty values still win over a home file.
   env -i \
     PATH="$PATH" \
@@ -212,7 +271,7 @@ PY
     GROK_API_KEY= \
     ANTHROPIC_API_KEY= \
     DEEPAGENT_API_KEY= \
-    setsid "$bin" serve --host 127.0.0.1 --port "$port" >"$home/serve.log" 2>&1 &
+    "${starter[@]}" "$bin" serve --host 127.0.0.1 --port "$port" >"$home/serve.log" 2>&1 &
   pid=$!
   for attempt in $(seq 1 120); do
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -231,7 +290,7 @@ PY
     fi
     if [[ "$attempt" -eq 120 ]]; then
       cp -- "$home/serve.log" "$evidence/serve.log" 2>/dev/null || true
-      stop_owned "$pid" "$home" || fail "could not confirm the server before stopping it"
+      stop_owned "$pid" "$home" "$bin" || fail "could not confirm the server before stopping it"
       remove_owned "$home" cgah-verify-home
       remove_owned "$user_home" cgah-verify-user
       fail "server was not usable within 60s; see $evidence/serve.log"
@@ -269,24 +328,14 @@ EOF
 doctor() {
   local evidence=$1
   [[ -n "$evidence" && -d "$evidence" ]] || fail "evidence directory is missing"
-  [[ -d /proc/self ]] || fail "doctor reads /proc and is unverified off Linux"
   load_env "$evidence"
   kill -0 "$CGAH_PID" 2>/dev/null || fail "pid $CGAH_PID is not running"
-  python3 - "$CGAH_PID" "$CGAGENTHARNESS_HOME" "$CGAH_BIN" <<'PY' || fail "pid is not the recorded server"
-import os, sys
-pid, home, bin_path = sys.argv[1:]
-raw = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
-if f"CGAGENTHARNESS_HOME={home}".encode() not in raw:
-    sys.exit(1)
-exe = os.path.realpath(f"/proc/{pid}/exe")
-if exe != os.path.realpath(bin_path):
-    sys.exit(1)
-PY
+  same_server "$CGAH_PID" "$CGAGENTHARNESS_HOME" "$CGAH_BIN" || fail "pid is not the recorded server"
   listener_owned "$CGAH_PID" "$CGAH_PORT" || fail "pid does not own $CGAH_PORT"
   local live_sha live_bin version
   live_sha=$(git -C "$CGAH_REPO" rev-parse HEAD)
   [[ "$live_sha" == "$CGAH_SOURCE_SHA" ]] || fail "checkout SHA changed"
-  live_bin=$(sha256sum -- "$CGAH_BIN" | awk 'NR == 1 { print $1 }')
+  live_bin=$(file_sha256 "$CGAH_BIN")
   [[ "$live_bin" == "$CGAH_BIN_SHA256" ]] || fail "binary bytes changed"
   version=$(version_of "$CGAH_BIN")
   status_body=$(curl --noproxy '*' --cacert "$CGAGENTHARNESS_HOME/public-certificate.pem" -fsS "$CGAH_URL/api/status")
@@ -309,6 +358,47 @@ PY
   printf 'doctor ok pid %s port %s sha %s\n' "$CGAH_PID" "$CGAH_PORT" "$live_sha"
 }
 
+account() {
+  local evidence=$1
+  [[ -n "$evidence" && -d "$evidence" ]] || fail "evidence directory is missing"
+  load_env "$evidence"
+  local code pass chat
+  chat=$(curl --noproxy '*' --cacert "$CGAGENTHARNESS_HOME/public-certificate.pem" -s -o /dev/null -w '%{http_code}' -X POST "$CGAH_URL/api/chat" -H 'Content-Type: application/json' -d '{"message":"x"}')
+  [[ "$chat" == "401" ]] || fail "unauthenticated chat returned $chat"
+  printf '401\n' >"$evidence/chat-unauth.txt"
+  code=$(cat "$CGAGENTHARNESS_HOME/setup-code")
+  printf '%s\n' "$code" | CGAGENTHARNESS_HOME="$CGAGENTHARNESS_HOME" "$CGAH_BIN" account --url "$CGAH_URL" login admin >"$evidence/login.json"
+  pass=$(cat "$CGAGENTHARNESS_HOME/verify-password")
+  printf '%s\n%s\n' "$code" "$pass" | CGAGENTHARNESS_HOME="$CGAGENTHARNESS_HOME" "$CGAH_BIN" account --url "$CGAH_URL" password >"$evidence/password.json"
+  [[ ! -e "$CGAGENTHARNESS_HOME/setup-code" ]] || fail "setup code was not removed"
+  CGAGENTHARNESS_HOME="$CGAGENTHARNESS_HOME" "$CGAH_BIN" account --url "$CGAH_URL" whoami >"$evidence/whoami.json"
+  python3 - "$CGAGENTHARNESS_HOME/cli-session.json" "$CGAGENTHARNESS_HOME/status.cookies" <<'PY'
+import json, os, sys
+session = json.load(open(sys.argv[1]))["cookie"].split("=", 1)[1]
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as output:
+    output.write("# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tTRUE\t0\tcgagentharness_session\t" + session + "\n")
+PY
+  curl --noproxy '*' --cookie "$CGAGENTHARNESS_HOME/status.cookies" --cacert "$CGAGENTHARNESS_HOME/public-certificate.pem" -fsS "$CGAH_URL/api/status" >"$evidence/status.json"
+  python3 - "$evidence/login.json" "$evidence/password.json" "$evidence/whoami.json" "$evidence/status.json" "$CGAGENTHARNESS_HOME" <<'PY'
+import json, sys
+login, password, whoami, status = [json.load(open(path)) for path in sys.argv[1:5]]
+home = sys.argv[5]
+if login.get("username") != "admin" or login.get("must_change_password") is not True:
+    sys.exit(1)
+if password.get("ok") is not True or password.get("must_change_password") is not False:
+    sys.exit(1)
+if whoami.get("username") != "admin" or whoami.get("must_change_password") is not False:
+    sys.exit(1)
+if status.get("home") != home or "status" in status:
+    sys.exit(1)
+PY
+  if grep -F -q -e "$code" -e "$pass" "$evidence/login.json" "$evidence/password.json" "$evidence/whoami.json" "$evidence/status.json"; then
+    fail "evidence contains the setup code or the password"
+  fi
+  printf 'account ok evidence %s\n' "$evidence"
+}
+
 cleanup() {
   local evidence=$1
   [[ -n "$evidence" && -d "$evidence" ]] || fail "evidence directory is missing"
@@ -317,7 +407,7 @@ cleanup() {
     exit 0
   fi
   load_env "$evidence"
-  stop_owned "$CGAH_PID" "$CGAGENTHARNESS_HOME" || fail "pid $CGAH_PID is not the recorded server; not killing it"
+  stop_owned "$CGAH_PID" "$CGAGENTHARNESS_HOME" "$CGAH_BIN" || fail "pid $CGAH_PID is not the recorded server; not killing it"
   if [[ -d "$CGAGENTHARNESS_HOME" ]]; then
     remove_owned "$CGAGENTHARNESS_HOME" cgah-verify-home
   fi
@@ -342,6 +432,7 @@ EOF
 case "$1" in
   launch) launch "$2" ;;
   doctor) doctor "$2" ;;
+  account) account "$2" ;;
   cleanup) cleanup "$2" ;;
   *) usage ;;
 esac

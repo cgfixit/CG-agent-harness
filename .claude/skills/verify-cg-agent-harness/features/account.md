@@ -20,19 +20,13 @@ Until the replacement, operational status stays closed.
 
 ## Driving it with drive.sh
 
-Preconditions:
+Preconditions: `drive.sh doctor` just exited 0, and `setup-code` plus `verify-password` exist. Do not use `set -x`.
 
-- `drive.sh doctor` just exited 0 on this evidence directory.
-- `run.env` is sourced. `CGAGENTHARNESS_HOME/setup-code` and `verify-password` exist.
-- You are not using `set -x`.
+```bash
+bash .claude/skills/verify-cg-agent-harness/scripts/drive.sh account /tmp/cgah-evidence-ONE
+```
 
-- **Closed status.** Save the public body. `status-before.json` from `launch` already has `status` equal to `login required for operational details`. Curl it again only if you did not keep that file.
-- **Chat refused.** `curl --noproxy '*' --cacert "$CGAGENTHARNESS_HOME/public-certificate.pem" -s -o /dev/null -w '%{http_code}' -X POST "$CGAH_URL/api/chat" -H 'Content-Type: application/json' -d '{"message":"x"}'` prints `401`.
-- **Login.** `code=$(cat "$CGAGENTHARNESS_HOME/setup-code")` then `printf '%s\n' "$code" | "$CGAH_BIN" account --url "$CGAH_URL" login admin > "$CGAH_EVIDENCE/login.json"`. The file contains `"username": "admin"` and `"must_change_password": true`.
-- **Replace the password.** `pass=$(cat "$CGAGENTHARNESS_HOME/verify-password")` then `printf '%s\n%s\n' "$code" "$pass" | "$CGAH_BIN" account --url "$CGAH_URL" password > "$CGAH_EVIDENCE/password.json"`. The file contains `"ok": true` and `"must_change_password": false`. `$CGAGENTHARNESS_HOME/setup-code` is gone.
-- **Whoami.** `"$CGAH_BIN" account --url "$CGAH_URL" whoami > "$CGAH_EVIDENCE/whoami.json"`. Username is `admin` and `must_change_password` is false.
-- **Open status.** Build a mode-0600 cookie file under the home from `cli-session.json` (the `cgagentharness_session` value, Netscape format, as `scripts/smoke-ollama.sh` does). `curl --noproxy '*' --cookie "$CGAGENTHARNESS_HOME/status.cookies" --cacert "$CGAGENTHARNESS_HOME/public-certificate.pem" -fsS "$CGAH_URL/api/status" > "$CGAH_EVIDENCE/status.json"`. `home` equals `$CGAGENTHARNESS_HOME`. The closed-status string is absent.
-- **Cookie stays put.** `cli-session.json` and `status.cookies` are not under `$CGAH_EVIDENCE`.
+The command writes `chat-unauth.txt` (`401`), `login.json` (`username` `admin`, `must_change_password` true), `password.json` (`ok` true, `must_change_password` false), `whoami.json` (admin, `must_change_password` false), and `status.json` (`home` equals the disposable home, no closed-status string). It removes `setup-code`. The cookie file stays under the home, not under the evidence directory. The setup code and the password are not in those JSON files.
 
 ## Gotchas
 

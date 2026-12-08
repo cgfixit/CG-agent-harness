@@ -17,6 +17,6 @@ a second server at it.
 - [Loopback console](console.md). Public page, closed status, open status.
 - [Web URL check](web-check.md). Policy check with no page fetch.
 - [netconnect status](netconnect.md). Closed gate, no packets.
-- [Native Mac app](native.md). Unverified on Linux.
+- [Native Mac app](native.md). Signed app unverified. The CLI lane runs on Linux and macOS.
 
 A headed browser, a live model, session export, and MCP are outside this map.

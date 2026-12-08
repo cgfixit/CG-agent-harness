@@ -3071,14 +3071,14 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     (".claude/skills/fable-protocol/SKILL.md", Agent, 740),
     (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 500),
     (".claude/skills/verification-specialist/SKILL.md", Agent, 550),
-    // why: Linux loopback verification skill (2026-12-08). Replaces the Mac-only
-    // .cursor skill #1314 deleted. 940 words, cap 1000.
-    (".claude/skills/verify-cg-agent-harness/SKILL.md", Agent, 1_000),
-    // why: account sign-in journey for that skill. 461 words, cap 500.
+    // why: Linux and macOS loopback verification skill (2026-12-08). Replaces the
+    // Mac-only .cursor skill #1314 deleted. 1143 words, cap 1200.
+    (".claude/skills/verify-cg-agent-harness/SKILL.md", Agent, 1_200),
+    // why: account sign-in journey for that skill. 337 words, cap 500.
     (".claude/skills/verify-cg-agent-harness/features/account.md", Agent, 500),
     // why: loopback console journey for that skill. 355 words, cap 400.
     (".claude/skills/verify-cg-agent-harness/features/console.md", Agent, 400),
-    // why: signed Mac app journey, marked unverified on Linux. 296 words, cap 340.
+    // why: signed Mac app journey. CLI runners do not prove it. 325 words, cap 340.
     (".claude/skills/verify-cg-agent-harness/features/native.md", Agent, 340),
     // why: netconnect status journey for that skill. 248 words, cap 280.
     (
@@ -3108,7 +3108,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator-requested per-file index of the folder (one line per file); size plus about 10%, rounded up to the next 10.
     // why: operator-approved (2026-11-01) raise from 460 to 500 for the workflow index; the file was at its cap after the desktop-check trigger fix.
     // why: Christopher, 2026-11-18 1:56 PM ET: "increase word cap 100 words". Raise this row from 500 to 600 rather than trim.
-    (".github/workflows/README.md", Agent, 600),
+    // why: verify-skill.yml index row (2026-12-08). 615 words, cap 650.
+    (".github/workflows/README.md", Agent, 650),
     // why: netconnect passive CLI and LAN scope rule; rounded up to the next 100.
     // why: OS credential store sentence for managed provider keys; 1907 words after the main merge, rounded up to the next 100.
     // why: feature contracts folded into an INVARIANTS.md section table; 1491 words, rounded up to the next 100.
@@ -3382,7 +3383,9 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
 // why: Christopher Grady (2026-12-01) raised the Guide group cap from 23_700 to 24_000 rather than trim the 7 words over it (measured 23_707).
 // why: the verify-cg-agent-harness skill (2026-12-08) put Agent at about 21,400 words.
 // 21,500 is the next 500 above that total. The old 20,297 cap could not hold the new files.
-const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 24_000), (Evidence, 500), (Agent, 21_500)];
+// why: the macOS lane and the verify-skill workflow row (2026-12-08) put Agent over 21,500.
+// 22,000 is the next 500 above that total.
+const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 24_000), (Evidence, 500), (Agent, 22_000)];
 
 /// A group cap this far above its words fails too, so a deletion locks in
 /// instead of leaving room to regrow.

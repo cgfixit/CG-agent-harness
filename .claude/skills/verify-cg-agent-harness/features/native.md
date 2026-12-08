@@ -1,8 +1,10 @@
 # Native Mac app
 
-Unverified on Linux. The signed app, its WKWebView, and the macOS sandbox
-are a different program from `cgagentharness serve` on this machine. Do not
-mark this file passed from a Linux run.
+The signed app, its WKWebView, Keychain trust, and Developer ID signature
+are a different program from `cgagentharness serve`. Do not mark this file
+passed from `drive.sh` on Linux or on a GitHub `macos-latest` runner. That
+runner proves the CLI lane only. An M5 Pro with the signed bundle is still
+required for the bullets below.
 
 ## Sub-features
 
@@ -21,14 +23,14 @@ mark this file passed from a Linux run.
 
 Preconditions:
 
-- The machine is arm64 macOS. This Linux helper cannot satisfy that.
+- The machine is arm64 macOS with the candidate bundle. `drive.sh` on `macos-latest` does not satisfy that.
 - `CGAH_BIN` is the binary inside the candidate bundle, not a `cargo` debug build.
 - Read [cgagentharness-release](../../../../.codex/skills/cgagentharness-release/SKILL.md) before trusting a bundle.
 
 - **Unverified bundle.** `bash scripts/package-desktop.sh` from the candidate checkout. Confirm `Contents/Resources/COMMIT` equals `git rev-parse HEAD`.
 - **Unverified signature.** `codesign --verify --deep --strict` on `CG Agent Harness.app`.
 - **Unverified window.** Launch that app with a disposable `CGAGENTHARNESS_HOME`. Match the WKWebView origin to the child listen port. Sign in and send `/status`. The reply shows that home.
-- **Do not substitute.** `drive.sh launch` on Linux does not run this list. Record each bullet unverified until a Mac run captures it.
+- **Do not substitute.** `drive.sh launch` does not run this list on either OS. Record each bullet unverified until an M5 Pro captures it.
 
 ## Gotchas
 
