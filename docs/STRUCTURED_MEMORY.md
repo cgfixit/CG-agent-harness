@@ -103,12 +103,13 @@ excludes memory.
 
 ## FTS retrieval
 
-Contentless FTS5 indexes active facts and co-updates on mutation; bounded,
+Contentless, Porter-stemmed FTS5 indexes active facts and co-updates on mutation; bounded,
 quoted tokens keep input out of MATCH syntax. Explicit searches match all
 selected terms, and `/search` returns candidates only. `retrieve: true` or
 `/memory retrieve` force-includes rechecked candidates for one turn.
 `auto_retrieval` can include top hits without an explicit pick, matching
-any meaningful term. `max_retrieval_results`
+any meaningful term in the whole message: filler words are skipped and the
+longest `max_retrieval_tokens` terms kept. `max_retrieval_results`
 bounds both paths. Busy or corrupt retrieval fails soft for chat; audit
 records status and counts. `/facts?q=…` is a separate literal substring
 lookup. Enabling retrieval rebuilds indexes from active facts.
@@ -139,7 +140,8 @@ consolidation are suggestion operations.
 ## Rollback
 
 Turning a gate off stops its path and keeps rows; export or purge
-needs an open store.
+needs an open store. Schema v5 rebuilt the index for
+stemming; older binaries refuse a v5 store.
 
 ## Verify
 
