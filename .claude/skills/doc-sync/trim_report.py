@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Measure a cg-doc-sync pass: words per changed doc against a base ref, the
+"""Measure a doc-sync pass: words per changed doc against a base ref, the
 trim band, and relative links that no longer resolve.
 
 Read-only: runs `git show` and reads files; never writes, builds or dials.
 Exit 0 when every changed in-scope doc sits in the band and every relative
 link resolves, 1 when one does not, 2 when git or the base ref is unusable.
 
-Usage: python3 .claude/skills/cg-doc-sync/trim_report.py [--base origin/main]
+Usage: python3 .claude/skills/doc-sync/trim_report.py [--base origin/main]
        [--min 5] [--max 15] [PATH ...]
 """
 import argparse
@@ -66,14 +66,14 @@ def main():
     args = parser.parse_args()
 
     if git("rev-parse", "--verify", "--quiet", args.base).returncode != 0:
-        print(f"cg-doc-sync: base ref {args.base!r} not found; fetch it first", file=sys.stderr)
+        print(f"doc-sync: base ref {args.base!r} not found; fetch it first", file=sys.stderr)
         return 2
     paths = args.paths or changed_docs(args.base)
     if paths is None:
-        print("cg-doc-sync: git diff failed", file=sys.stderr)
+        print("doc-sync: git diff failed", file=sys.stderr)
         return 2
     if not paths:
-        print(f"cg-doc-sync: no README.md or docs/*.md changed against {args.base}")
+        print(f"doc-sync: no README.md or docs/*.md changed against {args.base}")
         return 0
 
     failures = 0
@@ -88,7 +88,7 @@ def main():
         now = words(text)
         shown = git("show", f"{args.base}:{path}")
         if shown.returncode != 0:
-            print(f"{path:40} {'new':>6} {now:>6} {'-':>7}  FAIL new file (cg-doc-sync edits in place)")
+            print(f"{path:40} {'new':>6} {now:>6} {'-':>7}  FAIL new file (doc-sync edits in place)")
             failures += 1
             continue
         base = words(shown.stdout)

@@ -137,7 +137,7 @@ not runtime `/api/skills` plugins.
 - **Right fix:** Every audited claim is a *hypothesis*. Before editing, `grep`
   the quoted anchor in the named file; skip the finding if it does not match.
   Quote code values (config defaults, ranges, alias spellings) from `rg`, never
-  from the report (the `cg-doc-sync` "quote from `rg`" rule).
+  from the report (the `doc-sync` "quote from `rg`" rule).
 - **Evidence:** 2026-09-16 docs refresh (PR #131): 1 of ~20 findings was
   fabricated.
 
