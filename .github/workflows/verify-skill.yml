@@ -1,0 +1,94 @@
+# Drive the loopback verification skill on Linux and macOS.
+# Path-filtered and manual. Not a merge gate. No secrets and no model calls.
+# The helper starts `serve` on loopback. It does not enter bubblewrap or Seatbelt.
+# macos-latest proves the CLI lane. It does not prove the signed app, Keychain, or WKWebView.
+name: Verify - loopback console skill
+
+on:
+  pull_request:
+    paths:
+      - ".claude/skills/verify-cg-agent-harness/**"
+      - ".github/workflows/verify-skill.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: verify-skill-${{ github.workflow }}-${{ github.ref }}
+  # Pull requests only. Do not cancel main, tags, schedules, or release calls.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  drive:
+    name: verify skill (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      GROK_API_KEY: ""
+      ANTHROPIC_API_KEY: ""
+      DEEPAGENT_API_KEY: ""
+      CGAGENTHARNESS_AGENTIC_WRITE_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: "1.89"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          # `runner` is not available on the job env. Keep the build outside the checkout.
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cgah-target
+        with:
+          # Restores ci.yml's test build; only that job saves dev-* .
+          shared-key: dev-${{ runner.os }}
+          save-if: false
+      - name: Install Linux credential-store build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+      - name: Build the console binary
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cgah-target
+        run: cargo build --locked --bin cgagentharness
+      - name: Launch, doctor, account, cleanup
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cgah-target
+        run: |
+          set -euo pipefail
+          evidence="${RUNNER_TEMP}/cgah-evidence"
+          export CGAH_BIN="${CARGO_TARGET_DIR}/debug/cgagentharness"
+          helper=".claude/skills/verify-cg-agent-harness/scripts/drive.sh"
+          bash "$helper" launch "$evidence"
+          bash "$helper" doctor "$evidence" | tee "$evidence/doctor.txt"
+          bash "$helper" account "$evidence"
+          url=$(awk '/^url /{print $2}' "$evidence/launch.txt")
+          bash "$helper" cleanup "$evidence"
+          test -f "$evidence/launch.txt"
+          test -f "$evidence/doctor.txt"
+          test -f "$evidence/chat-unauth.txt"
+          test -f "$evidence/login.json"
+          test -f "$evidence/password.json"
+          test -f "$evidence/whoami.json"
+          test -f "$evidence/status.json"
+          test -f "$evidence/cleanup.txt"
+          test ! -f "$evidence/run.env"
+          if curl --noproxy '*' -fsS --max-time 3 "$url/api/status" >/dev/null 2>&1; then
+            echo "server still accepts connections after cleanup" >&2
+            exit 1
+          fi
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-skill-evidence-${{ runner.os }}
+          path: ${{ runner.temp }}/cgah-evidence
+          if-no-files-found: warn
+          retention-days: 7

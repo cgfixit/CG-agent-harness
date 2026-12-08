@@ -48,4 +48,5 @@ the model. The worker receives a bounded diff and guides and can commit to the e
 | [`netconnect.yml`](netconnect.yml) | Scope/flag tests and Linux no-packet proof; filtered pushes/PRs or manual. |
 | [`live-ollama.yml`](live-ollama.yml) | Real-model fingerprints on Linux/macOS; filtered PRs, daily or manual; downloads models. |
 | [`install-macos.yml`](install-macos.yml) | Installer and launcher acceptance; filtered PRs or manual. |
+| [`verify-skill.yml`](verify-skill.yml) | Loopback console skill on Linux and macOS; skill paths or manual. No model calls. |
 | [`copilot-setup-steps.yml`](copilot-setup-steps.yml) | Copilot's reserved setup file/job installs tracked hooks; self-edits or manual. |
