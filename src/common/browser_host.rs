@@ -244,7 +244,13 @@ fn prepare_browser(exe: &Path, home: &Path) -> u8 {
         dir.display()
     );
     let status = Command::new("npm")
-        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .args([
+            "ci",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+            "--no-update-notifier",
+        ])
         .current_dir(&dir)
         .env("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
         .stdin(Stdio::null())
@@ -593,19 +599,16 @@ impl Sidecar {
         rewrite_approved_body: bool,
     ) -> Result<Self, String> {
         let playwright_root = playwright_for(script, &Home::resolve(None).root)?;
-        let mut command = Command::new("node");
-        command
+        let child = Command::new("node")
             .arg(script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .env_clear()
             .envs(child_environment())
-            .env("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1");
-        if let Some(root) = &playwright_root {
-            command.env(PLAYWRIGHT_ROOT_ENV, root);
-        }
-        let child = command
+            .env("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")
+            // Only a bundled sidecar gets it: where `browser prepare` put Playwright.
+            .envs(playwright_root.iter().map(|root| (PLAYWRIGHT_ROOT_ENV, root)))
             .spawn()
             .map_err(|err| format!("node sidecar failed to start: {err}"))?;
         let wait = takeover
