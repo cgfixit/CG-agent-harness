@@ -133,33 +133,26 @@ pub(super) fn write_pay(
     {
         return false;
     }
-    let acts = plan.prompt();
-    let has_action = acts
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| r["kind"] == "author_action")
-        .any(|r| {
-            let cited = r["id"]
-                .as_u64()
-                .and_then(|i| answer?.unique_row(i as usize))
-                .and_then(parse_evidence);
-            let Some(FactEvidence::Cited { excerpt, .. }) = cited else {
-                return false;
-            };
-            let tail = excerpt.quote.strip_prefix(pay.author).unwrap_or("");
-            [
-                " has expanded ",
-                " has updated ",
-                " has revised ",
-                " expanded ",
-                " updated ",
-                " revised ",
-            ]
-            .iter()
-            .any(|action| tail.starts_with(action))
-                && verify(&excerpt, shown).is_some_and(|v| same_record(&shown[v.first], pay.record))
-        });
+    let has_action = plan.rows().filter(|row| row.kind == "author_action").any(|row| {
+        let cited = answer
+            .and_then(|answer| answer.unique_row(row.id))
+            .and_then(parse_evidence);
+        let Some(FactEvidence::Cited { excerpt, .. }) = cited else {
+            return false;
+        };
+        let tail = excerpt.quote.strip_prefix(pay.author).unwrap_or("");
+        [
+            " has expanded ",
+            " has updated ",
+            " has revised ",
+            " expanded ",
+            " updated ",
+            " revised ",
+        ]
+        .iter()
+        .any(|action| tail.starts_with(action))
+            && verify(&excerpt, shown).is_some_and(|v| same_record(&shown[v.first], pay.record))
+    });
     if !has_action {
         return false;
     }

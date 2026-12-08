@@ -24,7 +24,7 @@
 
 ## The research loop
 
-Code owns permission, budgets and deadlines; the model picks searches, pages and conclusions.
+Models choose searches, pages and conclusions within permissions, budgets and deadlines.
 
 ```mermaid
 flowchart TD
@@ -42,7 +42,7 @@ flowchart TD
     K -->|references survive compaction| A
 ```
 
-`all` is the default. The digest proves provenance, not support; `GOAL_DONE` is model advice ([#772](https://github.com/cgfixit/CG-agent-harness/issues/772)).
+`all` is the default. Digests establish provenance. Opt-in revision citations follow fact IDs. `GOAL_DONE` is advisory ([#772](https://github.com/cgfixit/CG-agent-harness/issues/772)).
 
 ## Design invariants
 

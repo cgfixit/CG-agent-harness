@@ -429,12 +429,8 @@ fn listed_addition(
     answer: &super::FactAnswer,
     shown: &[Passage],
 ) -> Option<Citation> {
-    let inventory = plan.prompt();
-    let mut authors = inventory
-        .as_array()?
-        .iter()
-        .filter(|row| row["label"].as_str().is_some_and(affected_author_label));
-    let id = authors.next()?["id"].as_u64()? as usize;
+    let mut authors = plan.rows().filter(|row| affected_author_label(row.label));
+    let id = authors.next()?.id;
     if authors.next().is_some() {
         return None;
     }
@@ -543,13 +539,9 @@ pub(super) fn missing_affiliation(
     }
     let value = &selection.quote[before.len() - person.len()..];
 
-    let inventory = plan.prompt();
-    let mut authors = inventory
-        .as_array()?
-        .iter()
-        .filter(|row| row["label"].as_str().is_some_and(affected_author_label));
+    let mut authors = plan.rows().filter(|row| affected_author_label(row.label));
     if let Some(row) = authors.next() {
-        let author = answer?.unique_row(row["id"].as_u64()? as usize)?;
+        let author = answer?.unique_row(row.id)?;
         let super::FactEvidence::Cited {
             excerpt,
             attribution: None,

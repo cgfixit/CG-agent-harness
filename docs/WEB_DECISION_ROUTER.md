@@ -81,7 +81,7 @@ A failed fallback leaves the pinned error or thin page;
 [Evidence selection](../src/server/chat_web/evidence.rs) uses focused BM25
 queries: at most three passages per read, two per page across pages, and
 receipts over whole passages. Markdown headings end dated-revision continuations.
-Revision quotes may cross adjacent passages of one snapshot, in either order.
+Revision quotes may span adjacent passages of one snapshot in either order. Facts retain assigned evidence IDs, including affiliation pairs.
 Edition titles and URLs use source metadata; volume and issue may cite the full publisher citation; issuers cite the notice; affiliation evidence may add the same author’s corrected list and heading.
 Omitted `refresh` favors fresh goal cache, else reads refresh; `true`
 refreshes once per page per turn; `false` permits policy-checked reuse.
