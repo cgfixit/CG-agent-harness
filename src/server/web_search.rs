@@ -1115,15 +1115,22 @@ impl WebTool {
     }
 
     pub fn require_enabled(&self, enabled: bool) -> Result<Policy> {
-        self.check_enabled()?;
-        if !enabled {
-            return Err(error("WEB_DISABLED", "web access is disabled"));
-        }
-        let (policy, _) = self.policy_or_empty()?;
+        let policy = self.enabled_policy(enabled)?;
         if policy.refuses_all() {
             return Err(error("WEB_ALLOWLIST_EMPTY", "empty URL policy refuses all web access"));
         }
         Ok(policy)
+    }
+
+    /// The policy while web access is on, before `require_enabled`'s
+    /// empty-allowlist refusal: public Google search still reads its blocked
+    /// rules to say which refusal applies (#1311).
+    pub(super) fn enabled_policy(&self, enabled: bool) -> Result<Policy> {
+        self.check_enabled()?;
+        if !enabled {
+            return Err(error("WEB_DISABLED", "web access is disabled"));
+        }
+        Ok(self.policy_or_empty()?.0)
     }
 
     /// The policy for a mutation: a missing file starts empty, an unreadable or

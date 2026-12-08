@@ -51,7 +51,9 @@ impl SearchProvider {
         match self {
             Self::Auto if tavily_keyed => "Tavily (auto: a saved Tavily key is searched first)",
             Self::Auto if keyed => "Google via SerpAPI",
-            Self::Auto | Self::GooglePublic => "public Google (may require JavaScript/CAPTCHA)",
+            Self::Auto => "public Google (may require JavaScript/CAPTCHA)",
+            // The console reads `google-public` here: this mode reads no saved key (#1311).
+            Self::GooglePublic => "public Google (web.search.provider: google-public; may require JavaScript/CAPTCHA)",
             Self::Serpapi => "Google via SerpAPI (web.search.provider: serpapi)",
             Self::Tavily => "Tavily (web.search.provider: tavily)",
         }
@@ -486,6 +488,9 @@ mod tests {
         assert_eq!(auto.describe(true, false), "Google via SerpAPI");
         assert!(auto.describe(false, false).starts_with("public Google"));
         assert!(SearchProvider::Serpapi.describe(true, true).contains("serpapi"));
+        assert!(SearchProvider::GooglePublic
+            .describe(true, true)
+            .contains("web.search.provider: google-public"));
     }
 
     #[test]
