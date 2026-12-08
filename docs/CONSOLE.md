@@ -34,6 +34,9 @@ Tuned replies obey the chat reply cap. Two explicit zero caps warn; a
 missing key uses the shipped cap.
 See [reloadable limits](INSTALL.md#reload-limits-without-a-restart).
 
+An unattended browser loop retries a rate-limited turn once within five
+minutes. If the browser resumes after that deadline, the loop stops.
+
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist run state under `loops/` and recheck the owner per turn;
 restart does not resume them. Attachment and manual loops run in the
