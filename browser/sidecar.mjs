@@ -10,7 +10,17 @@ import os from "node:os";
 import path from "node:path";
 import { urlToHttpOptions } from "node:url";
 import { createInterface } from "node:readline";
-import { chromium } from "playwright";
+import { createRequire } from "node:module";
+
+// A clone loads Playwright from browser/node_modules. The app's bundled copy
+// cannot keep packages in its signed bundle; the harness names the directory
+// `cgagentharness browser prepare` filled instead (<home>/browser).
+// Chrome inherits this environment: keep it to the host's allowlist.
+const playwrightRoot = process.env.CGAH_PLAYWRIGHT_ROOT;
+delete process.env.CGAH_PLAYWRIGHT_ROOT;
+const { chromium } = playwrightRoot
+  ? createRequire(path.join(playwrightRoot, "package.json"))("playwright")
+  : await import("playwright");
 
 const MAX_TEXT = 4000;
 const MAX_ELEMENTS = 40;
