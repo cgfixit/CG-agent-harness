@@ -28,8 +28,9 @@ the model. The worker receives a bounded diff and guides and can commit to the e
 | File | Purpose and trigger |
 |---|---|
 | [`bundle.yml`](bundle.yml) | CLI archives and universal macOS app artifacts on main pushes; does not publish releases. |
-| [`desktop.yml`](desktop.yml) | Reusable universal macOS build, dependency policy and bundle verification; Bundle, release or manual. |
-| [`desktop-check.yml`](desktop-check.yml) | Advisory desktop fmt, Clippy, tests and dependency policy for changes to `desktop/`, `local_tls.rs`, the backend handshake (`src/server/desktop.rs`), `start-web.sh`, `package-desktop.sh`, `prepare-cargo.py` or this workflow; manual dispatch also supported. |
+| [`macbook-e2e.yml`](macbook-e2e.yml) | Manual main dispatch: `Mac` verifies arm64 archive, authenticated restart and Chrome takeover. |
+| [`desktop.yml`](desktop.yml) | Universal macOS build, policy and bundle verification; Bundle, release or manual. |
+| [`desktop-check.yml`](desktop-check.yml) | Advisory desktop fmt, Clippy, tests and policy; desktop, TLS, handshake, launcher, packaging or workflow changes; manual. |
 | [`release.yml`](release.yml) | Plan, probe release permission, verify, package and publish; stable tags, each green Bundle on main, or manual preview/publish. Only `publish` uses the `release` environment (wait timer). |
 
 ## Lint, security and targeted checks
@@ -48,4 +49,5 @@ the model. The worker receives a bounded diff and guides and can commit to the e
 | [`netconnect.yml`](netconnect.yml) | Scope/flag tests and Linux no-packet proof; filtered pushes/PRs or manual. |
 | [`live-ollama.yml`](live-ollama.yml) | Real-model fingerprints on Linux/macOS; filtered PRs, daily or manual; downloads models. |
 | [`install-macos.yml`](install-macos.yml) | Installer and launcher acceptance; filtered PRs or manual. |
+| [`verify-skill.yml`](verify-skill.yml) | Loopback console skill on Linux and macOS; skill paths or manual. No model calls. |
 | [`copilot-setup-steps.yml`](copilot-setup-steps.yml) | Copilot's reserved setup file/job installs tracked hooks; self-edits or manual. |
