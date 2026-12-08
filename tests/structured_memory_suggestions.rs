@@ -138,6 +138,20 @@ async fn requested(model: &Model, count: usize) {
     .await;
 }
 
+/// A detached job reads `finished` before its memory receipt is attached and
+/// any suggestion enqueued: wait for the receipt, or `settled` can pass on a
+/// queue the suggestion has not reached yet. Returns the job record.
+async fn receipt(s: &TestServer, path: &str) -> Value {
+    let mut job = Value::Null;
+    until("the agent job did not record its memory receipt", async || {
+        job = s.get_json(path).await.1;
+        // A failed job carries no receipt; the caller's status check prints it.
+        job["status"] != "running" && (!job["result"]["memory_suggestion"].is_null() || !job["error"].is_null())
+    })
+    .await;
+    job
+}
+
 async fn settled(s: &TestServer, owner: &str) {
     until("suggestion worker did not settle", async || {
         let status = suggest::status(&s.state, owner);
@@ -1314,9 +1328,17 @@ async fn chat_cancel_reaches_a_turn_waiting_for_a_suggestion_to_yield() {
     let gate = s.state.generation_gate.claim(suggest::GATE_OWNER).unwrap();
     let started = std::time::Instant::now();
     let chat = s.post_json("/api/chat", json!({"message":"hello"}));
+    // Cancel once the turn is registered: a cancel that lands before the turn
+    // starts finds nothing to stop, so retry until one reaches it.
     let cancel = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        s.post_json("/api/chat/cancel", json!({})).await
+        let deadline = Instant::now() + WAIT;
+        loop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let (code, body) = s.post_json("/api/chat/cancel", json!({})).await;
+            if code != 200 || body["cancelled"] == true || Instant::now() >= deadline {
+                return (code, body);
+            }
+        }
     };
     let ((code, body), (cancel_code, cancelled)) = tokio::join!(chat, cancel);
     assert_eq!(
@@ -1444,20 +1466,21 @@ async fn synchronous_and_detached_coding_share_pending_only_completion_hook() {
     let (code, job) = s.post_json("/api/agent/jobs", body.clone()).await;
     assert_eq!(code, 202, "{job}");
     let path = format!("/api/agent/jobs/{}", job["job_id"].as_str().unwrap());
-    until("the agent job did not finish", async || {
-        s.get_json(&path).await.1["status"] != "running"
-    })
-    .await;
+    let completed = receipt(&s, &path).await;
     settled(&s, "local").await;
-    let completed = s.get_json(&path).await.1;
     assert_eq!(completed["status"], "finished", "{completed}");
     assert_eq!(completed["result"]["memory_suggestion"]["queued"], true, "{completed}");
     let store = s.state.structured_memory.as_ref().unwrap();
     // Both runs reached the model; the detached run's identical insight is a
     // repeat of the pending one, so it is not proposed twice.
     let runs = store.list_consolidation_runs("local").unwrap();
-    assert_eq!(runs.len(), 2);
-    assert!(runs.iter().all(|run| run.state == "done"));
+    let states = || {
+        runs.iter()
+            .map(|run| (run.id.as_str(), run.state.as_str(), run.error_class.as_deref()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(runs.len(), 2, "{:?}", states());
+    assert!(runs.iter().all(|run| run.state == "done"), "{:?}", states());
     assert_eq!(store.list_pending_proposals("local").unwrap().len(), 1);
     assert!(store.list_facts("local").unwrap().is_empty());
     for episode in store.list_episodes("local").unwrap() {
@@ -1487,11 +1510,7 @@ async fn synchronous_and_detached_coding_share_pending_only_completion_hook() {
     let (code, skipped_job) = s.post_json("/api/agent/jobs", body).await;
     assert_eq!(code, 202, "{skipped_job}");
     let path = format!("/api/agent/jobs/{}", skipped_job["job_id"].as_str().unwrap());
-    until("the agent job did not finish", async || {
-        s.get_json(&path).await.1["status"] != "running"
-    })
-    .await;
-    let skipped = s.get_json(&path).await.1;
+    let skipped = receipt(&s, &path).await;
     assert_eq!(skipped["status"], "finished", "{skipped}");
     assert_eq!(skipped["result"]["memory_suggestion"]["queued"], false, "{skipped}");
     assert_eq!(
