@@ -685,7 +685,7 @@ step_browse_helper() {
     /*) [ ! -e "$current" ] || { say "keeping browser.sidecar: $current (set it to $sidecar to use this clone)"; return "$PRESENT"; } ;;
     *) warn "browser.sidecar is $current, relative to the server's working directory; the app needs $sidecar"; return 1 ;;
   esac
-  case $sidecar in *'"'* | *'\'* | *$'\n'*) warn "set browser.sidecar in $cfg to $sidecar yourself (the path needs YAML escaping)"; return 1 ;; esac
+  case $sidecar in *'"'* | *\\* | *$'\n'*) warn "set browser.sidecar in $cfg to $sidecar yourself (the path needs YAML escaping)"; return 1 ;; esac
   n=$(grep -Ec '^browser:[[:space:]]*(#.*)?$' "$cfg")
   [ "$n" = 1 ] || { warn "could not find one browser: section in $cfg; set browser.sidecar to \"$sidecar\" yourself"; return 1; }
   has=$(awk '/^[^[:space:]#]/ { inb = ($0 ~ /^browser:[[:space:]]*(#.*)?$/) } inb && /^[[:space:]]+sidecar:/ { print 1; exit }' "$cfg")
