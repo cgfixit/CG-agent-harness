@@ -3279,7 +3279,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-28 edit added the operator-named URL rule (#1183) and cut two run anecdotes (1207 to 1200 words); lowered to 1210 so the cut stays cut.
     // why: the 2026-11-28 trim cut 16 words after #1194 took Guide 3 over its group cap; lowered to 1200 so the cut stays cut.
     // why: Christopher Grady (2026-12-01, 1:25 PM ET) raised this Guide row from 1200 to 1250 rather than trim. Stacked on #1258 the file is 1204 words.
-    ("docs/WEB_DECISION_ROUTER.md", Guide, 1150),
+    // why: the operator approved (2026-12-07) raising this row by 30 words, from 1150 to 1180, for the #1311 block-precedence sentence (1179 words).
+    ("docs/WEB_DECISION_ROUTER.md", Guide, 1180),
     // why: operator netconnect user guide; 3293 words after the doc-sync trim and the diag tier, rounded up to the next 100.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.
