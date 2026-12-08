@@ -172,23 +172,76 @@ struct Slot {
     inner: Mutex<Option<OwnerIndex>>,
 }
 
-type SessionIndexCache = HashMap<(PathBuf, String), Arc<Slot>>;
+/// Indexes one sessions directory keeps in memory at once. A search past the
+/// cap drops the least recently searched idle owner, whose next search rebuilds
+/// from its files. A slot a search still holds is never dropped, so a burst of
+/// concurrent owners can exceed the cap until those searches finish (#1198).
+const MAX_CACHED_OWNERS: usize = 32;
+
+struct Cached {
+    slot: Arc<Slot>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct SessionIndexCache {
+    entries: HashMap<(PathBuf, String), Cached>,
+    tick: u64,
+}
 
 fn cache() -> &'static Mutex<SessionIndexCache> {
-    static CACHE: LazyLock<Mutex<SessionIndexCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static CACHE: LazyLock<Mutex<SessionIndexCache>> = LazyLock::new(|| Mutex::new(SessionIndexCache::default()));
     &CACHE
 }
 
 fn slot_for(dir: &Path, owner: &str) -> Arc<Slot> {
-    let mut map = cache().lock().unwrap_or_else(|poison| poison.into_inner());
-    map.retain(|key, _| key.0.exists());
-    map.entry((dir.to_path_buf(), owner.to_string()))
-        .or_insert_with(|| {
-            Arc::new(Slot {
-                inner: Mutex::new(None),
-            })
-        })
-        .clone()
+    let mut cache = cache().lock().unwrap_or_else(|poison| poison.into_inner());
+    cache.entries.retain(|key, _| key.0.exists());
+    cache.tick += 1;
+    let tick = cache.tick;
+    let key = (dir.to_path_buf(), owner.to_string());
+    if let Some(cached) = cache.entries.get_mut(&key) {
+        cached.last_used = tick;
+        return cached.slot.clone();
+    }
+    let same_dir = cache.entries.keys().filter(|key| key.0 == dir).count();
+    if same_dir >= MAX_CACHED_OWNERS {
+        // Only this map holds an idle slot's `Arc`.
+        let oldest_idle = cache
+            .entries
+            .iter()
+            .filter(|(key, cached)| key.0 == dir && Arc::strong_count(&cached.slot) == 1)
+            .min_by_key(|(_, cached)| cached.last_used)
+            .map(|(key, _)| key.clone());
+        if let Some(oldest) = oldest_idle {
+            cache.entries.remove(&oldest);
+        }
+    }
+    let slot = Arc::new(Slot {
+        inner: Mutex::new(None),
+    });
+    cache.entries.insert(
+        key,
+        Cached {
+            slot: slot.clone(),
+            last_used: tick,
+        },
+    );
+    slot
+}
+
+/// Drop `owner`'s cached index for sessions in `dir`, after their history is
+/// cleared or their account deleted. A search already holding the slot
+/// finishes on its own copy; the next search rebuilds from the files.
+pub(crate) fn forget_owner(dir: &Path, owner: &str) {
+    let mut cache = cache().lock().unwrap_or_else(|poison| poison.into_inner());
+    cache.entries.remove(&(dir.to_path_buf(), owner.to_string()));
+}
+
+#[cfg(test)]
+fn testing_cached_owners(dir: &Path) -> usize {
+    let cache = cache().lock().unwrap_or_else(|poison| poison.into_inner());
+    cache.entries.keys().filter(|key| key.0 == dir).count()
 }
 
 fn failed(message: &'static str) -> HarnessError {
@@ -506,12 +559,6 @@ fn snippet(text: &str, query: &str) -> String {
 }
 
 #[cfg(test)]
-fn testing_forget_session_index(dir: &Path, owner: &str) {
-    let mut map = cache().lock().unwrap_or_else(|poison| poison.into_inner());
-    map.remove(&(dir.to_path_buf(), owner.to_string()));
-}
-
-#[cfg(test)]
 fn testing_segment_count(dir: &Path, owner: &str) -> usize {
     let slot = slot_for(dir, owner);
     let guard = slot.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -771,7 +818,7 @@ mod tests {
         assert!(testing_trace().rebuild);
         assert_eq!(after_corrupt[0].session_id, session.session_id);
 
-        testing_forget_session_index(dir.path(), owner);
+        forget_owner(dir.path(), owner);
         let after_missing = search_sessions(&owned, "recoverneedle").unwrap();
         assert_eq!(
             after_missing.len(),
@@ -1153,7 +1200,7 @@ mod tests {
             let mut cold_prepare = Vec::new();
             let mut cold_query = Vec::new();
             for _ in 0..5 {
-                testing_forget_session_index(dir.path(), owner);
+                forget_owner(dir.path(), owner);
                 let started = Instant::now();
                 let hits = search_sessions(&owned, "commonword").unwrap();
                 cold_us.push(started.elapsed().as_nanos());
@@ -1167,5 +1214,63 @@ mod tests {
             summarize("cold_prepare", &cold_prepare, cached_hits);
             summarize("cold_query", &cold_query, cached_hits);
         }
+    }
+    /// #1198: owner churn in one sessions directory keeps at most
+    /// `MAX_CACHED_OWNERS` indexes, the least recently searched idle owner goes
+    /// first, and an owner searched since stays warm.
+    #[test]
+    fn owner_churn_keeps_the_cache_bounded_and_the_warm_owner_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path()).unwrap();
+        let warm = store.for_owner("user_warm");
+        let session = warm.create("test", "warm").unwrap();
+        say(&warm, &session.session_id, "warm needle");
+        assert_eq!(search_sessions(&warm, "needle").unwrap().len(), 1);
+        for n in 0..MAX_CACHED_OWNERS * 2 {
+            let owned = store.for_owner(&format!("user_churn_{n}"));
+            let churn = owned.create("test", "churn").unwrap();
+            say(&owned, &churn.session_id, "churn needle");
+            assert_eq!(search_sessions(&owned, "needle").unwrap().len(), 1);
+            if n % 4 == 0 {
+                assert_eq!(search_sessions(&warm, "needle").unwrap().len(), 1);
+                assert!(!testing_trace().rebuild, "a recently searched owner must stay cached");
+            }
+            assert!(testing_cached_owners(dir.path()) <= MAX_CACHED_OWNERS);
+        }
+        assert_eq!(testing_cached_owners(dir.path()), MAX_CACHED_OWNERS);
+        let first = store.for_owner("user_churn_0");
+        assert_eq!(search_sessions(&first, "needle").unwrap().len(), 1);
+        assert!(testing_trace().rebuild, "an evicted owner rebuilds from its files");
+    }
+
+    /// A slot a search still holds is never evicted, even past the cap.
+    #[test]
+    fn a_slot_in_use_survives_eviction_and_forgetting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path()).unwrap();
+        let busy = store.for_owner("user_busy");
+        let session = busy.create("test", "busy").unwrap();
+        say(&busy, &session.session_id, "busy needle");
+        assert_eq!(search_sessions(&busy, "needle").unwrap().len(), 1);
+        let held = slot_for(dir.path(), "user_busy");
+        for n in 0..MAX_CACHED_OWNERS + 4 {
+            let _ = slot_for(dir.path(), &format!("user_idle_{n}"));
+        }
+        assert!(testing_cached_owners(dir.path()) <= MAX_CACHED_OWNERS + 1);
+        assert!(
+            Arc::ptr_eq(&held, &slot_for(dir.path(), "user_busy")),
+            "eviction must skip a slot a search holds"
+        );
+
+        forget_owner(dir.path(), "user_busy");
+        let guard = held.inner.lock().unwrap();
+        assert!(
+            guard.is_some(),
+            "an in-flight search keeps its own index after forget_owner"
+        );
+        drop(guard);
+        drop(held);
+        assert_eq!(search_sessions(&busy, "needle").unwrap().len(), 1);
+        assert!(testing_trace().rebuild, "the next search after forget_owner rebuilds");
     }
 }

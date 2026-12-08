@@ -855,6 +855,7 @@ pub async fn delete_user(
         };
         let mut notes_cleanup = json!({"removed": 0});
         if let Some(owner) = owner.as_deref() {
+            state.store.for_owner(owner).forget_search_index();
             let _ = state.store.drop_attachment_pins_for_owner(owner);
             notes_cleanup = super::notes_corpus::cleanup_owner(&state, owner);
         }
