@@ -113,8 +113,9 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
   box.showError=e=>{box.errors.push(e.code);};
   box.refreshStatus=()=>{box.refreshes++;};
   box.stopLoop=r=>{box.stops.push(r);if(box.loopState)box.loopState.stop=true;box.loopState=null;};
-  box.api=async path=>{
-   if(path==='/api/status'){box.polls++;return status(box);}
+  box.statusTimeouts=[];
+  box.api=async (path,method,body,timeoutMs)=>{
+   if(path==='/api/status'){box.polls++;box.statusTimeouts.push(timeoutMs);return status(box);}
    assert.equal(path,'/api/chat');box.posts++;return chat(box);
   };
   const ctx=vm.createContext(box); vm.runInContext(waitSource,ctx); return ctx;
@@ -139,8 +140,24 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
  assert.deepEqual(switched.stops,[]);assert.deepEqual(switched.errors,[]);
  const never=waitFixture(false,refusedOnce,()=>({measuring_model_speed:true}));
  assert.equal(await never.sendChat('turn',true),null);assert.equal(never.posts,1,'the cap ends the wait without another send');
- assert.equal(never.clock,never.limits.cap*1000);assert.equal(never.polls,never.limits.cap*1000/never.limits.poll);
+ assert.equal(never.clock,never.limits.cap*1000);assert.equal(never.polls,never.limits.cap*1000/never.limits.poll-1,'no status read at the deadline itself');
  assert.deepEqual(never.errors,['CHAT_BUSY']);assert.match(never.stops[0],/^loop stopped — the model speed measurement was still running after 300 s/);
+ // The deadline holds after every await (#1211): a status read that answers
+ // ready after the cap, or a timer that fires after the tab slept past it,
+ // expires the turn instead of resending it.
+ const capMs=never.limits.cap*1000;
+ const lateRead=waitFixture(false,refusedOnce,box=>{if(box.clock+box.limits.poll<capMs)return {measuring_model_speed:true};box.clock+=10000;return {measuring_model_speed:false};});
+ assert.equal(await lateRead.sendChat('turn',true),null);assert.equal(lateRead.posts,1,'a ready status that arrives after the cap sends nothing');
+ assert.deepEqual(lateRead.errors,['CHAT_BUSY']);assert.match(lateRead.stops[0],/^loop stopped — the model speed measurement was still running after 300 s/);
+ assert.ok(lateRead.statusTimeouts.every(t=>t>=1&&t<=15000),'each status read is bounded: '+lateRead.statusTimeouts.join(','));
+ const slept=waitFixture(false,refusedOnce,()=>({measuring_model_speed:false}));
+ let jumped=false;slept.sleepMs=async ms=>{slept.clock+=ms;if(!jumped){jumped=true;slept.clock+=3600*1000;}};
+ assert.equal(await slept.sendChat('turn',true),null);assert.equal(slept.posts,1,'a timer resuming an hour late sends nothing');
+ assert.equal(slept.polls,0,'no status read after the deadline');assert.match(slept.stops[0],/^loop stopped — the model speed measurement/);
+ const nearCap=waitFixture(false,refusedOnce,box=>({measuring_model_speed:box.clock<capMs-box.limits.poll}));
+ assert.equal(await nearCap.sendChat('turn',true),'turn reply','a release inside the window still sends exactly once');
+ assert.equal(nearCap.posts,2);assert.deepEqual(nearCap.stops,[]);
+ assert.ok(nearCap.statusTimeouts.at(-1)<=nearCap.limits.poll,'the last read is bounded by the time left: '+nearCap.statusTimeouts.at(-1));
  const flaky=waitFixture(false,refusedOnce,box=>{if(box.polls===1)throw refusal('RATE_LIMIT');return {measuring_model_speed:false};});
  assert.equal(await flaky.sendChat('turn',true),'turn reply','a failed status read is asked again');assert.equal(flaky.polls,2);
  // An auditor's status reply carries no measurement field: one delayed resend, then the ordinary stop.

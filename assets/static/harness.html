@@ -4931,15 +4931,17 @@ async function sleepUnlessStopped(ms, state) {
 
 /* True once /api/status stops reporting the model speed measurement; false
    when `until` passes, the loop stops or the session changes first. A status
-   read that fails is asked again, so only the cap ends an unanswered wait. */
+   read that fails is asked again, so only the cap ends an unanswered wait.
+   The deadline is checked again after every await: a status read that answers
+   late, or a timer that fires after the tab slept, must not resend the turn. */
 async function measurementOver(until, state, revision) {
   while (Date.now() < until) {
     await sleepUnlessStopped(Math.min(Math.max(MODEL_TUNE_POLL_MS, apiRetryDelay()), until - Date.now()), state);
-    if (state.stop || revision !== sessionRevision) return false;
+    if (state.stop || revision !== sessionRevision || Date.now() >= until) return false;
     try {
-      const status = await api('/api/status');
-      if (status.measuring_model_speed !== true) return true;
-    } catch (_) { /* unreachable or rate limited: ask again */ }
+      const status = await api('/api/status', undefined, undefined, Math.max(1, Math.min(15000, until - Date.now())));
+      if (status.measuring_model_speed !== true) return Date.now() < until;
+    } catch (_) { /* unreachable, rate limited or past the deadline: ask again */ }
   }
   return false;
 }
