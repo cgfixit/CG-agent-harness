@@ -125,7 +125,8 @@ for line in text.splitlines()[1:]:
     parts = line.split()
     local, state, inode = parts[1], parts[3], parts[9]
     host, hex_port = local.split(":")
-    if state == "0A" and hex_port.upper() == hexport and inode in inodes and host in {"0100007F", "00000000000000000000000000000001"}:
+    # /proc/net/tcp writes 127.0.0.1 as 0100007F. serve binds that address.
+    if state == "0A" and hex_port.upper() == hexport and inode in inodes and host == "0100007F":
         found = True
         break
 sys.exit(0 if found else 1)
