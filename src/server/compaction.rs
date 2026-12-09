@@ -1940,7 +1940,7 @@ Corrections (later user changes):\n- \"No\"\n- \"no way\"";
     #[test]
     fn summary_budget_defaults_and_clamps() {
         for (yaml, expected) in [
-            ("{}", 768),
+            ("{}", 2048),
             ("compaction: {summary_max_tokens: 0}", 128),
             ("compaction: {summary_max_tokens: 1024}", 1024),
             ("compaction: {summary_max_tokens: 99999}", 2048),

@@ -111,37 +111,37 @@ impl Limits {
         let bound =
             |name: &str, default: u64, min: u64, max: u64| cfg.u64_in(&format!("web.{name}"), default, min..=max);
         Ok(Self {
-            response_bytes: bound("response_bytes", MAX_BYTES as u64, 1024, 1_048_576)? as usize,
+            response_bytes: bound("response_bytes", 1_048_576, 1024, 1_048_576)? as usize,
             pdf_response_bytes: bound(
                 "pdf_response_bytes",
                 PDF_RESPONSE_BYTES as u64,
                 1024,
                 crate::common::pdf_text::MAX_INPUT_BYTES as u64,
             )? as usize,
-            request_seconds: bound("request_seconds", 8, 1, 30)?,
-            html_parser_handles: bound("html_parser_handles", 512, 64, 4096)? as usize,
-            concurrency: bound("concurrency", 2, 1, 4)? as usize,
+            request_seconds: bound("request_seconds", 15, 1, 30)?,
+            html_parser_handles: bound("html_parser_handles", 4096, 64, 4096)? as usize,
+            concurrency: bound("concurrency", 4, 1, 4)? as usize,
             max_rules: bound("max_rules", DEFAULT_MAX_RULES as u64, 1, MAX_RULES_CEILING as u64)? as usize,
-            pages: bound("pages", 20, 1, 40)? as usize,
-            run_bytes: bound("run_bytes", 2_097_152, 1024, 8_388_608)? as usize,
-            run_seconds: bound("run_seconds", 60, 1, 180)?,
+            pages: bound("pages", 40, 1, 40)? as usize,
+            run_bytes: bound("run_bytes", 8_388_608, 1024, 8_388_608)? as usize,
+            run_seconds: bound("run_seconds", 180, 1, 180)?,
             per_site_pages: bound("per_site_pages", 10, 1, 20)? as usize,
-            pace_ms: bound("pace_ms", 250, 100, 5000)?,
+            pace_ms: bound("pace_ms", 400, 100, 5000)?,
             search_cooldown_public_sec: bound("search_cooldown_public_sec", 600, 60, 3600)?,
             search_cooldown_quota_sec: bound("search_cooldown_quota_sec", 0, 0, 3600)?,
-            cache_pages: bound("cache_pages", 128, 1, MAX_CACHE_PAGES as u64)? as usize,
+            cache_pages: bound("cache_pages", 256, 1, MAX_CACHE_PAGES as u64)? as usize,
             cache_bytes: bound("cache_bytes", 16_777_216, 1_048_576, 33_554_432)? as usize,
             subqueries: bound("subqueries", 3, 1, 5)? as usize,
             rounds: bound("rounds", 2, 1, 2)? as usize,
-            evidence_tokens: bound("evidence_tokens", 3000, MIN_EVIDENCE_TOKENS, MAX_EVIDENCE_TOKENS)?,
-            model_tokens: bound("model_tokens", 1024, 256, MAX_MODEL_TOKENS)?,
+            evidence_tokens: bound("evidence_tokens", 6000, MIN_EVIDENCE_TOKENS, MAX_EVIDENCE_TOKENS)?,
+            model_tokens: bound("model_tokens", 2048, 256, MAX_MODEL_TOKENS)?,
             // Held at the model's window cap where it is read (`AppState::model_web_limits`).
-            total_tokens: bound("total_tokens", 16000, 2048, super::compaction::MAX_WEB_TOTAL_TOKENS)?,
-            research_seconds: bound("research_seconds", 300, 10, MAX_RESEARCH_SECONDS)?,
-            synthesis_seconds: bound("synthesis_seconds", 300, 10, MAX_SYNTHESIS_SECONDS)?,
+            total_tokens: bound("total_tokens", 28_000, 2048, super::compaction::MAX_WEB_TOTAL_TOKENS)?,
+            research_seconds: bound("research_seconds", 1200, 10, MAX_RESEARCH_SECONDS)?,
+            synthesis_seconds: bound("synthesis_seconds", 1800, 10, MAX_SYNTHESIS_SECONDS)?,
             chat_tool_calls: bound("chat_tool_calls", 30, 1, crate::llm::openai_stream::MAX_TOOL_CALLS)? as usize,
             stale_seconds: bound("stale_seconds", 604800, 60, 31_536_000)?,
-            carry_forward_sources: bound("carry_forward_sources", 0, 0, 50)? as usize,
+            carry_forward_sources: bound("carry_forward_sources", 5, 0, 50)? as usize,
             run_limits: super::web_run_budget::RunLimits {
                 searches: cfg.u64_in("web.run_limits.searches", 0, 0..=1000)?,
                 reads: cfg.u64_in("web.run_limits.reads", 0, 0..=1000)?,
@@ -2182,7 +2182,7 @@ mod tests {
                 assert!(parsed.is_err(), "{value}");
             }
         }
-        for (yaml, expected) in [("{}", 512), (include_str!("../../assets/config.default.yaml"), 4096)] {
+        for (yaml, expected) in [("{}", 4096), (include_str!("../../assets/config.default.yaml"), 4096)] {
             assert_eq!(
                 Limits::load(&AppConfig::from_str(yaml, Path::new("config.yaml")).unwrap())
                     .unwrap()

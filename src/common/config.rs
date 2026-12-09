@@ -156,10 +156,10 @@ pub const NUMERIC_LIMITS: &[Limit<u64>] = &[
     clamp("browser.max_turns", 12, 1, 40),
     clamp("browser.takeover.wait_sec", 120, 10, 600),
     clamp("browser.timeout_sec", 300, 30, 1800),
-    clamp("chat.compact_keep_messages", 8, 2, 40),
-    clamp("chat.compact_max_prefill_sec", 120, 30, 1800),
+    clamp("chat.compact_keep_messages", 10, 2, 40),
+    clamp("chat.compact_max_prefill_sec", 1500, 30, 1800),
     clamp("chat.compact_tail_percent", 25, 10, 50),
-    clamp("compaction.summary_max_tokens", 768, 128, 2048),
+    clamp("compaction.summary_max_tokens", 2048, 128, 2048),
     clamp("logging.audit_lease_retry_ms", 2, 1, 1000),
     clamp("logging.audit_lease_wait_ms", 50, 0, 5000),
     Limit {
@@ -176,7 +176,7 @@ pub const NUMERIC_LIMITS: &[Limit<u64>] = &[
     clamp("models.local_llm.pull.max_response_bytes", MIB, KIB, 4 * MIB),
     clamp("models.local_llm.pull.timeout_sec", 600, 1, 3600),
     clamp("models.local_llm.warmup.keep_alive_sec", 300, 1, 3600),
-    clamp("models.local_llm.warmup.timeout_sec", 30, 1, 120),
+    clamp("models.local_llm.warmup.timeout_sec", 45, 1, 120),
     clamp("personality.prompt_skill_max_chars", 6000, 1, 32_768),
     clamp("personality.prompt_skills_total_chars", 16_000, 1, 65_536),
     // `0` would refuse every persona save; the ceiling is `SOUL_CHARS_HARD_CAP`.
@@ -197,7 +197,7 @@ pub const NUMERIC_LIMITS: &[Limit<u64>] = &[
     clamp("structured_memory.max_export_bytes", 256 * KIB, KIB, 8 * MIB),
     clamp("structured_memory.max_fact_chars", 1000, 1, 4000),
     clamp("structured_memory.max_facts_per_owner", 64, 1, 256),
-    clamp("structured_memory.max_proposals_per_owner", 32, 1, 128),
+    clamp("structured_memory.max_proposals_per_owner", 50, 1, 128),
     clamp("structured_memory.max_reason_chars", 1000, 1, 1000),
     clamp("structured_memory.max_retrieval_results", 4, 1, 16),
     clamp("structured_memory.max_retrieval_token_chars", 32, 1, 64),
@@ -226,9 +226,9 @@ pub const FLOAT_LIMITS: &[Limit<f64>] = &[
         out_of_range: OutOfRange::Clamp,
     },
     // The OpenAI-compatible range; tool turns and the planner send 0 anyway.
-    refuse_f64("models.local_llm.temperature", 0.3, 0.0, 2.0),
+    refuse_f64("models.local_llm.temperature", 0.1, 0.0, 2.0),
     // Ceiling: `server::model_limits::MAX_TIMEOUT_SEC`, one local-model call.
-    refuse_f64("models.local_llm.timeout_sec", 720.0, 1.0, 3600.0),
+    refuse_f64("models.local_llm.timeout_sec", 1800.0, 1.0, 3600.0),
 ];
 
 impl Limit<u64> {
@@ -941,8 +941,8 @@ mod tests {
         assert_eq!(edge.limit(planner), 1);
         assert!(edge.clamped_limits().is_empty());
         let missing = load("{}\n").unwrap();
-        assert_eq!(missing.limit_f64(temperature), 0.3);
-        assert_eq!(missing.limit_f64("models.local_llm.timeout_sec"), 720.0);
+        assert_eq!(missing.limit_f64(temperature), 0.1);
+        assert_eq!(missing.limit_f64("models.local_llm.timeout_sec"), 1800.0);
         assert_eq!(missing.limit("agentic.deepagent_github.planner_max_tokens"), 3072);
         // Through from_str (fixtures) a refuse row is held to its range, unreported.
         let fixture = cfg("models: {local_llm: {temperature: 9}}");
