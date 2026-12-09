@@ -45,7 +45,8 @@ restart does not resume them. Attachment and manual loops run in the
 browser. Each turn has its own `web.run_limits` counters. Loops wait out a
 bounded rate-limit delay. A server run's failed turn retries after a
 doubling pause; while the model server is down (refused or reset
-connection, HTTP 502–504, including Ollama's `/api/show` check) it retries
+connection, HTTP 502–504, including Ollama's `/api/show` check and a tuned
+model's window check) it retries
 past `loop.max_failures` for up to two minutes. Server loops wait up to two
 hours for a busy model. A browser loop turn waits up to five minutes for
 the model speed measurement alone, then runs once or stops. Ordinary chat
