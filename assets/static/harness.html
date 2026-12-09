@@ -1157,6 +1157,11 @@ const LOOP_AUTO_ON_COMPACT = true;
    loop limit ships 34 turns per 500 s (api.harness_loop_rate_limit), so a fast
    model's auto loop hits it within minutes. /loop stop still ends the wait. */
 const LOOP_RETRY_CAP_SEC = 300;
+/* A rate-limit wait may run to the cap, and its last timer always fires late:
+   by milliseconds, or by up to a minute in a hidden tab, where Chrome wakes
+   chained timers once a minute. The expiry allows that much past the cap, so
+   an admitted wait retries; a wake later than this still stops the loop. */
+const LOOP_RETRY_GRACE_MS = 60 * 1000;
 /* The startup speed measurement owns the model for seconds, or for minutes on
    a cold load (model_limits.rs MEASURE_TIMEOUT). A browser loop turn it
    refuses waits under the same cap and asks /api/status when it has ended:
@@ -5472,7 +5477,8 @@ async function sendChat(text, asLoop, extra) {
       }
       if (revision !== sessionRevision || loopState !== waiting || waiting.stop) return null;
       if (tuneWait) refreshStatus();
-      if (!ready || Date.now() > retryUntil || performance.now() > elapsedUntil) {
+      const graceMs = rateWait ? LOOP_RETRY_GRACE_MS : 0;
+      if (!ready || Date.now() > retryUntil + graceMs || performance.now() > elapsedUntil + graceMs) {
         showError(e);
         const expired = rateWait ? 'the rate-limit retry window expired'
           : 'the model speed measurement was still running after ' + LOOP_RETRY_CAP_SEC + ' s';
