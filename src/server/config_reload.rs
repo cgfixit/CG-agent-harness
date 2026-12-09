@@ -116,7 +116,7 @@ impl RuntimeLimits {
     /// the 32768-window cap and the configured reply.
     pub fn load(cfg: &AppConfig, backend: &ResolvedLocalBackend, tuned: Option<TunedBudget>) -> Result<Self> {
         let key = "api.harness_loop_rate_limit.max_tokens";
-        let cap = match cfg.u64_in(key, 2048, 0..=u64::MAX)? {
+        let cap = match cfg.u64_in(key, 4096, 0..=u64::MAX)? {
             0 => 2048,
             n => n,
         };
@@ -142,8 +142,8 @@ impl RuntimeLimits {
         }
         Ok(Self {
             revision: 0,
-            api: RateBudget::load(cfg, "api.rate_limit", 120, 60.0)?,
-            loop_rate: RateBudget::load(cfg, "api.harness_loop_rate_limit", 16, 300.0)?,
+            api: RateBudget::load(cfg, "api.rate_limit", 300, 240.0)?,
+            loop_rate: RateBudget::load(cfg, "api.harness_loop_rate_limit", 34, 500.0)?,
             loop_max_tokens: super::validate_reply_budget(key, cap, backend)?,
             loop_limits: LoopLimits::load(cfg)?,
             web,
@@ -288,7 +288,7 @@ mod tests {
         let mut second = first.clone();
         second.limits.response_bytes = 1024;
         assert_ne!(first.limits.response_bytes, second.limits.response_bytes);
-        let _permits = first.permits.try_acquire_many(2).unwrap();
+        let _permits = first.permits.try_acquire_many(first.limits.concurrency as u32).unwrap();
         assert!(
             second.permits.try_acquire().is_err(),
             "reload must not double the fetch capacity"
