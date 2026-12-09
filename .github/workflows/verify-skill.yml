@@ -1,5 +1,7 @@
 # Drive the loopback verification skill on Linux and macOS.
-# Path-filtered and manual. Not a merge gate. No secrets and no model calls.
+# Path-filtered, weekly and manual. Not a merge gate. No secrets and no model calls.
+# drive.sh calls `serve`, the account CLI and the auth and status routes, so a
+# change there runs it too; the weekly run catches drift from any other path.
 # The helper starts `serve` on loopback. It does not enter bubblewrap or Seatbelt.
 # macos-latest proves the CLI lane. It does not prove the signed app, Keychain, or WKWebView.
 name: Verify - loopback console skill
@@ -9,6 +11,11 @@ on:
     paths:
       - ".claude/skills/verify-cg-agent-harness/**"
       - ".github/workflows/verify-skill.yml"
+      - "src/main.rs"
+      - "src/common/authn.rs"
+      - "src/server/routes/auth.rs"
+  schedule:
+    - cron: "41 9 * * 3"
   workflow_dispatch:
 
 permissions: {}

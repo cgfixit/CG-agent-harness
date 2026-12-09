@@ -16,7 +16,7 @@ echo "== lint-diff fixtures"; python3 scripts/test-lint-diff.py
 echo "== lint-diff"; python3 scripts/lint-diff.py --base origin/main
 echo "== fmt"; cargo fmt --all -- --check
 echo "== clippy"; $CLIPPY --all-targets --all-features --locked -- -D warnings
-if command -v cargo-deny >/dev/null 2>&1; then echo "== deny"; cargo deny check; else echo "== deny (skipped: cargo-deny not installed; CI runs it)"; fi
+if command -v cargo-deny >/dev/null 2>&1; then echo "== deny"; cargo deny --all-features check; else echo "== deny (skipped: cargo-deny not installed; CI runs it)"; fi
 echo "== test"; GROK_API_KEY="" ANTHROPIC_API_KEY="" DEEPAGENT_API_KEY="" CGAGENTHARNESS_AGENTIC_WRITE_DISABLE="" cargo test --all-targets --locked
 echo "== contract scripts"
 python3 scripts/test-grok-acp-probe.py

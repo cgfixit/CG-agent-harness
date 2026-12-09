@@ -3,7 +3,8 @@
 # release app), idempotent rerun, app-mode browser hand-off, the standalone
 # home-lock refusal, standalone mode on a separate home, and its reset, then
 # init.sh's automatic-memory line (re-added after removal, left alone on a
-# rerun) and --reset-home (deletes the previous home, --yes alone keeps it).
+# rerun) and --reset-home (deletes the previous home, --yes alone keeps it),
+# and its /browse helper step (Playwright prepared, done once then ok).
 # Path-filtered and manual only; not a merge gate. No secrets, no model pull.
 # --trust-cert is not exercised: it needs an interactive keychain password.
 name: Install - macOS setup and launch
@@ -22,6 +23,9 @@ on:
       - "scripts/test-uninstall-macos.py"
       - "uninstall.command"
       - "scripts/web-allowlist-bootstrap.sh"
+      - "browser/package.json"
+      - "browser/package-lock.json"
+      - "browser/sidecar.mjs"
       - ".github/workflows/install-macos.yml"
   workflow_dispatch:
 
@@ -89,7 +93,9 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          scripts/init.sh --yes --choice 0 --app-dir "$RUNNER_TEMP/Applications"
+          scripts/init.sh --yes --choice 0 --app-dir "$RUNNER_TEMP/Applications" | tee init.log
+          # The /browse step (#1342, #1343) prepares Playwright for the app or this clone.
+          grep -qE '^ +(done|ok) +/browse helper ' init.log
           log=scripts/logs/install.log
           grep -q 'admin password replaced and saved in your login keychain' "$log"
           # The bootstrap's own 14 rules; the total also counts rules a fresh home is seeded with.
@@ -107,6 +113,7 @@ jobs:
           grep -q 'already installed; nothing to do' rerun.log
           grep -q 'signed in with the admin password from your login keychain' rerun.log
           grep -q 'allowlist-bootstrap: 0 new rule' rerun.log
+          grep -qE '^ +ok +/browse helper ' rerun.log
           grep -q '^CGagentHarness console: https://127.0.0.1:[0-9]*/$' rerun.log # DevSkim: ignore DS162092 because the app console must be a loopback origin.
 
       # Every step that opens a GUI app is bounded: an unanswered macOS prompt
