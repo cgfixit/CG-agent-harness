@@ -397,7 +397,7 @@ impl AppState {
             self.load_for_window(model, 0).await;
         }
         let Some(window) = self.verified_window(model) else {
-            return Err(unreported_window(model));
+            return Err(self.unreported_window_cause(model).await);
         };
         let window = Some(window);
         if prompt_limit <= super::compaction::prompt_cap(window)
@@ -431,7 +431,7 @@ impl AppState {
         self.load_for_window(model, min_keep_alive_sec).await;
         match self.verified_window(model) {
             Some(_) => Ok(true),
-            None => Err(unreported_window(model)),
+            None => Err(self.unreported_window_cause(model).await),
         }
     }
 
@@ -459,6 +459,26 @@ impl AppState {
         if crate::llm::ollama::load_model(&native, model, keep_alive, timeout, &self.chat.api_key).await {
             self.probe_window_state(model).await;
         }
+    }
+
+    /// Why a tuned model's window is unreported. A stopped or restarting
+    /// Ollama fails `/api/ps` before the chat request can name the outage, so
+    /// the `/api/show` read every local request makes runs here first: its
+    /// refusal carries the connect error or 502–504 status that a server
+    /// `/loop` waits out (`loop_runner::model_server_outage`). Otherwise the
+    /// window is unreported by a server that answers, which stays the turn's
+    /// own failure.
+    async fn unreported_window_cause(&self, model: &str) -> HarnessError {
+        let show = match (
+            crate::llm::ollama::native_base_url(&self.chat.base_url),
+            crate::llm::inventory::InventoryLimits::from_config(&self.cfg),
+        ) {
+            (Some(native), Ok(limits)) => {
+                crate::llm::ollama::refuse_remote_model(&native, model, limits, &self.chat.api_key).await
+            }
+            _ => Ok(()),
+        };
+        show.err().unwrap_or_else(|| unreported_window(model))
     }
 
     /// One bounded `/api/ps` read for `model`, cached (failures too).

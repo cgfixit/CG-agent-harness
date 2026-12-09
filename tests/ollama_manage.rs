@@ -798,6 +798,42 @@ async fn a_measured_larger_window_lifts_the_caps_but_only_configured_values_grow
     );
 }
 
+/// #1309's outage grace covers the window check too. A tuned model's window is
+/// re-read from `/api/ps` before every call; when Ollama is down that read fails
+/// before the chat request could name the outage. The refusal must carry the
+/// connect error, as the `/api/show` refusal does, so a server `/loop` waits the
+/// outage out instead of counting it toward `loop.max_failures`.
+#[tokio::test]
+async fn an_unreachable_ollama_names_the_outage_when_a_tuned_window_is_checked() {
+    let ollama = start_native_ollama().await;
+    let tuned = spawn_server(
+        &ollama.openai_url(),
+        ServerOptions::default().with("models.local_llm.auto_tune", "true"),
+    )
+    .await;
+    wait_for_tuning(&tuned, 32768).await;
+    let model = tuned.state.current_model();
+    let tuning = (*tuned.state.tuning_for(&model).expect("tuned")).clone();
+    // The same tuning on a server whose Ollama has gone away.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let down = spawn_server(
+        &format!("http://127.0.0.1:{port}/v1"), // DevSkim: ignore DS137138 because this synthetic model uses no credentials and binds only to loopback.
+        ServerOptions::default(),
+    )
+    .await;
+    down.state.set_tuning(Some(tuning));
+    let refused = down
+        .state
+        .ensure_window_allows(&model, 1_000, 0, true)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "MODEL_SELECTION_REJECTED", "{refused:?}");
+    assert_eq!(refused.details["reason"], "show_unreadable", "{refused:?}");
+    assert_eq!(refused.details["error"], "ConnectError", "{refused:?}");
+}
+
 /// The window-scaled trigger bounds the input measured prefill reads in
 /// chat.compact_max_prefill_sec, plus the turn's own reply: a /loop turn
 /// (2048) compacts at the same input as a chat turn (4096).
