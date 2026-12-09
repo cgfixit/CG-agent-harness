@@ -165,3 +165,85 @@ fn shipped_model_tags_are_read_from_the_config_not_copied() {
         copies.join("\n")
     );
 }
+
+/// #1225 widened: a home whose `config.yaml` predates a numeric key gets the
+/// value a new home is seeded with, never an older or stricter code fallback.
+/// Each loader runs once on an empty file and once on the shipped seed; only
+/// numbers are compared, since a missing switch reads as off by design
+/// (`flag_is_true`). Any row listed here is a fallback that disagrees.
+#[tokio::test]
+async fn a_home_missing_a_numeric_key_gets_the_shipped_value() {
+    use cgagentharness::common::config::{FLOAT_LIMITS, NUMERIC_LIMITS};
+    use cgagentharness::server::{config_reload::RuntimeLimits, diag_reader::DiagConfig, mcp::McpRuntime, state};
+    let shipped = shipped();
+    let empty = AppConfig::from_str("{}", Path::new("config.yaml")).unwrap();
+    // `mcp` absent disables MCP outright; an empty mapping reaches its limits.
+    let empty_mcp = AppConfig::from_str("mcp: {}", Path::new("config.yaml")).unwrap();
+    let backend = cgagentharness::llm::backend::resolve_local_backend(&shipped)
+        .await
+        .unwrap();
+    let mut drift = Vec::new();
+    let mut check = |key: &str, missing: String, seeded: String| {
+        if missing != seeded {
+            drift.push(format!("{key}: missing key reads {missing}, shipped {seeded}"));
+        }
+    };
+    for row in NUMERIC_LIMITS {
+        check(
+            row.key,
+            empty.limit(row.key).to_string(),
+            shipped.limit(row.key).to_string(),
+        );
+    }
+    for row in FLOAT_LIMITS {
+        check(
+            row.key,
+            empty.limit_f64(row.key).to_string(),
+            shipped.limit_f64(row.key).to_string(),
+        );
+    }
+    let limits = |cfg: &AppConfig| RuntimeLimits::load(cfg, &backend, None).unwrap();
+    let (missing, seeded) = (limits(&empty), limits(&shipped));
+    check(
+        "api.rate_limit",
+        format!("{:?}", missing.api),
+        format!("{:?}", seeded.api),
+    );
+    check(
+        "api.harness_loop_rate_limit",
+        format!("{:?}", missing.loop_rate),
+        format!("{:?}", seeded.loop_rate),
+    );
+    check(
+        "api.harness_loop_rate_limit.max_tokens",
+        missing.loop_max_tokens.to_string(),
+        seeded.loop_max_tokens.to_string(),
+    );
+    check(
+        "loop",
+        format!("{:?}", missing.loop_limits),
+        format!("{:?}", seeded.loop_limits),
+    );
+    check("web", format!("{:?}", missing.web), format!("{:?}", seeded.web));
+    let auth = |cfg: &AppConfig| state::auth_operation_concurrency(cfg).unwrap().to_string();
+    check("auth.max_concurrent_operations", auth(&empty), auth(&shipped));
+    let uploads = |cfg: &AppConfig| state::upload_concurrency(cfg).unwrap().to_string();
+    check("attachments.max_concurrent_uploads", uploads(&empty), uploads(&shipped));
+    let body = |cfg: &AppConfig| format!("{:?}", state::upload_body_timeout(cfg).unwrap());
+    check("attachments.body_timeout_sec", body(&empty), body(&shipped));
+    let mcp = |cfg: &AppConfig| {
+        let runtime = McpRuntime::from_config(cfg).unwrap();
+        format!("{:?} {}", runtime.timeout, runtime.max_result_bytes)
+    };
+    check("mcp.timeout_sec, mcp.max_result_bytes", mcp(&empty_mcp), mcp(&shipped));
+    let diag = |cfg: &AppConfig| {
+        let d = DiagConfig::from_config(cfg).unwrap();
+        format!("{} {} {}", d.max_lines, d.max_bytes, d.inject_max_chars)
+    };
+    check("diagnostics.logs_max_*", diag(&empty), diag(&shipped));
+    assert!(
+        drift.is_empty(),
+        "code fallbacks disagree with the shipped seed:\n{}",
+        drift.join("\n")
+    );
+}
