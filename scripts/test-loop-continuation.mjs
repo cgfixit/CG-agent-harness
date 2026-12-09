@@ -188,6 +188,28 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
  const atCap = waitFixture(true, rateLimitedOnce('LOOP_RATE_LIMIT', rated.limits.cap), () => ({}));
  assert.equal(await atCap.sendChat('turn', true), 'after the window', 'exactly the advertised maximum is eligible');
  assert.equal(atCap.posts, 2);
+ // The wait sleeps in slices that absorb earlier lateness, so only the slice
+ // that ends it (refused at clock 0) can carry the wake past the deadline.
+ const lastSliceLate = (box, lateMs) => async ms => {
+  const extra = box.clock + ms >= box.limits.cap * 1000 ? lateMs : 0;
+  box.clock += ms + extra;
+  box.elapsed += ms + extra;
+ };
+ // Real timers fire late: a few ms, or up to a minute in a hidden tab
+ // (Chrome aligns its timers to one wake-up a minute). The advertised maximum
+ // still retries; a wake later than that grace still stops.
+ for (const lateMs of [4, 59 * 1000]) {
+  const jittered = waitFixture(true, rateLimitedOnce('LOOP_RATE_LIMIT', rated.limits.cap), () => ({}));
+  jittered.sleepMs = lastSliceLate(jittered, lateMs);
+  assert.equal(await jittered.sendChat('turn', true), 'after the window', 'a ' + lateMs + ' ms late timer at the maximum wait retries');
+  assert.equal(jittered.posts, 2);
+  assert.deepEqual(jittered.stops, []);
+ }
+ const pastGrace = waitFixture(true, rateLimitedOnce('LOOP_RATE_LIMIT', rated.limits.cap), () => ({}));
+ pastGrace.sleepMs = lastSliceLate(pastGrace, 61 * 1000);
+ assert.equal(await pastGrace.sendChat('turn', true), null, 'a wake past the grace sends nothing');
+ assert.equal(pastGrace.posts, 1);
+ assert.match(pastGrace.stops[0], /rate-limit retry window expired/);
  for (const code of ['LOOP_RATE_LIMIT', 'RATE_LIMIT']) {
   const late = waitFixture(true, rateLimitedOnce(code, 2), () => ({}));
   late.sleepMs = async ms => { late.clock += ms + 3600 * 1000; };
