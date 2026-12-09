@@ -71,10 +71,22 @@ jobs:
           test "$(cat "$app/Contents/Resources/COMMIT")" = "$GITHUB_SHA"
           CGAH_TEST_BINARY="$app/Contents/MacOS/cgagentharness" python3 scripts/test-desktop-backend.py -v \
             DesktopBoundary.test_fresh_home_requires_https_login_and_password_replacement \
-            DesktopBoundary.test_chat_goal_memory_and_model_survive_authenticated_backend_restart
+            DesktopBoundary.test_chat_goal_memory_and_model_survive_authenticated_backend_restart \
+            DesktopBoundary.test_goal_loop_and_web_allowlist_on_a_local_model \
+            DesktopBoundary.test_completion_memory_uses_selected_model_and_requires_review
+
+      - name: Build the test-support binary
+        run: cargo build --locked --features test-support --bin cgagentharness
+
+      - name: Cloud chat answers on a loopback fixture
+        env:
+          CGAH_E2E_CLOUD: "1"
+          CGAH_TEST_BINARY: target/debug/cgagentharness
+          GROK_API_KEY: ""
+          ANTHROPIC_API_KEY: ""
+        run: python3 scripts/test-desktop-backend.py -v DesktopBoundary.test_a_cloud_model_answers_without_logging_the_key
 
       - name: Drive the console in Chrome with the loopback model fixture
         run: |
           npm ci --prefix browser --ignore-scripts --no-audit --no-fund
-          cargo build --locked --features test-support --bin cgagentharness
           node scripts/browse-console-acceptance.mjs target/debug/cgagentharness
