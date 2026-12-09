@@ -466,6 +466,32 @@ impl ChatClient {
             output,
             None,
             false,
+            false,
+        )
+        .await
+    }
+
+    /// One summary completion. On an Ollama client this forces thinking off.
+    /// Other backends keep the caller's payload: no OpenAI field was verified
+    /// to disable thinking there.
+    pub async fn chat_summary(
+        &self,
+        system_prompt: &str,
+        messages: &[ChatMessage],
+        model: Option<&str>,
+        max_tokens: u64,
+        temperature: f64,
+    ) -> Result<ChatResult> {
+        self.chat_inner(
+            system_prompt,
+            messages,
+            model,
+            max_tokens,
+            temperature,
+            None,
+            None,
+            false,
+            true,
         )
         .await
     }
@@ -488,6 +514,7 @@ impl ChatClient {
             None,
             None,
             true,
+            false,
         )
         .await
     }
@@ -512,6 +539,7 @@ impl ChatClient {
             None,
             Some(deadline_sec),
             false,
+            false,
         )
         .await
     }
@@ -527,6 +555,7 @@ impl ChatClient {
         output: Option<super::openai_stream::Output<'_>>,
         deadline: Option<f64>,
         json_mode: bool,
+        summary: bool,
     ) -> Result<ChatResult> {
         let use_model = model
             .map(|m| m.trim())
@@ -540,7 +569,7 @@ impl ChatClient {
         for m in messages {
             all.push(json!({"role": m.role, "content": m.content}));
         }
-        let payload = completion_payload(
+        let payload = self.completion(
             &use_model,
             &all,
             TurnSampling {
@@ -550,7 +579,7 @@ impl ChatClient {
             &[],
             false,
             json_mode,
-            self.reasoning_effort.as_deref(),
+            summary,
         );
         let parsed = self.post_without_think_leak(payload, output, deadline).await?;
         parse_chat_response(&parsed, &use_model)
@@ -622,18 +651,68 @@ impl ChatClient {
         tools: &[Value],
         json: bool,
     ) -> Result<Value> {
+        self.complete_once(system, messages, model, sampling, tools, json, false)
+            .await
+    }
+
+    /// [`chat_once`] for a compaction summary. Ollama gets thinking forced off.
+    pub(crate) async fn chat_once_summary(
+        &self,
+        system: &str,
+        messages: &[Value],
+        model: &str,
+        sampling: TurnSampling,
+        tools: &[Value],
+        json: bool,
+    ) -> Result<Value> {
+        self.complete_once(system, messages, model, sampling, tools, json, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn complete_once(
+        &self,
+        system: &str,
+        messages: &[Value],
+        model: &str,
+        sampling: TurnSampling,
+        tools: &[Value],
+        json: bool,
+        summary: bool,
+    ) -> Result<Value> {
         let mut all = vec![json!({"role":"system","content":system})];
         all.extend_from_slice(messages);
-        let payload = completion_payload(
-            model,
-            &all,
-            sampling,
-            tools,
-            true,
-            json,
-            self.reasoning_effort.as_deref(),
-        );
+        let payload = self.completion(model, &all, sampling, tools, true, json, summary);
         self.send_payload(payload, None, None).await
+    }
+
+    /// The OpenAI chat body. A summary call to Ollama also sets `think` to
+    /// false and `reasoning_effort` to `none`. Ollama's OpenAI request struct
+    /// does not decode `think` (it is dropped); `reasoning_effort: none` is
+    /// what its converter maps to native `Think: false`. Non-Ollama servers
+    /// get neither field from this path.
+    #[allow(clippy::too_many_arguments)]
+    fn completion(
+        &self,
+        model: &str,
+        messages: &[Value],
+        sampling: TurnSampling,
+        tools: &[Value],
+        tool_protocol: bool,
+        json_mode: bool,
+        summary: bool,
+    ) -> Value {
+        let ollama_summary = summary && self.ollama_show.get().is_some();
+        let effort = if ollama_summary {
+            Some("none")
+        } else {
+            self.reasoning_effort.as_deref()
+        };
+        let mut payload = completion_payload(model, messages, sampling, tools, tool_protocol, json_mode, effort);
+        if ollama_summary {
+            payload["think"] = json!(false);
+        }
+        payload
     }
 
     async fn send_payload(

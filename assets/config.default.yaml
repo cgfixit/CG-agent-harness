@@ -100,7 +100,7 @@ chat:
   compact_max_prefill_sec: 1500 # clamped to 30–1800: bounds scaled-trigger prefill only when compact_follow_window is true
 
 compaction:
-  summary_max_tokens: 2048 # clamped to 128–2048; existing homes without this key also use 768; sent doubled where the reply is reserved twice
+  summary_max_tokens: 1500 # clamped to 128–2048; a missing key uses this shipped value; sent doubled where the reply is reserved twice
 
 # Chat text attachments (/api/chat/attachments). Size, count and quota limits
 # are fixed in src/server/attachments.rs; this bounds how many upload bodies
