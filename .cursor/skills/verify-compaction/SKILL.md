@@ -11,7 +11,7 @@ Rust 1.89:
 
 ```
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/cgah-target}"
-cargo test --lib -- summary_sections_parse_in_heading_order the_character_cap_is_enforced_on_a_token_boundary pinned_identifiers_survive_or_the_summary_is_unusable an_ollama_summary_request_sets_think_false_and_reasoning_effort_none
+cargo test --lib -- summary_sections_parse_in_heading_order the_character_cap_is_enforced_on_a_token_boundary pinned_identifiers_survive_whole_and_never_refuse_a_summary an_ollama_summary_request_sets_think_false_and_reasoning_effort_none
 ```
 
 Ready means the output contains `test result: ok`.

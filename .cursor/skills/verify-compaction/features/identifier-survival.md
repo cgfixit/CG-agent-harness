@@ -12,7 +12,7 @@ The first message's path is still readable after compaction.
 
 ## Driving it with cargo test
 
-- **Survival.** `cargo test --lib -- pinned_identifiers_survive_or_the_summary_is_unusable` exits 0. The log names that test and `ok`.
+- **Survival.** `cargo test --lib -- pinned_identifiers_survive_whole_and_never_refuse_a_summary` exits 0. The log names that test and `ok`.
 
 ## Gotchas
 

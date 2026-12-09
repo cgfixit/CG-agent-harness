@@ -1158,10 +1158,13 @@ fn strip_summary_think(text: &str) -> String {
 /// character that is not an ASCII letter, digit, or `_`).
 fn pinned_identifiers(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    // A first message can be a 1 MiB paste; a linear scan of `out` per match
+    // made this quadratic on an async worker.
+    let mut seen = std::collections::HashSet::new();
     let mut i = 0;
     while i < text.len() {
         if let Some((id, next)) = match_pinned_identifier(text, i) {
-            if !id.is_empty() && !out.iter().any(|seen| seen == &id) {
+            if !id.is_empty() && seen.insert(id.clone()) {
                 out.push(id);
             }
             i = next.max(i + 1);
@@ -1539,19 +1542,6 @@ fn worst_droppable(sections: &[FitSection], keep: &[Vec<bool>]) -> Option<(usize
     found.map(|(_, si, li)| (si, li))
 }
 
-fn has_correction_bullet(body: &str) -> bool {
-    let mut in_corrections = false;
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if is_section_heading(trimmed) {
-            in_corrections = trimmed.to_ascii_lowercase().starts_with("corrections");
-        } else if in_corrections && trimmed.starts_with('-') {
-            return true;
-        }
-    }
-    false
-}
-
 /// Fit `body` into `limit` scalars. Prose with no quote and no backtick keeps
 /// the token cut. A quote or backtick is never split: lower-priority sections
 /// go first, and a correction bullet that cannot fit is an error.
@@ -1621,8 +1611,9 @@ fn fit_within(body: &str, limit: usize) -> std::result::Result<String, &'static 
 /// a correction. Quoted spans and backticked identifiers are kept whole or
 /// dropped with their line; a correction bullet that still does not fit makes
 /// the summary unusable. Identifiers from the pinned first user message that
-/// the summary dropped are appended whole. When those identifiers alone
-/// exceed the cap, the summary is unusable rather than cutting one.
+/// the summary dropped are appended whole. That message stays verbatim in the
+/// compacted history, so when they do not all fit, the ones that fit whole are
+/// kept and none is cut; they never make the summary unusable.
 fn bound_summary(
     body: &str,
     first_user: Option<&str>,
@@ -1632,7 +1623,11 @@ fn bound_summary(
     let required = first_user.map(pinned_identifiers).unwrap_or_default();
     let mut room = cap;
     for _ in 0..8 {
-        let prose = fit_within(body, room)?;
+        // Shrinking the prose for identifiers must not refuse a summary that
+        // fits the cap on its own: stop shrinking and keep what fits below.
+        let Ok(prose) = fit_within(body, room) else {
+            break;
+        };
         let missing = absent_identifiers(&prose, &required);
         let merged = append_identifier_block(&prose, &missing);
         if merged.chars().count() <= cap && absent_identifiers(&merged, &required).is_empty() {
@@ -1644,14 +1639,26 @@ fn bound_summary(
         let over = merged.chars().count().saturating_sub(cap).max(1);
         room = room.saturating_sub(over);
     }
-    if has_correction_bullet(body) {
-        return Err("a correction bullet does not fit the summary character cap");
+    let prose = fit_within(body, cap)?;
+    let prose_chars = prose.chars().count();
+    let overhead = append_identifier_block(&prose, &[String::new()])
+        .chars()
+        .count()
+        .saturating_sub(prose_chars + 3);
+    let mut used = prose_chars + overhead;
+    let mut kept = Vec::new();
+    for id in absent_identifiers(&prose, &required) {
+        let cost = id.chars().count() + 3;
+        if used + cost <= cap {
+            used += cost;
+            kept.push(id);
+        }
     }
-    let only = append_identifier_block("", &required);
-    if only.chars().count() <= cap && absent_identifiers(&only, &required).is_empty() {
-        return Ok(only);
+    let mut merged = append_identifier_block(&prose, &kept);
+    while merged.chars().count() > cap && kept.pop().is_some() {
+        merged = append_identifier_block(&prose, &kept);
     }
-    Err("pinned identifiers do not fit the summary character cap")
+    Ok(merged)
 }
 
 /// Sections under [`SUMMARY_HEADINGS`], in that order. `None` when a heading
@@ -2860,7 +2867,7 @@ Corrections (later user changes):
     }
 
     #[test]
-    fn pinned_identifiers_survive_or_the_summary_is_unusable() {
+    fn pinned_identifiers_survive_whole_and_never_refuse_a_summary() {
         let first = "See `src/server/compaction.rs` at https://example.com/doc#x, sha 9c3b611a and #1351.";
         let ids = pinned_identifiers(first);
         assert!(ids.contains(&"src/server/compaction.rs".to_string()), "{ids:?}");
@@ -2877,9 +2884,61 @@ Corrections (later user changes):
             assert!(missing.contains(id), "missing {id} in {missing}");
         }
         assert!(missing.chars().count() <= summary_char_cap(1500));
+        // An identifier that cannot fit is left to the verbatim first message,
+        // never cut and never a reason to drop the summary.
         let huge = format!("`{}`", "a1".repeat(100));
-        let err = bound_summary("short", Some(&huge), 4).unwrap_err();
-        assert!(err.contains("do not fit"), "{err}");
+        assert_eq!(bound_summary("short", Some(&huge), 4).unwrap(), "short");
+    }
+
+    #[test]
+    fn a_first_message_with_more_identifiers_than_the_cap_still_compacts() {
+        // The first user message stays verbatim in the compacted history, so
+        // an identifier that does not fit the summary is still in the chat.
+        let first: Vec<String> = (0..300).map(|i| format!("src/mod{i}/file{i}.rs")).collect();
+        let first = first.join(" ");
+        let body = "Facts and constraints from the user:\n- None\nOpen requests:\n- finish the parser";
+        let out = bound_summary(body, Some(&first), 1500).expect("compaction must stay usable");
+        assert!(out.chars().count() <= summary_char_cap(1500), "{out}");
+        assert!(out.contains("finish the parser"), "{out}");
+        let ids = pinned_identifiers(&first);
+        for line in out.lines().filter(|l| l.starts_with("- src/")) {
+            assert!(
+                ids.iter().any(|id| line == format!("- {id}")),
+                "split identifier: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn corrections_near_the_cap_survive_room_taken_for_identifiers() {
+        let corrections: Vec<String> = (0..60)
+            .map(|i| format!("- \"use port {i:04} only after approval\""))
+            .collect();
+        let body = format!(
+            "Facts and constraints from the user:\n- None\nCorrections (later user changes):\n{}",
+            corrections.join("\n")
+        );
+        assert!(
+            body.chars().count() <= summary_char_cap(1500),
+            "fixture must fit the cap alone"
+        );
+        let first: Vec<String> = (0..40).map(|i| format!("docs/part{i}/notes{i}.md")).collect();
+        let out = bound_summary(&body, Some(&first.join(" ")), 1500).expect("corrections fit the cap");
+        for line in &corrections {
+            assert!(out.contains(line.as_str()), "dropped {line}");
+        }
+        assert!(out.chars().count() <= summary_char_cap(1500));
+    }
+
+    #[test]
+    fn scanning_a_large_first_message_stays_linear() {
+        let first: Vec<String> = (0..40_000).map(|i| format!("src/m{i}/f{i}.rs")).collect();
+        let first = first.join(" ");
+        let started = std::time::Instant::now();
+        let ids = pinned_identifiers(&first);
+        let elapsed = started.elapsed();
+        assert_eq!(ids.len(), 40_000);
+        assert!(elapsed < std::time::Duration::from_millis(500), "{elapsed:?}");
     }
 
     #[test]
