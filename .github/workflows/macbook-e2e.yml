@@ -10,8 +10,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # workflow_dispatch checks out the selected branch. The old `ref == main`
+  # condition skipped every other branch, including an open pull request.
+  # This job stays off the Mac: main always proceeds, and any other branch
+  # proceeds only when this repository has an open pull request for it.
+  open-pr:
+    name: main or an open pull request
+    if: github.repository == 'cgfixit/CG-agent-harness'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Allow main, or a branch with an open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            exit 0
+          fi
+          count="$(gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls" \
+            -f "head=${GITHUB_REPOSITORY_OWNER}:${GITHUB_REF_NAME}" \
+            -f state=open \
+            -f per_page=1 \
+            --jq 'length')"
+          echo "${GITHUB_REF_NAME}: ${count} open pull request(s)"
+          test "$count" -ge 1
+
   verify:
-    if: github.repository == 'cgfixit/CG-agent-harness' && github.ref == 'refs/heads/main'
+    needs: open-pr
+    if: needs.open-pr.result == 'success'
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 90
     permissions:
