@@ -29,7 +29,7 @@ pub const HARNESS_LOOP_TOOL: &str = "harness_loop";
 pub const AGENT_RUN_TOOL: &str = "agent_run";
 
 pub fn auth_operation_concurrency(cfg: &AppConfig) -> Result<usize> {
-    Ok(cfg.u64_in("auth.max_concurrent_operations", 2, 1..=4)? as usize)
+    Ok(cfg.u64_in("auth.max_concurrent_operations", 1, 1..=4)? as usize)
 }
 
 /// `attachments.max_concurrent_uploads`: bound on upload bodies buffered at
@@ -46,7 +46,7 @@ pub fn upload_concurrency(cfg: &AppConfig) -> Result<usize> {
 pub fn upload_body_timeout(cfg: &AppConfig) -> Result<std::time::Duration> {
     Ok(std::time::Duration::from_secs(cfg.u64_in(
         "attachments.body_timeout_sec",
-        120,
+        360,
         5..=600,
     )?))
 }
@@ -755,7 +755,7 @@ mod upload_concurrency_tests {
 
     #[test]
     fn upload_body_timeout_is_configured_and_bounded() {
-        for (raw, expected) in [("{}", Some(120)), ("attachments: {body_timeout_sec: 30}", Some(30))] {
+        for (raw, expected) in [("{}", Some(360)), ("attachments: {body_timeout_sec: 30}", Some(30))] {
             let cfg = AppConfig::from_str(raw, std::path::Path::new("fixture.yaml")).unwrap();
             assert_eq!(upload_body_timeout(&cfg).ok().map(|d| d.as_secs()), expected);
         }

@@ -78,8 +78,8 @@ impl McpRuntime {
             Some(value) if value.is_mapping() => {}
             Some(_) => return Err(HarnessError::config("mcp must be a YAML mapping")),
         }
-        let timeout_sec = cfg.u64_in("mcp.timeout_sec", 15, 1..=60)?;
-        let max_result_bytes = cfg.u64_in("mcp.max_result_bytes", 65_536, 1024..=262_144)?;
+        let timeout_sec = cfg.u64_in("mcp.timeout_sec", 30, 1..=60)?;
+        let max_result_bytes = cfg.u64_in("mcp.max_result_bytes", 85_536, 1024..=262_144)?;
         Ok(Self {
             enabled: cfg.flag_is_true("mcp.enabled"),
             sse_allow_loopback: cfg.flag_is_true("mcp.sse_allow_loopback"),

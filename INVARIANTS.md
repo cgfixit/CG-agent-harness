@@ -989,8 +989,9 @@ Seeded and rewritten configs stay private. Every number the shipped default
 declares must, when present, be an unquoted number of its kind (finite for
 `common::config::FLOAT_KEYS`, else a non-negative integer): a quoted, empty,
 non-finite or wrong-kind value refuses startup, reload and every CLI or child
-load (`AppConfig::load`), naming the key, never the value. A missing key keeps
-its default. A range clamps only for a clamp row of `common::config::NUMERIC_LIMITS`
+load (`AppConfig::load`), naming the key, never the value. A missing number
+reads as the value the shipped default declares, so a home whose file predates
+a key runs as a new one (#1225; `a_home_missing_a_numeric_key_gets_the_shipped_value`). A range clamps only for a clamp row of `common::config::NUMERIC_LIMITS`
 or `FLOAT_LIMITS`, documented "clamped to" in the shipped default and named at
 `serve` startup when it applies; every other range refuses, a refuse row
 ("refused outside") at load. Parsed limits are fully validated

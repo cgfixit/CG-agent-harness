@@ -1051,7 +1051,7 @@ mod tests {
         use crate::common::config::AppConfig;
         use crate::server::state::auth_operation_concurrency;
 
-        for (raw, expected) in [("{}", Some(2)), ("auth: {max_concurrent_operations: 3}", Some(3))] {
+        for (raw, expected) in [("{}", Some(1)), ("auth: {max_concurrent_operations: 3}", Some(3))] {
             let cfg = AppConfig::from_str(raw, std::path::Path::new("fixture.yaml")).unwrap();
             assert_eq!(auth_operation_concurrency(&cfg).ok(), expected);
         }

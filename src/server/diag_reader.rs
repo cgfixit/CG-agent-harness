@@ -65,9 +65,9 @@ impl DiagConfig {
         };
         Ok(Self {
             logs_enabled: cfg.flag_is_true("diagnostics.logs_enabled"),
-            max_lines: cfg.u64_in("diagnostics.logs_max_lines", 200, 1..=1000)? as usize,
-            max_bytes: cfg.u64_in("diagnostics.logs_max_bytes", 65_536, 4096..=262_144)?,
-            inject_max_chars: cfg.u64_in("diagnostics.logs_inject_max_chars", 8000, 512..=24_000)? as usize,
+            max_lines: cfg.u64_in("diagnostics.logs_max_lines", 500, 1..=1000)? as usize,
+            max_bytes: cfg.u64_in("diagnostics.logs_max_bytes", 69_000, 4096..=262_144)?,
+            inject_max_chars: cfg.u64_in("diagnostics.logs_inject_max_chars", 18_000, 512..=24_000)? as usize,
             allowed_files,
             model_tool: cfg.flag_is_true("diagnostics.model_tool"),
         })
@@ -956,7 +956,7 @@ mod tests {
         assert!(!missing.logs_enabled && missing.allowed_files.is_empty());
         assert_eq!(
             (missing.max_lines, missing.max_bytes, missing.inject_max_chars),
-            (200, 65_536, 8000)
+            (500, 69_000, 18_000)
         );
         assert!(
             !cfg_from("diagnostics:\n  logs_enabled: \"true\"\n")

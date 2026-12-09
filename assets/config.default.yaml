@@ -145,7 +145,7 @@ api:
 # falls back to these values. Both budgets ship finite (operator decision,
 # 2026-10-30, #675): an unattended run stops cleanly instead of running until a
 # timeout or token error. 0 is an explicit opt-in to unlimited; a home whose
-# file lacks the key keeps the code fallback 0. Other conditions (GOAL_DONE,
+# file lacks the key gets the shipped value, never unlimited (#1225). Other conditions (GOAL_DONE,
 # repeated reply, max_failures, or /loop stop) still end a run.
 loop:
   # Turns one /loop run may take. 0 means unlimited.
