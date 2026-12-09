@@ -331,7 +331,7 @@ Bounds and failures: Request, response, rate, concurrency and deadline bounds ar
   - chat.compact_follow_window: an auto_tune-verified window above 32768 scales the trigger up in proportion; literal false keeps it
   - chat.compact_max_prefill_sec: clamped to 30–1800: bounds scaled-trigger prefill only when compact_follow_window is true
 - compaction
-  - compaction.summary_max_tokens: clamped to 128–2048; existing homes without this key also use 768; sent doubled where the reply is reserved…
+  - compaction.summary_max_tokens: clamped to 128–2048; a missing key uses this shipped value; sent doubled where the reply is reserved twice
 
 ## config: sections and keys (values omitted) (part 2)
 

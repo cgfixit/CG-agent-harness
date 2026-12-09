@@ -221,7 +221,7 @@ Opt-in `chat.compact_follow_window` scales the trigger for tuned larger
 windows; other `chat.compact_*` keys set the trigger, kept messages and tail.
 Briefs retain bounded assistant quotations as untrusted history. Spare room can preserve
 a preceding source paragraph when the quotation refers to its passages and the URL
-matches the pinned request. `compaction.summary_max_tokens` ships 2048, also
+matches the pinned request. `compaction.summary_max_tokens` ships 1500, also
 when absent. Summary failures preserve history and calibration.
 Within-budget uncompacted fallback reports `compaction_skipped`.
 

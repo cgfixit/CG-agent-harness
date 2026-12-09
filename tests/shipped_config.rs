@@ -67,7 +67,7 @@ fn shipped_loop_budgets_are_finite_and_a_missing_key_gets_them() {
 #[test]
 fn shipped_tuning_values_are_preserved() {
     let cfg = shipped();
-    assert_eq!(cgagentharness::server::compaction::summary_max_tokens(&cfg), 2048);
+    assert_eq!(cgagentharness::server::compaction::summary_max_tokens(&cfg), 1500);
     let limits = cgagentharness::server::structured_memory::Limits::from_config(&cfg);
     assert_eq!(limits.max_proposals_per_owner, 50);
     assert_eq!(

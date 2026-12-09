@@ -59,10 +59,46 @@ impl Budget {
         system: &str,
         messages: &[serde_json::Value],
         model: &str,
+        sampling: crate::llm::openai_chat::TurnSampling,
+        tools: &[serde_json::Value],
+        collecting: bool,
+        json: bool,
+    ) -> crate::common::errors::Result<serde_json::Value> {
+        self.send_inner(
+            client, system, messages, model, sampling, tools, collecting, json, false,
+        )
+        .await
+    }
+
+    /// [`send`] for a compaction summary, so an Ollama client forces thinking off.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::server) async fn send_summary(
+        &self,
+        client: &crate::llm::openai_chat::ChatClient,
+        system: &str,
+        messages: &[serde_json::Value],
+        model: &str,
+        sampling: crate::llm::openai_chat::TurnSampling,
+        tools: &[serde_json::Value],
+        collecting: bool,
+        json: bool,
+    ) -> crate::common::errors::Result<serde_json::Value> {
+        self.send_inner(client, system, messages, model, sampling, tools, collecting, json, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_inner(
+        &self,
+        client: &crate::llm::openai_chat::ChatClient,
+        system: &str,
+        messages: &[serde_json::Value],
+        model: &str,
         mut sampling: crate::llm::openai_chat::TurnSampling,
         tools: &[serde_json::Value],
         collecting: bool,
         json: bool,
+        summary: bool,
     ) -> crate::common::errors::Result<serde_json::Value> {
         let grant = self.take(sampling.max_tokens, collecting);
         if grant == 0 {
@@ -72,7 +108,13 @@ impl Budget {
             ));
         }
         sampling.max_tokens = grant;
-        let result = client.chat_once(system, messages, model, sampling, tools, json).await;
+        let result = if summary {
+            client
+                .chat_once_summary(system, messages, model, sampling, tools, json)
+                .await
+        } else {
+            client.chat_once(system, messages, model, sampling, tools, json).await
+        };
         let used = match &result {
             Ok(v) => v["usage"]["completion_tokens"].as_u64(),
             Err(e) => e.details["completion_tokens"].as_u64(),

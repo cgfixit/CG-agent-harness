@@ -23,7 +23,7 @@ ollama create qwen3.8:27b-mlx-cg -f scripts/qwen3.8-27b-mlx-cg.Modelfile
 
 Install the recipe's base tag first; its `num_ctx 32768` overrides the
 environment. The derived tag is the shipped chat and planner default;
-`models.local_llm.reasoning_effort: none` controls thinking separately.
+`models.local_llm.reasoning_effort: none` controls thinking separately. An Ollama compaction summary forces `none`.
 `/model use <tag>` picks the exact chat tag, which browser tasks follow; the
 planner has its own `agentic.deepagent_github` model, provider and endpoint.
 Local endpoints are loopback-only. Inference and the local planner refuse

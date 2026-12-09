@@ -159,7 +159,7 @@ pub const NUMERIC_LIMITS: &[Limit<u64>] = &[
     clamp("chat.compact_keep_messages", 10, 2, 40),
     clamp("chat.compact_max_prefill_sec", 1500, 30, 1800),
     clamp("chat.compact_tail_percent", 25, 10, 50),
-    clamp("compaction.summary_max_tokens", 2048, 128, 2048),
+    clamp("compaction.summary_max_tokens", 1500, 128, 2048),
     clamp("logging.audit_lease_retry_ms", 2, 1, 1000),
     clamp("logging.audit_lease_wait_ms", 50, 0, 5000),
     Limit {

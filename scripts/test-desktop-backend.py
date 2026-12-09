@@ -131,11 +131,12 @@ def seed_home(home):
 
 class ModelFixture:
     """Exercise the real HTTP client without model downloads or cloud credentials."""
-    def __init__(self, memory=False):
+    def __init__(self, memory=False, replies=None):
         self.requests = []
         self.paths = []  # every (method, path), including the unrecorded 404s
         requests = self.requests
         paths = self.paths
+        script = list(replies or [])
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -171,7 +172,7 @@ class ModelFixture:
                     return
                 request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 requests.append(request)
-                content = 'fixture reply'
+                content = script.pop(0) if len(script) > 1 else (script[0] if script else 'fixture reply')
                 if memory and request.get('response_format') == {'type': 'json_object'}:
                     evidence = json.loads(request['messages'][-1]['content'])
                     # Distinct texts: the same text under two categories is one memory.
@@ -205,7 +206,7 @@ class ModelFixture:
         self.thread.join(timeout=5)
 
 class Sidecar:
-    def __init__(self, home, key=None, protocol=2):
+    def __init__(self, home, key=None, protocol=2, extra_env=None):
         # Every name in src/server/env_keys.rs MANAGED_KEYS: an inherited value
         # wins over the fixture home's saved one.
         env = {k: v for k, v in os.environ.items() if k not in (
@@ -213,6 +214,8 @@ class Sidecar:
             "TAVILY_API_KEY", "FIRECRAWL_API_KEY",
             "CGAGENTHARNESS_API_KEY", "GROK_API_KEY", "ANTHROPIC_API_KEY", "DEEPAGENT_API_KEY")}
         env["CGAGENTHARNESS_HOME"] = str(home)
+        if extra_env:
+            env.update(extra_env)
         self.home = Path(home)
         self.process = subprocess.Popen([str(BIN), "desktop"], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/", env=env)
@@ -252,13 +255,13 @@ class Sidecar:
         line, self.buffer = self.buffer.split(b"\n", 1)
         return json.loads(line)
 
-    def request(self, path, headers=None, body=None):
+    def request(self, path, headers=None, body=None, timeout=4):
         request = urllib.request.Request(self.base + path, headers=headers or {},
             data=None if body is None else json.dumps(body).encode())
         if body is not None:
             request.add_header("Content-Type", "application/json")
         try:
-            response = self.http.open(request, timeout=4)
+            response = self.http.open(request, timeout=timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -279,6 +282,25 @@ class Sidecar:
                     headers['Cookie'] = response_headers['Set-Cookie'].split(';')[0]
                 return headers
         raise AssertionError('fixture account login failed')
+
+    def stderr_so_far(self):
+        """Bytes already written to the child's stderr, without blocking on more."""
+        stream = self.process.stderr
+        if stream is None:
+            return b""
+        os.set_blocking(stream.fileno(), False)
+        chunks = []
+        try:
+            while True:
+                data = os.read(stream.fileno(), 65536)
+                if not data:
+                    break
+                chunks.append(data)
+        except BlockingIOError:
+            pass
+        finally:
+            os.set_blocking(stream.fileno(), True)
+        return b"".join(chunks)
 
     def close(self):
         if self.process.poll() is None:
@@ -729,6 +751,123 @@ class DesktopBoundary(unittest.TestCase):
         self.assertEqual(summary['days'][0]['input_tokens'], 30)
         self.assertEqual(summary['days'][0]['output_tokens'], 6)
         self.assertTrue(ledger.read_bytes().startswith(ledger_before_restart))
+
+    def test_goal_loop_and_web_allowlist_on_a_local_model(self):
+        """A local fixture answers two loop turns and stops on GOAL_DONE.
+
+        Web starts closed. An allowlisted public page is fetched. A host that
+        was not allowed is refused before any dial.
+        """
+        model = ModelFixture(replies=["Still working on the goal.", "GOAL_DONE"])
+        self.addCleanup(model.close)
+        seed_home(self.home)
+        config = self.home / 'config.yaml'
+        config.write_text(set_config(config.read_text(), 'models.local_llm.base_url', f'"{model.base}"'))
+        child = self.start()
+        headers = child.authorize()
+
+        def call(path, body=None, expected=200, timeout=4):
+            status, payload, _ = child.request(path, headers, body, timeout=timeout)
+            self.assertEqual(status, expected, payload)
+            return json.loads(payload) if payload else {}
+
+        denied = call('/api/web/fetch', {'url': 'https://example.com/'}, expected=409)
+        self.assertEqual(denied['detail']['code'], 'WEB_ALLOWLIST_EMPTY')
+        call('/api/web/allow', {'urls': ['https://example.com/*', 'https://www.example.com/*']})
+        refused = call('/api/web/fetch', {'url': 'https://denied.example/secret'}, expected=400)
+        self.assertEqual(refused['detail']['code'], 'WEB_HOST_DENIED')
+        page = call('/api/web/fetch', {'url': 'https://example.com/'}, timeout=30)
+        self.assertIn('Example Domain', page.get('title', '') + page.get('text', ''))
+        self.assertEqual(page['status'], 200)
+
+        call('/api/model', {'model': 'fixture-chat'})
+        session = call('/api/sessions', {'title': 'loop fixture'}, expected=201)
+        sid = session['session_id']
+        goal = 'Stop when the fixture says the goal is done'
+        started = call('/api/loop/start', {
+            'session_id': sid, 'goal': goal, 'web_mode': 'off',
+            'max_turns': 4, 'cooldown_ms': 0, 'max_failures': 1,
+        })
+        run_id = started['run']['run_id']
+        deadline = time.monotonic() + 30
+        run = started['run']
+        while run['state'] == 'running' and time.monotonic() < deadline:
+            time.sleep(0.05)
+            run = call(f'/api/loop/status?run_id={run_id}')['run']
+        self.assertEqual(run['state'], 'done', run)
+        self.assertIn('GOAL_DONE', run['reason'])
+        self.assertGreaterEqual(run['stats']['turns_completed'], 2)
+        self.assertEqual(run['goal'], goal)
+        stored = call('/api/sessions/' + sid)
+        texts = [m['content'] for m in stored['messages']]
+        self.assertIn('Still working on the goal.', texts)
+        self.assertIn('GOAL_DONE', texts)
+        self.assertGreaterEqual(len(model.requests), 2)
+        self.assertTrue(all(item['model'] == 'fixture-chat' for item in model.requests))
+
+    def test_a_cloud_model_answers_without_logging_the_key(self):
+        """A test-support binary sends one cloud chat to a loopback fixture.
+
+        The packaged app has no fixture switch, so ordinary CI skips this.
+        The Mac job sets CGAH_E2E_CLOUD=1 and points at the test-support build.
+        """
+        if os.environ.get('CGAH_E2E_CLOUD') != '1':
+            self.skipTest('cloud fixture runs only when CGAH_E2E_CLOUD=1')
+        secret = 'cgah-test-synthetic-cloud-key'
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, self.headers.get('Authorization', ''), self.rfile.read(int(self.headers.get('Content-Length') or 0))))
+                body = json.dumps({
+                    'status': 'completed',
+                    'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'cloud fixture reply'}]}],
+                    'usage': {'input_tokens': 4, 'output_tokens': 3},
+                }).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.addCleanup(server.shutdown)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        origin = f'http://127.0.0.1:{server.server_port}/'
+        seed_home(self.home)
+        child = self.start(extra_env={
+            'CGAH_TEST_CLOUD_BASE_URL': origin,
+            'GROK_API_KEY': secret,
+            'ANTHROPIC_API_KEY': secret,
+        })
+        headers = child.authorize()
+
+        def call(path, body=None, expected=200):
+            status, payload, _ = child.request(path, headers, body, timeout=20)
+            self.assertEqual(status, expected, payload)
+            return json.loads(payload)
+
+        call('/api/model', {'model': 'grok', 'confirm': True})
+        session = call('/api/sessions', {'title': 'cloud fixture'}, expected=201)
+        reply = call('/api/chat', {'session_id': session['session_id'], 'message': 'cloud fixture prompt'})
+        self.assertEqual(reply['reply'], 'cloud fixture reply')
+        self.assertIn('grok', call('/api/status')['model'].lower())
+        self.assertTrue(seen, 'the cloud fixture received no request')
+        self.assertEqual(seen[0][0], '/responses')
+        self.assertTrue(seen[0][1].startswith('Bearer '), 'cloud request was not authenticated')
+        self.assertIn(b'cloud fixture prompt', seen[0][2])
+        logs = child.stderr_so_far()
+        log_dir = self.home / 'logs'
+        if log_dir.is_dir():
+            for path in log_dir.rglob('*'):
+                if path.is_file():
+                    logs += path.read_bytes()
+        if secret.encode() in logs or secret.encode() in json.dumps(reply).encode():
+            self.fail('the synthetic cloud key was written to a log or the chat reply')
 
     def test_completion_memory_uses_selected_model_and_requires_review(self):
         model = ModelFixture(memory=True)

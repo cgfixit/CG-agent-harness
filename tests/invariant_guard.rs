@@ -3102,6 +3102,20 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     (".codex/skills/cgagentharness-write-policy-redteam/SKILL.md", Agent, 350),
     (".codex/skills/fable-protocol/SKILL.md", Agent, 270),
     (".codex/skills/verification-specialist/SKILL.md", Agent, 310),
+    // why: Christopher requested this compaction verifier on 2026-12-09. 115 words, cap 130.
+    (".cursor/skills/verify-compaction/SKILL.md", Agent, 130),
+    // why: character-cap proof for that skill. 78 words, cap 90.
+    (".cursor/skills/verify-compaction/features/character-cap.md", Agent, 90),
+    // why: heading-order proof for that skill. 64 words, cap 80.
+    (".cursor/skills/verify-compaction/features/headings.md", Agent, 80),
+    // why: identifier-survival proof for that skill. 73 words, cap 90.
+    (
+        ".cursor/skills/verify-compaction/features/identifier-survival.md",
+        Agent,
+        90,
+    ),
+    // why: think-off proof for that skill. 63 words, cap 80.
+    (".cursor/skills/verify-compaction/features/think-off.md", Agent, 80),
     // why: operator-approved (2026-10-14) raise to 2200 after the change-type, merge-order and ELI5 guidance grew it to 2162 words.
     (".github/PULL_REQUEST_TEMPLATE.md", Agent, 2400),
     (".github/skills/repo-optimize/SKILL.md", Agent, 400),
