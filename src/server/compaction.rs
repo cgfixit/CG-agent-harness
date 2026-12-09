@@ -1394,10 +1394,235 @@ fn truncate_on_token_boundary(text: &str, limit: usize) -> std::result::Result<S
     }
 }
 
-/// Keep the repaired summary inside [`summary_char_cap`]. Identifiers from
-/// the pinned first user message that the summary dropped are appended whole.
-/// When those identifiers alone exceed the cap, the summary is unusable
-/// rather than cutting one.
+fn is_section_heading(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && !trimmed.starts_with('-') && trimmed.ends_with(':')
+}
+
+/// Drop order from the summary prompt: narration and repetitive examples
+/// first, and never a correction. Higher rank is dropped first.
+fn cut_rank(heading: &str) -> u8 {
+    let heading = heading.trim().to_ascii_lowercase();
+    if heading.starts_with("corrections") {
+        0
+    } else if heading.starts_with("open requests") {
+        1
+    } else if heading.starts_with("user decisions") {
+        2
+    } else if heading.starts_with("facts") {
+        3
+    } else if heading.starts_with("working state") {
+        4
+    } else if heading.starts_with("assistant") {
+        5
+    } else {
+        6
+    }
+}
+
+/// A quoted span or a backticked identifier. Either can contain spaces, so a
+/// whitespace cut can keep a prefix of it. URLs, paths, SHAs and issue
+/// numbers have no whitespace, so a token cut already drops them whole.
+fn line_is_protected(line: &str) -> bool {
+    quote_re().is_match(line) || line.contains('`')
+}
+
+struct FitLine {
+    text: String,
+    rank: u8,
+    correction: bool,
+    whole: bool,
+}
+
+struct FitSection {
+    heading: Option<String>,
+    lines: Vec<FitLine>,
+}
+
+fn parse_fit_sections(body: &str) -> Vec<FitSection> {
+    let mut sections = Vec::new();
+    let mut heading: Option<String> = None;
+    let mut lines = Vec::new();
+    let mut rank = 6u8;
+    let mut in_corrections = false;
+    let flush = |sections: &mut Vec<FitSection>, heading: &mut Option<String>, lines: &mut Vec<FitLine>| {
+        if heading.is_some() || !lines.is_empty() {
+            sections.push(FitSection {
+                heading: heading.take(),
+                lines: std::mem::take(lines),
+            });
+        }
+    };
+    for line in body.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if is_section_heading(line) {
+            flush(&mut sections, &mut heading, &mut lines);
+            in_corrections = line.trim().to_ascii_lowercase().starts_with("corrections");
+            rank = cut_rank(line);
+            heading = Some(line.trim_end().to_string());
+            continue;
+        }
+        let correction = in_corrections && line.trim_start().starts_with('-');
+        lines.push(FitLine {
+            text: line.trim_end().to_string(),
+            rank: if correction { 0 } else { rank },
+            correction,
+            whole: correction || line_is_protected(line),
+        });
+    }
+    flush(&mut sections, &mut heading, &mut lines);
+    sections
+}
+
+fn render_fit(sections: &[FitSection], keep: &[Vec<bool>], cuts: &[Option<String>]) -> String {
+    let mut parts = Vec::new();
+    for (si, section) in sections.iter().enumerate() {
+        let kept: Vec<usize> = (0..section.lines.len()).filter(|&li| keep[si][li]).collect();
+        if kept.is_empty() {
+            continue;
+        }
+        if let Some(heading) = &section.heading {
+            parts.push(heading.clone());
+        }
+        let last = kept[kept.len() - 1];
+        for li in kept {
+            let text = if li == last {
+                cuts[si].clone().unwrap_or_else(|| section.lines[li].text.clone())
+            } else {
+                section.lines[li].text.clone()
+            };
+            parts.push(text);
+        }
+    }
+    parts.join("\n")
+}
+
+fn correction_chars(sections: &[FitSection]) -> usize {
+    let mut parts = Vec::new();
+    for section in sections {
+        let bullets: Vec<&str> = section
+            .lines
+            .iter()
+            .filter(|line| line.correction)
+            .map(|line| line.text.as_str())
+            .collect();
+        if bullets.is_empty() {
+            continue;
+        }
+        if let Some(heading) = &section.heading {
+            parts.push(heading.as_str());
+        }
+        parts.extend(bullets);
+    }
+    if parts.is_empty() {
+        0
+    } else {
+        parts.iter().map(|part| part.chars().count()).sum::<usize>() + parts.len() - 1
+    }
+}
+
+fn worst_droppable(sections: &[FitSection], keep: &[Vec<bool>]) -> Option<(usize, usize)> {
+    let mut found: Option<(u8, usize, usize)> = None;
+    for (si, section) in sections.iter().enumerate() {
+        for (li, line) in section.lines.iter().enumerate() {
+            if !keep[si][li] || line.correction {
+                continue;
+            }
+            let key = (line.rank, si, li);
+            if found.as_ref().is_none_or(|best| key > *best) {
+                found = Some(key);
+            }
+        }
+    }
+    found.map(|(_, si, li)| (si, li))
+}
+
+fn has_correction_bullet(body: &str) -> bool {
+    let mut in_corrections = false;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if is_section_heading(trimmed) {
+            in_corrections = trimmed.to_ascii_lowercase().starts_with("corrections");
+        } else if in_corrections && trimmed.starts_with('-') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Fit `body` into `limit` scalars. Prose with no quote and no backtick keeps
+/// the token cut. A quote or backtick is never split: lower-priority sections
+/// go first, and a correction bullet that cannot fit is an error.
+fn fit_within(body: &str, limit: usize) -> std::result::Result<String, &'static str> {
+    if body.chars().count() <= limit {
+        return Ok(body.to_string());
+    }
+    if !body.lines().any(line_is_protected) {
+        return truncate_on_token_boundary(body, limit);
+    }
+    let sections = parse_fit_sections(body);
+    if correction_chars(&sections) > limit {
+        return Err("a correction bullet does not fit the summary character cap");
+    }
+    let mut keep: Vec<Vec<bool>> = sections.iter().map(|section| vec![true; section.lines.len()]).collect();
+    let mut cuts: Vec<Option<String>> = sections.iter().map(|_| None).collect();
+    loop {
+        let rendered = render_fit(&sections, &keep, &cuts);
+        if rendered.chars().count() <= limit {
+            if rendered.is_empty() {
+                return Err("a quoted span does not fit the summary character cap");
+            }
+            return Ok(rendered);
+        }
+        let Some((si, li)) = worst_droppable(&sections, &keep) else {
+            return Err("a correction bullet does not fit the summary character cap");
+        };
+        let line = &sections[si].lines[li];
+        if line.whole {
+            keep[si][li] = false;
+            cuts[si] = None;
+            continue;
+        }
+        keep[si][li] = false;
+        let without = render_fit(&sections, &keep, &cuts);
+        let heading_returns = sections[si].heading.is_some() && !keep[si].iter().any(|on| *on);
+        let heading_cost = if heading_returns {
+            sections[si]
+                .heading
+                .as_ref()
+                .map(|heading| heading.chars().count())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let extras = usize::from(!without.is_empty()) + heading_cost + usize::from(heading_returns);
+        let budget = limit.saturating_sub(without.chars().count() + extras);
+        keep[si][li] = true;
+        let shrunk = truncate_on_token_boundary(&line.text, budget)
+            .ok()
+            .filter(|shrunk| !shrunk.is_empty() && shrunk.chars().count() < line.text.chars().count());
+        if let Some(shrunk) = shrunk {
+            cuts[si] = Some(shrunk);
+            let trial = render_fit(&sections, &keep, &cuts);
+            if trial.chars().count() <= limit {
+                return Ok(trial);
+            }
+        }
+        keep[si][li] = false;
+        cuts[si] = None;
+    }
+}
+
+/// Keep the repaired summary inside [`summary_char_cap`].
+///
+/// The prompt drops narration and repetitive examples first and never shortens
+/// a correction. Quoted spans and backticked identifiers are kept whole or
+/// dropped with their line; a correction bullet that still does not fit makes
+/// the summary unusable. Identifiers from the pinned first user message that
+/// the summary dropped are appended whole. When those identifiers alone
+/// exceed the cap, the summary is unusable rather than cutting one.
 fn bound_summary(
     body: &str,
     first_user: Option<&str>,
@@ -1407,7 +1632,7 @@ fn bound_summary(
     let required = first_user.map(pinned_identifiers).unwrap_or_default();
     let mut room = cap;
     for _ in 0..8 {
-        let prose = truncate_on_token_boundary(body, room)?;
+        let prose = fit_within(body, room)?;
         let missing = absent_identifiers(&prose, &required);
         let merged = append_identifier_block(&prose, &missing);
         if merged.chars().count() <= cap && absent_identifiers(&merged, &required).is_empty() {
@@ -1418,6 +1643,9 @@ fn bound_summary(
         }
         let over = merged.chars().count().saturating_sub(cap).max(1);
         room = room.saturating_sub(over);
+    }
+    if has_correction_bullet(body) {
+        return Err("a correction bullet does not fit the summary character cap");
     }
     let only = append_identifier_block("", &required);
     if only.chars().count() <= cap && absent_identifiers(&only, &required).is_empty() {
@@ -2529,6 +2757,94 @@ Corrections (later user changes):
         assert_eq!(sections[4], vec!["- None"]);
         assert_eq!(sections[5], vec!["- \"use the staging vault\""]);
         assert!(parse_summary_sections("Facts and constraints from the user:\n- only").is_none());
+    }
+
+    /// `summary_max_tokens` 128 is a 256-scalar cap. The narration is sized so
+    /// that cap falls inside `"after"`, and a whitespace cut keeps
+    /// `- "Use production only` from `- "Use production only after approval"`.
+    #[test]
+    fn a_correction_quote_survives_the_character_cap_or_the_summary_is_unusable() {
+        let quote = "Use production only after approval";
+        let bullet = format!("- \"{quote}\"");
+        let assistant_head = "Assistant answers (unverified):\n- ";
+        let heading = "Corrections (later user changes):\n";
+        let filler = "n".repeat(161);
+        let body = format!("{assistant_head}{filler}\n{heading}{bullet}");
+        assert_eq!(body.find(&bullet), Some(230), "the cap must fall inside the quote");
+        let (repaired, _) = repair_summary(&body, &[quote], &[quote]);
+        assert!(
+            repaired.contains(&bullet),
+            "repair dropped a quote of the user turn: {repaired}"
+        );
+        let bounded =
+            bound_summary(&repaired, None, 128).expect("the correction bullet fits once narration is dropped");
+        assert!(bounded.chars().count() <= summary_char_cap(128));
+        let stored = msg("assistant", &format!("{COMPACT_PREFIX}{bounded}"));
+        assert_eq!(
+            correction_sources(std::slice::from_ref(&stored)),
+            vec![quote.to_string()],
+            "a partial correction quote was stored:\n{bounded}"
+        );
+    }
+
+    #[test]
+    fn a_correction_bullet_that_cannot_fit_makes_the_summary_unusable() {
+        let quote = format!("keep the gate {}", "closed ".repeat(80));
+        let bullet = format!("- \"{quote}\"");
+        assert!(bullet.chars().count() > summary_char_cap(128));
+        let body = format!("Corrections (later user changes):\n{bullet}");
+        let (repaired, _) = repair_summary(&body, &[&quote], &[&quote]);
+        assert!(repaired.contains(&quote), "{repaired}");
+        let err = bound_summary(&repaired, None, 128).unwrap_err();
+        assert!(err.contains("correction"), "{err}");
+    }
+
+    #[test]
+    fn the_character_cap_does_not_split_a_quote_or_a_spaced_identifier() {
+        let facts_quote = "Use production only after approval";
+        let pad = "w ".repeat(120);
+        let quoted = format!(
+            "Facts and constraints from the user:\n- {pad}\"{facts_quote}\"\n\
+             Corrections (later user changes):\n- \"keep the gate closed\""
+        );
+        let bounded = bound_summary(&quoted, None, 128).unwrap();
+        assert!(bounded.chars().count() <= summary_char_cap(128));
+        if bounded.contains("\"Use production only") {
+            assert!(
+                bounded.contains(&format!("\"{facts_quote}\"")),
+                "quote split:\n{bounded}"
+            );
+        }
+        assert!(bounded.contains("keep the gate closed"), "{bounded}");
+        let stored = msg("assistant", &format!("{COMPACT_PREFIX}{bounded}"));
+        assert_eq!(
+            correction_sources(std::slice::from_ref(&stored)),
+            vec!["keep the gate closed".to_string()],
+            "{bounded}"
+        );
+
+        let id = "my file name.txt";
+        let spaced = format!("Facts and constraints from the user:\n- kept\n- {pad}`{id}`\nOpen requests:\n- None");
+        let first = format!("edit `{id}`");
+        let kept = bound_summary(&spaced, Some(&first), 128).unwrap();
+        let stripped = kept.replace(&format!("`{id}`"), "").replace(id, "");
+        assert!(!stripped.contains("`my file"), "identifier split:\n{kept}");
+        assert!(kept.contains(id), "{kept}");
+
+        // URLs, paths, SHAs and issue numbers contain no whitespace, so a
+        // token cut already drops them whole. A spaced backtick span does not.
+        for ident in [
+            "https://example.com/docs/approval-gate",
+            "src/server/compaction.rs",
+            "9c3b611abc",
+            "#1353",
+        ] {
+            let line = format!("- {pad}{ident} tail");
+            let got = bound_summary(&line, Some(&format!("see {ident} please")), 128).unwrap();
+            assert!(got.contains(ident), "{ident} missing from {got}");
+            let rest = got.replace(ident, "");
+            assert!(!rest.contains(&ident[..ident.len() - 1]), "{ident} split in {got}");
+        }
     }
 
     #[test]
