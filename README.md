@@ -7,7 +7,7 @@
 
 [![Browser task result](docs/screenshots/demo/browser-use-cgfixit-2026-12-08.png)](docs/screenshots/demo/browser-use-cgfixit-2026-12-08.png)
 
-[Watch the demo (3:58)](docs/screenshots/demo/CG-Agent-Harness-Demo.mp4)
+[Watch the demo (3:35)](docs/screenshots/demo/CG-Agent-Harness-Demo.mp4)
 
 ## What you can do
 
