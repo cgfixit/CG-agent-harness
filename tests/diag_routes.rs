@@ -1297,119 +1297,152 @@ async fn a_long_diag_session_is_compacted_to_the_web_budget_and_keeps_its_tools(
     mock.abort();
 }
 
-/// #1223: an account change the store fails to commit leaves no completion
-/// event and keeps the target's staged /diag excerpt. A SQLite trigger in the
-/// server's own database makes every account rewrite abort, after the route
-/// has queued its required `_requested` line.
+/// The real account routes must keep the staged excerpt on admission or
+/// SQLite refusal and record a completion only for a committed change.
 #[cfg(unix)]
 #[tokio::test]
 async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_excerpt() {
+    use rusqlite::OptionalExtension;
+
     let model = start_mock_model().await;
-    let s = server(&model, true).await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("auth.enabled", "true")
+            .with("diagnostics.logs_enabled", "true")
+            .with("logging.audit_queue_lines", "64"),
+    )
+    .await;
     let admin = account(&s, "ops-admin", "admin").await;
-    let target = account(&s, "ops-target", "auditor").await;
     let auth = s.state.auth.as_ref().unwrap();
-    let owner = auth.get_user("ops-target").unwrap().user_id;
-    let (status, _) = json_call(&s, &target, Method::GET, "/api/diag/read?file=audit.jsonl&last=3", None).await;
-    assert_eq!(status, 200, "the target reads a log");
-    assert!(
-        s.state.diag.last(&owner).is_some(),
-        "the target has a /diag read to keep"
-    );
-
     let db = rusqlite::Connection::open(s.home.join("auth.sqlite3")).unwrap();
-    let fail_writes = |on: bool| {
-        db.execute_batch(if on {
-            "CREATE TRIGGER fail_account_writes BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'injected'); END;"
-        } else {
-            "DROP TRIGGER fail_account_writes;"
-        })
-        .unwrap()
-    };
-    let events = |name: &str| {
-        s.audit_log()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|v| v["event"] == name && v["target"] == "ops-target")
-            .collect::<Vec<_>>()
-    };
-    let disable = |disabled: bool| {
-        json_call(
-            &s,
-            &admin,
+
+    for (name, method, suffix, detail, event, committed) in [
+        (
+            "disable",
             Method::POST,
-            "/api/auth/users/ops-target/disabled",
-            Some(json!({ "disabled": disabled })),
-        )
-    };
-    let role = || {
-        json_call(
-            &s,
-            &admin,
+            "/disabled",
+            Some(json!({"disabled": true})),
+            "account.disabled_set",
+            Some(("auditor", true)),
+        ),
+        (
+            "enable",
             Method::POST,
-            "/api/auth/users/ops-target/role",
+            "/disabled",
+            Some(json!({"disabled": false})),
+            "account.disabled_set",
+            Some(("auditor", false)),
+        ),
+        (
+            "role",
+            Method::POST,
+            "/role",
             Some(json!({"role": "operator"})),
-        )
-    };
-    let delete = || json_call(&s, &admin, Method::DELETE, "/api/auth/users/ops-target", None);
-
-    fail_writes(true);
-    for (what, (status, _)) in [
-        ("disable", disable(true).await),
-        ("role", role().await),
-        ("delete", delete().await),
+            "account.role_set",
+            Some(("operator", false)),
+        ),
+        ("delete", Method::DELETE, "", None, "account.user_deleted", None),
     ] {
-        assert_ne!(status, 200, "{what} must fail while SQLite refuses");
+        let username = format!("ops-{name}");
+        let target = account(&s, &username, "auditor").await;
+        let owner = auth.get_user(&username).unwrap().user_id;
+        let (status, _) = json_call(&s, &target, Method::GET, "/api/diag/read?file=audit.jsonl&last=3", None).await;
+        assert_eq!(status, 200, "{name} fixture can read a log");
+        let staged = s.state.diag.stage(&owner, "000000000000").unwrap();
+        let was_disabled = name == "enable";
+        // Seed a disabled account with a staged excerpt for the enable route.
+        if was_disabled {
+            auth.disable_user(&username).unwrap();
+        }
+        let original = Some(("auditor", was_disabled));
+        let path = format!("/api/auth/users/{username}{suffix}");
+        let change = || call(&s, &admin, method.clone(), &path, detail.clone());
+        let account_state = |expected: Option<(&str, bool)>| {
+            let user = auth.get_user(&username);
+            assert_eq!(
+                user.as_ref().map(|user| (user.role.as_str(), user.disabled)),
+                expected,
+                "{name} in-memory account state"
+            );
+            let row: Option<(String, bool)> = db
+                .query_row(
+                    "SELECT role, disabled FROM users WHERE username = ?1",
+                    [&username],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .unwrap();
+            assert_eq!(
+                row.as_ref().map(|(role, disabled)| (role.as_str(), *disabled)),
+                expected,
+                "{name} persisted account state"
+            );
+        };
+        let excerpt_preserved = || {
+            assert!(s.state.diag.last(&owner).is_some(), "{name} keeps the last read");
+            let after = s.state.diag.staged(&owner).expect("the excerpt remains staged");
+            assert_eq!(after.block, staged.block, "{name} keeps the same excerpt");
+            assert_eq!(after.session_id, staged.session_id, "{name} keeps the session binding");
+        };
+        let events = || {
+            s.audit_log()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|row| row["target"] == username)
+                .collect::<Vec<_>>()
+        };
+
+        let paused = s.state.audit.pause_writer_for_test();
+        for _ in 0..s.state.cfg.limit("logging.audit_queue_lines") {
+            assert!(s.state.audit.log(json!({"event": "test_queue_fill"})));
+        }
+        let dropped = s.state.audit.dropped();
+        let response = change().await;
+        drop(paused);
+        let (status, body) = answered(&s, response).await;
+        assert_eq!((status, code(&body).as_str()), (503, "AUDIT_NOT_RECORDED"), "{name}");
+        assert!(s.state.audit.dropped() > dropped, "{name} records an audit gap");
+        account_state(original);
+        excerpt_preserved();
+        assert!(events().is_empty(), "{name} records no accepted event");
+
+        db.execute_batch(
+            "CREATE TRIGGER fail_account_writes BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+        let (status, body) = answered(&s, change().await).await;
+        db.execute_batch("DROP TRIGGER fail_account_writes;").unwrap();
+        assert_eq!((status, code(&body).as_str()), (503, "AUTH_ERROR"), "{name}");
+        account_state(original);
+        excerpt_preserved();
+
+        let requested = format!("{event}_requested");
+        let failed = format!("{event}_failed");
+        let failure_rows = events();
+        assert_eq!(failure_rows.len(), 2, "{name} records only request and failure");
+        assert_eq!(failure_rows[0]["event"], requested);
+        assert_eq!(failure_rows[1]["event"], failed);
+        assert!(failure_rows[1]["code"].is_string());
+
+        let (status, _) = answered(&s, change().await).await;
+        assert_eq!(status, 200, "{name} commits once SQLite accepts writes");
+        account_state(committed);
+        assert!(
+            s.state.diag.staged(&owner).is_none(),
+            "{name} clears the staged excerpt"
+        );
+        assert!(s.state.diag.last(&owner).is_none(), "{name} clears the last read");
+        let rows = events();
+        assert_eq!(rows.len(), 4, "{name} records one completion after the retry");
+        assert_eq!(rows[2]["event"], requested);
+        assert_eq!(rows[3]["event"], event);
+        if let Some(detail) = detail.as_ref().and_then(Value::as_object) {
+            for (key, value) in detail {
+                assert_eq!(&rows[3][key], value, "{name} records {key}");
+            }
+        }
     }
-    let user = auth.get_user("ops-target").expect("the failed delete kept the account");
-    assert_eq!(user.role, "auditor");
-    assert!(!user.disabled);
-    assert!(s.state.diag.last(&owner).is_some(), "a failed change keeps the excerpt");
-    for event in ["account.disabled_set", "account.role_set", "account.user_deleted"] {
-        assert!(events(event).is_empty(), "{event} was never committed");
-        assert_eq!(events(&format!("{event}_requested")).len(), 1, "{event}_requested");
-        let failed = events(&format!("{event}_failed"));
-        assert_eq!(failed.len(), 1, "{event}_failed");
-        assert!(failed[0]["code"].is_string(), "{failed:?}");
-    }
-
-    fail_writes(false);
-    let (status, _) = disable(true).await;
-    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
-    assert!(
-        s.state.diag.last(&owner).is_none(),
-        "a committed change drops the excerpt"
-    );
-    assert_eq!(events("account.disabled_set").len(), 1);
-    assert_eq!(events("account.disabled_set")[0]["disabled"], true);
-
-    fail_writes(true);
-    let (status, _) = disable(false).await;
-    assert_ne!(status, 200, "enable must fail while SQLite refuses");
-    assert!(
-        auth.get_user("ops-target").unwrap().disabled,
-        "the failed enable kept it disabled"
-    );
-    assert_eq!(events("account.disabled_set_failed").len(), 2);
-    fail_writes(false);
-    let (status, _) = disable(false).await;
-    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
-    assert!(!auth.get_user("ops-target").unwrap().disabled);
-    let committed: Vec<Value> = events("account.disabled_set")
-        .iter()
-        .map(|v| v["disabled"].clone())
-        .collect();
-    assert_eq!(committed, [json!(true), json!(false)]);
-    assert_eq!(events("account.disabled_set_requested").len(), 4);
-
-    let (status, _) = role().await;
-    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
-    assert_eq!(events("account.role_set").len(), 1);
-    assert_eq!(events("account.role_set")[0]["role"], "operator");
-    let (status, _) = delete().await;
-    assert_eq!(status, 200, "the change commits once SQLite accepts writes");
-    assert!(auth.get_user("ops-target").is_none());
-    assert_eq!(events("account.user_deleted").len(), 1);
 }
 
 /// #1223: a refused required `_requested` line still blocks the change, and a

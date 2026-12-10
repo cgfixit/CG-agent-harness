@@ -460,6 +460,11 @@ enum Job {
     /// Barriers: answered once every earlier line is written or refused.
     Flush(mpsc::Sender<()>),
     FlushAsync(tokio::sync::oneshot::Sender<()>),
+    #[cfg(feature = "test-support")]
+    Pause {
+        ready: mpsc::Sender<()>,
+        resume: Receiver<()>,
+    },
     /// Test-only: the writer thread dies while the sender stays up, so the
     /// next `try_send` is `Disconnected`.
     #[cfg(test)]
@@ -686,6 +691,11 @@ fn write_jobs(sink: Arc<Sink>, ledger: Arc<GapLedger>, jobs: Receiver<Job>) {
                 ledger.seal(&sink);
                 let _ = done.send(());
             }
+            #[cfg(feature = "test-support")]
+            Job::Pause { ready, resume } => {
+                let _ = ready.send(());
+                let _ = resume.recv();
+            }
             #[cfg(test)]
             Job::Panic => panic!("audit writer test panic"),
         }
@@ -767,6 +777,21 @@ impl Audit {
 
     fn queue(&self) -> Option<&SyncSender<Job>> {
         self.writer.as_ref().and_then(|w| w.queue.as_ref())
+    }
+
+    /// Pause an idle test writer until the returned sender is dropped.
+    #[cfg(feature = "test-support")]
+    pub fn pause_writer_for_test(&self) -> mpsc::Sender<()> {
+        let (ready, paused) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        self.queue()
+            .expect("test requires a queued audit writer")
+            .try_send(Job::Pause { ready, resume })
+            .expect("test requires space in the audit queue");
+        paused
+            .recv_timeout(self.flush_wait)
+            .expect("audit writer did not pause");
+        release
     }
 
     /// Wait until every line submitted before this call has been written or
