@@ -62,17 +62,17 @@ approval under `web.fetch_provenance`; operator, `/loop` and JSON turns get
 `WEB_FETCH_COMPOSED`. A URL the message or goal wrote is not composed,
 whatever its scheme case, trailing punctuation or markdown marks.
 
-Opt-in Firecrawl retries the exact eligible URL after 403, 429, 503,
+Opt-in Firecrawl retries exact URLs after 403, 429, 503,
 oversize bodies, thin script shells (text under 200 characters and 5% of markup),
-or textless, over-limit or malformed PDFs. Busy, encrypted, timed-out or failed PDF
-workers stay local. Each read is an uncached Markdown scrape (`maxAge: 0`,
-`storeInCache: false`, ten-page PDF cap) and reserves 11 local units; enabling
-needs at least 11 units/day. `web.firecrawl.max_per_hour` ships 20; unsent
-reads release their slot.
+or textless, over-limit or malformed PDFs. Busy, encrypted, timed-out or failed
+PDF workers stay local. Uncached Markdown scrapes (`maxAge: 0`,
+`storeInCache: false`, ten-page PDF cap) reserve 11 local units. Enabling needs
+11 units/day. `web.firecrawl.max_per_hour` ships 20; unsent reads release slots.
 Success requires the same final URL and returns `via: firecrawl` without links.
 
-A failed fallback leaves the pinned error or thin page;
-`web_fetch_fallback` audits trigger (`from`), outcome (`ok`) and failure `code`.
+A failed fallback keeps the pinned error or thin page. Chat and `/loop` errors
+show the site's HTTP status and Firecrawl failure code when available.
+`web_fetch_fallback` audits the trigger, outcome and code.
 `WEB_FALLBACK_CAP` means a local hourly or daily limit (daily refusals also emit
 `web_units_refused`); `WEB_FALLBACK_QUOTA` means Firecrawl returned 402 or 429.
 
