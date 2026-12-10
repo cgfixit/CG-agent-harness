@@ -2436,6 +2436,67 @@ fn call_then_answer(name: &str, arguments: &str, id: &str) -> Value {
     ])
 }
 
+#[tokio::test]
+async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
+    let origin = Router::new().route(
+        "/release",
+        get(|| async { (axum::http::StatusCode::FORBIDDEN, "upstream-body-marker") }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the origin fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move { axum::serve(listener, origin).await.unwrap() });
+    let model = common::start_mock_model().await;
+    let server = common::spawn_server(
+        &model.base_url(),
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..common::ServerOptions::default().with("web.firecrawl.enabled", "true")
+        },
+    )
+    .await;
+    let url = "http://docs.example/release"; // DevSkim: ignore DS137138 because the synthetic origin resolves only to loopback.
+    assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    let (_, session) = server.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal =
+        format!("Can you read the release at {url} and tell me the headline? If blocked, tell me what happened.");
+    assert_eq!(
+        server
+            .post_json(
+                &format!("/api/sessions/{sid}/goal"),
+                json!({"goal":goal,"web_mode":"fetch"})
+            )
+            .await
+            .0,
+        200
+    );
+    model.set_reply(call_then_answer(
+        "web_fetch",
+        &json!({"url":url}).to_string(),
+        "read_release",
+    ));
+    let (status, reply) = server
+        .post_json("/api/chat", json!({"message":"continue","session_id":sid,"loop":true}))
+        .await;
+    assert_eq!(status, 200);
+    let failure = &reply["web_tools"][0];
+    assert_eq!(failure["ok"], false);
+    assert_eq!(failure["code"], "WEB_FETCH_FAILED");
+    let request = model.last_request().unwrap();
+    let tool = &request["messages"].as_array().unwrap().last().unwrap()["content"];
+    let model_failure: Value = serde_json::from_str(tool.as_str().unwrap()).unwrap();
+    assert_eq!(model_failure["message"], failure["message"]);
+    let message = failure["message"].as_str().unwrap();
+    assert!(message.contains("HTTP 403"), "expected the origin status in {message}");
+    assert!(
+        message.contains("WEB_FALLBACK_KEY_MISSING"),
+        "expected the fallback refusal in {message}"
+    );
+    assert!(!request.to_string().contains("upstream-body-marker"));
+    assert!(!reply.to_string().contains("upstream-body-marker"));
+    origin_task.abort();
+}
+
 /// The shapes a 7B–27B local model or an older OpenAI-compatible server sends:
 /// a complete tool call ending in `stop`, an argument object with a key the
 /// schema does not name, a final answer led by an inline `<think>` block and

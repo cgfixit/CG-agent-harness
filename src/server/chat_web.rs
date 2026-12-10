@@ -2007,11 +2007,20 @@ async fn run_inner(
                     result
                 }
                 Err(failure) => {
+                    let mut message = failure.message;
+                    if name == "web_fetch" {
+                        if let Some(status) = failure.details["status"].as_u64() {
+                            message = format!("upstream HTTP {status}");
+                        }
+                        if let Some(code) = failure.details["fallback"].as_str() {
+                            message.push_str(&format!("; Firecrawl fallback: {code}"));
+                        }
+                    }
                     events.push(
-                        json!({"tool":name,"ok":false,"target":target,"args":call_args,"code":failure.code,"message":failure.message}),
+                        json!({"tool":name,"ok":false,"target":target,"args":call_args,"code":failure.code,"message":message}),
                     );
-                    json!({"error":failure.code,"message":failure.message,
-                        "notice":"This read did not run or did not fit. Answer from the other results, or say what could not be read."})
+                    json!({"error":failure.code,"message":message,
+                        "notice":"This call returned no evidence. Answer from the other results, or say what could not be read."})
                 }
             };
             if result.get("error").is_none() {
