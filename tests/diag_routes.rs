@@ -1358,12 +1358,9 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         let original = Some(("auditor", was_disabled));
         let path = format!("/api/auth/users/{username}{suffix}");
         let change = || call(&s, &admin, method.clone(), &path, detail.clone());
-        let account_state = |expected: Option<(&str, bool)>| {
+        let check_persistence = |expected: Option<(&str, bool)>| {
             let user = auth.get_user(&username);
-            assert!(
-                user.as_ref().map(|user| (user.role.as_str(), user.disabled)) == expected,
-                "{name} in-memory account state"
-            );
+            let memory_matches = user.as_ref().map(|user| (user.role.as_str(), user.disabled)) == expected;
             let row: Option<(String, bool)> = db
                 .query_row(
                     "SELECT role, disabled FROM users WHERE username = ?1",
@@ -1372,10 +1369,12 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
                 )
                 .optional()
                 .unwrap();
-            assert!(
-                row.as_ref().map(|(role, disabled)| (role.as_str(), *disabled)) == expected,
-                "{name} persisted account state"
-            );
+            let disk_matches = row.as_ref().map(|(role, disabled)| (role.as_str(), *disabled)) == expected;
+            match (memory_matches, disk_matches) {
+                (true, true) => {}
+                (false, _) => panic!("{name} returned an unexpected role or disabled flag in memory"),
+                (true, false) => panic!("{name} persisted an unexpected role or disabled flag in SQLite"),
+            }
         };
         let excerpt_preserved = || {
             assert!(s.state.diag.last(&owner).is_some(), "{name} keeps the last read");
@@ -1404,7 +1403,7 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         let (status, body) = answered(&s, response).await;
         assert_eq!((status, code(&body).as_str()), (503, "AUDIT_NOT_RECORDED"), "{name}");
         assert!(s.state.audit.dropped() > dropped, "{name} records an audit gap");
-        account_state(original);
+        check_persistence(original);
         excerpt_preserved();
         assert!(events().is_empty(), "{name} records no accepted event");
 
@@ -1415,7 +1414,7 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         let (status, body) = answered(&s, change().await).await;
         db.execute_batch("DROP TRIGGER fail_account_writes;").unwrap();
         assert_eq!((status, code(&body).as_str()), (503, "AUTH_ERROR"), "{name}");
-        account_state(original);
+        check_persistence(original);
         excerpt_preserved();
 
         let requested = format!("{event}_requested");
@@ -1428,7 +1427,7 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
 
         let (status, _) = answered(&s, change().await).await;
         assert_eq!(status, 200, "{name} commits once SQLite accepts writes");
-        account_state(committed);
+        check_persistence(committed);
         assert!(
             s.state.diag.staged(&owner).is_none(),
             "{name} clears the staged excerpt"
