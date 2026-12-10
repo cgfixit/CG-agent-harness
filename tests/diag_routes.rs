@@ -1360,9 +1360,8 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         let change = || call(&s, &admin, method.clone(), &path, detail.clone());
         let account_state = |expected: Option<(&str, bool)>| {
             let user = auth.get_user(&username);
-            assert_eq!(
-                user.as_ref().map(|user| (user.role.as_str(), user.disabled)),
-                expected,
+            assert!(
+                user.as_ref().map(|user| (user.role.as_str(), user.disabled)) == expected,
                 "{name} in-memory account state"
             );
             let row: Option<(String, bool)> = db
@@ -1373,17 +1372,19 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
                 )
                 .optional()
                 .unwrap();
-            assert_eq!(
-                row.as_ref().map(|(role, disabled)| (role.as_str(), *disabled)),
-                expected,
+            assert!(
+                row.as_ref().map(|(role, disabled)| (role.as_str(), *disabled)) == expected,
                 "{name} persisted account state"
             );
         };
         let excerpt_preserved = || {
             assert!(s.state.diag.last(&owner).is_some(), "{name} keeps the last read");
             let after = s.state.diag.staged(&owner).expect("the excerpt remains staged");
-            assert_eq!(after.block, staged.block, "{name} keeps the same excerpt");
-            assert_eq!(after.session_id, staged.session_id, "{name} keeps the session binding");
+            assert!(after.block == staged.block, "{name} keeps the same excerpt");
+            assert!(
+                after.session_id == staged.session_id,
+                "{name} keeps the session binding"
+            );
         };
         let events = || {
             s.audit_log()
