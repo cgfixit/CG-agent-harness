@@ -498,16 +498,17 @@ Bounds and failures: Request, response, rate, concurrency and deadline bounds ar
   - diagnostics.self_knowledge
   - diagnostics.self_manual_max_chunks: 1–8 chunks per turn
   - diagnostics.self_manual_max_chars: 512–16000 injected characters per turn
-  - diagnostics.self_manual_min_score: finite, >= 0; Tantivy score floor, 0 keeps every hit
+  - diagnostics.self_manual_min_score: finite, >= 0; Tantivy score floor, 0 keeps every hit that passes coverage
+  - diagnostics.self_manual_min_coverage: 0–1 share of a message's content words found in the manual; 0 turns it off
   - diagnostics.live_state
+
+## config: sections and keys (values omitted) (part 11)
+
 - memory: Account-private structured facts, governed proposals, and optional episodes. Distinct from harness.json.memory_enabled, which only includes pinned /memory notes in the chat prompt. Missing, quoted,…
   - memory.enabled
 - structured_memory
   - structured_memory.enabled
-
-## config: sections and keys (values omitted) (part 11)
-
-- structured_memory.episode_capture
+  - structured_memory.episode_capture
   - structured_memory.explicit_recall
   - structured_memory.retrieval
   - structured_memory.auto_retrieval
@@ -521,14 +522,14 @@ Bounds and failures: Request, response, rate, concurrency and deadline bounds ar
   - structured_memory.suggestion_max_queue: clamped to 1–32; queued inputs; one additional generation may be running
   - structured_memory.suggestion_queue_ttl_secs: clamped to 1–3600; volatile inputs expire; restart drops them
   - structured_memory.suggestion_idle_ms: clamped to 10–30000
-  - structured_memory.status_poll_ms: clamped to 250–30000; visible Memory pane only
-  - structured_memory.max_facts_per_owner: clamped to 1–256
-  - structured_memory.max_fact_chars: clamped to 1–4000
-  - structured_memory.max_category_chars: clamped to 1–64
 
 ## config: sections and keys (values omitted) (part 12)
 
-- structured_memory.max_proposals_per_owner: clamped to 1–128
+- structured_memory.status_poll_ms: clamped to 250–30000; visible Memory pane only
+  - structured_memory.max_facts_per_owner: clamped to 1–256
+  - structured_memory.max_fact_chars: clamped to 1–4000
+  - structured_memory.max_category_chars: clamped to 1–64
+  - structured_memory.max_proposals_per_owner: clamped to 1–128
   - structured_memory.max_reason_chars: clamped to 1–1000
   - structured_memory.max_episodes_per_owner: clamped to 1–1024
   - structured_memory.max_episode_summary_chars: clamped to 32–4000
@@ -541,14 +542,14 @@ Bounds and failures: Request, response, rate, concurrency and deadline bounds ar
   - structured_memory.max_retrieval_results: clamped to 1–16
   - structured_memory.max_retrieval_tokens: clamped to 1–16
   - structured_memory.max_retrieval_token_chars: clamped to 1–64
-  - structured_memory.max_search_time_ms: clamped to 10–5000
-  - structured_memory.pinned_prompt_chars: clamped to 1–3000
-  - structured_memory.selected_fact_prompt_chars: clamped to 1–3000
-  - structured_memory.max_consolidation_episodes: clamped to 1–16
 
 ## config: sections and keys (values omitted) (part 13)
 
-- structured_memory.max_consolidation_candidates: clamped to 1–16
+- structured_memory.max_search_time_ms: clamped to 10–5000
+  - structured_memory.pinned_prompt_chars: clamped to 1–3000
+  - structured_memory.selected_fact_prompt_chars: clamped to 1–3000
+  - structured_memory.max_consolidation_episodes: clamped to 1–16
+  - structured_memory.max_consolidation_candidates: clamped to 1–16
   - structured_memory.min_consolidation_confidence: clamped to 0–1
   - structured_memory.auto_consolidation_idle_ms: clamped to 20–60000
 - netconnect: LAN observation. Every gate ships false. A tier is effective only when `enabled` and that tier's flag are both the literal boolean true; quoted "true" is off. `allowed_cidrs` is empty, so every…
@@ -568,13 +569,13 @@ Bounds and failures: Request, response, rate, concurrency and deadline bounds ar
   - netconnect.read_timeout_ms
   - netconnect.max_dials
   - netconnect.diagnostics_targets
-  - netconnect.throughput_endpoint
-  - netconnect.ha_endpoint
-  - netconnect.mqtt_endpoint
-  - netconnect.untrusted_string_max_chars
 
 ## config: sections and keys (values omitted) (part 14)
 
+- netconnect.throughput_endpoint
+  - netconnect.ha_endpoint
+  - netconnect.mqtt_endpoint
+  - netconnect.untrusted_string_max_chars
 - scheduling: Durable schedules: restart-only tuning, never execution/write authority. New interval and cron schedules require an owner-bound preview receipt.
   - scheduling.poll_interval_ms: 250–5000
   - scheduling.dispatch_grace_secs: 5–30; older occurrences are skipped

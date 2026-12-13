@@ -10,7 +10,8 @@ use tantivy::query::QueryParser;
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TantivyDocument, TextFieldIndexing, TextOptions, Value as _, STORED,
 };
-use tantivy::{doc, Index, IndexReader};
+use tantivy::tokenizer::TextAnalyzer;
+use tantivy::{doc, Index, IndexReader, Term};
 
 use crate::common::config::AppConfig;
 use crate::common::errors::{HarnessError, Result};
@@ -19,18 +20,23 @@ pub const MANUAL: &str = include_str!("../../assets/self/MANUAL.md");
 /// Longest slice of the user message used as a query; terms are clipped to 32.
 const MAX_QUERY_CHARS: usize = 512;
 const CANDIDATES: usize = 16;
-/// The Tantivy query for `message`: each content word quoted, so the text is
-/// data and never query syntax. `None` when only stopwords, single characters
-/// or punctuation remain: such a message gets no excerpt.
-fn content_expression(message: &str) -> Option<String> {
-    let terms: Vec<String> = message
+/// The content words of `message`: no stopwords, single characters or
+/// punctuation, at most 32.
+fn content_terms(message: &str) -> Vec<&str> {
+    message
         .split(|c: char| !c.is_alphanumeric())
         .filter(|term| term.chars().count() > 1)
         .filter(|term| !super::retrieval_ranking::is_stopword(term))
         .take(32)
-        .map(|term| format!("\"{term}\""))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
+        .collect()
+}
+
+/// The Tantivy query for `terms`: each content word quoted, so the text is
+/// data and never query syntax. `None` when no content word remains: such a
+/// message gets no excerpt.
+fn content_expression(terms: &[&str]) -> Option<String> {
+    let quoted: Vec<String> = terms.iter().map(|term| format!("\"{term}\"")).collect();
+    (!quoted.is_empty()).then(|| quoted.join(" "))
 }
 
 /// The `diagnostics` self-knowledge settings. Restart-only.
@@ -40,6 +46,7 @@ pub struct SelfKnowledgeConfig {
     pub max_chunks: usize,
     pub max_chars: usize,
     pub min_score: f32,
+    pub min_coverage: f32,
     pub live_state: bool,
 }
 
@@ -61,11 +68,13 @@ impl SelfKnowledgeConfig {
                 .ok_or_else(|| HarnessError::config("diagnostics.self_manual_min_score must be a finite number >= 0"))?
                 as f32,
         };
+        let min_coverage = cfg.f64_in("diagnostics.self_manual_min_coverage", 0.75, 0.0..=1.0)? as f32;
         Ok(Self {
             self_knowledge: cfg.flag_missing_on("diagnostics.self_knowledge")?,
             max_chunks,
             max_chars,
             min_score,
+            min_coverage,
             live_state: cfg.flag_missing_on("diagnostics.live_state")?,
         })
     }
@@ -106,6 +115,7 @@ pub struct SelfManual {
     pub sha256: String,
     index: Index,
     reader: IndexReader,
+    stemmer: TextAnalyzer,
     f_title: Field,
     f_body: Field,
     f_row: Field,
@@ -133,26 +143,65 @@ impl SelfManual {
         }
         writer.commit().map_err(failed)?;
         let reader = index.reader().map_err(failed)?;
+        let stemmer = index
+            .tokenizers()
+            .get("en_stem")
+            .ok_or_else(|| HarnessError::new("SELF_MANUAL_INDEX", "could not index the bundled manual"))?;
         Ok(Self {
             chunks,
             sha256: crate::common::sha256_hex(manual),
             index,
             reader,
+            stemmer,
             f_title,
             f_body,
             f_row,
         })
     }
 
+    /// Whether at least `min_coverage` of the distinct stemmed `terms` occur
+    /// somewhere in the manual. A summed BM25 score cannot tell a harness
+    /// question from an off-topic one: a long message collects score from
+    /// many incidental words. Its vocabulary can: an off-topic message
+    /// carries words the manual never uses.
+    fn covers(&self, searcher: &tantivy::Searcher, terms: &[&str], min_coverage: f32) -> bool {
+        let mut stemmer = self.stemmer.clone();
+        let mut stems: Vec<String> = Vec::new();
+        for term in terms {
+            let mut stream = stemmer.token_stream(term);
+            while let Some(token) = stream.next() {
+                if !stems.contains(&token.text) {
+                    stems.push(token.text.clone());
+                }
+            }
+        }
+        let known = stems
+            .iter()
+            .filter(|stem| {
+                [self.f_title, self.f_body].iter().any(|field| {
+                    searcher
+                        .doc_freq(&Term::from_field_text(*field, stem))
+                        .is_ok_and(|n| n > 0)
+                })
+            })
+            .count();
+        known as f32 >= min_coverage * stems.len() as f32
+    }
+
     /// The best chunks for `message` above `min_score`, at most `max_chunks`
     /// whole chunks within `max_chars` (a first chunk longer than that is
-    /// clipped). `None` when nothing matches.
+    /// clipped). `None` when nothing matches or fewer than `min_coverage` of
+    /// the message's content words occur in the manual.
     pub fn select(&self, message: &str, cfg: &SelfKnowledgeConfig) -> Option<Selection> {
         let query = crate::common::clip_chars(message.trim(), MAX_QUERY_CHARS);
-        let expression = content_expression(&query)?;
+        let terms = content_terms(&query);
+        let expression = content_expression(&terms)?;
+        let searcher = self.reader.searcher();
+        if !self.covers(&searcher, &terms, cfg.min_coverage) {
+            return None;
+        }
         let parser = QueryParser::for_index(&self.index, vec![self.f_title, self.f_body]);
         let parsed = parser.parse_query_lenient(&expression).0;
-        let searcher = self.reader.searcher();
         let top = searcher
             .search(&parsed, &TopDocs::with_limit(CANDIDATES).order_by_score())
             .ok()?;
@@ -241,11 +290,20 @@ mod tests {
         let shipped = cfg(AppConfig::embedded_default()).unwrap();
         assert!(shipped.self_knowledge && shipped.live_state);
         assert_eq!(
-            (shipped.max_chunks, shipped.max_chars, shipped.min_score),
-            (4, 6000, 0.0)
+            (
+                shipped.max_chunks,
+                shipped.max_chars,
+                shipped.min_score,
+                shipped.min_coverage
+            ),
+            (4, 6000, 0.0, 0.75)
         );
         let missing = cfg("{}\n").unwrap();
         assert!(missing.self_knowledge && missing.live_state);
+        assert_eq!(
+            missing.min_coverage, shipped.min_coverage,
+            "a home config without the key gets the gate"
+        );
         let off = cfg("diagnostics:\n  self_knowledge: false\n  live_state: false\n").unwrap();
         assert!(!off.self_knowledge && !off.live_state);
         for bad in [
@@ -259,6 +317,10 @@ mod tests {
             "diagnostics:\n  self_manual_min_score: -1\n",
             "diagnostics:\n  self_manual_min_score: .nan\n",
             "diagnostics:\n  self_manual_min_score: \"1\"\n",
+            "diagnostics:\n  self_manual_min_coverage: -0.1\n",
+            "diagnostics:\n  self_manual_min_coverage: 1.5\n",
+            "diagnostics:\n  self_manual_min_coverage: .nan\n",
+            "diagnostics:\n  self_manual_min_coverage: \"0.5\"\n",
             "diagnostics: true\n",
         ] {
             assert!(cfg(bad).is_err(), "{bad}");
@@ -313,11 +375,42 @@ mod tests {
             assert!(manual.select(message, &config).is_none(), "{message}");
         }
         assert_eq!(
-            content_expression("What is the /web allowlist?").unwrap(),
+            content_expression(&content_terms("What is the /web allowlist?")).unwrap(),
             "\"web\" \"allowlist\""
         );
         // A command name the manual documents is content, not a stopword.
         assert!(manual.select("what does /help do", &config).is_some());
         assert!(manual.select("how do I use /web allow", &config).is_some());
+    }
+
+    #[test]
+    fn off_topic_vocabulary_selects_nothing_and_harness_questions_still_do() {
+        let manual = SelfManual::build(MANUAL).unwrap();
+        let mut config = cfg(AppConfig::embedded_default()).unwrap();
+        // Each of these scored above several harness questions below (up to
+        // 12.3 against 2.7), so no score floor separates them.
+        let off_topic = [
+            "Write a bash script that backs up my home directory to an external drive every night and keeps the last seven copies",
+            "Summarize this paragraph: The committee met on Tuesday to review the budget. After a long discussion, members agreed to delay the new library until next year.",
+            "write a python function that reverses a linked list",
+            "Fix this rust borrow checker error: cannot borrow `x` as mutable because it is also borrowed as immutable",
+            "Write a SQL query that returns the top five customers by total order value",
+        ];
+        for message in off_topic {
+            assert!(manual.select(message, &config).is_none(), "{message}");
+        }
+        for message in [
+            "how does compaction work",
+            "how do I reload limits",
+            "what does /skill use do",
+            "why was my fetch refused",
+            "how do I change the model",
+            "what does /loop do",
+            "how do I add an MCP server",
+        ] {
+            assert!(manual.select(message, &config).is_some(), "{message}");
+        }
+        config.min_coverage = 0.0;
+        assert!(manual.select(off_topic[0], &config).is_some(), "0 turns the gate off");
     }
 }

@@ -77,6 +77,7 @@ pub const FLOAT_KEYS: &[&str] = &[
     "auth.session.idle_timeout_sec",
     "auth.session.password_change_absolute_timeout_sec",
     "auth.session.password_change_idle_timeout_sec",
+    "diagnostics.self_manual_min_coverage",
     "diagnostics.self_manual_min_score",
     "models.cloud_chat.count_timeout_sec",
     "models.cloud_chat.timeout_sec",
