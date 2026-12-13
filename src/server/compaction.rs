@@ -1161,9 +1161,10 @@ fn pinned_identifiers(text: &str) -> Vec<String> {
     // A first message can be a 1 MiB paste; a linear scan of `out` per match
     // made this quadratic on an async worker.
     let mut seen = std::collections::HashSet::new();
+    let mut dead = DeadPaths::default();
     let mut i = 0;
     while i < text.len() {
-        if let Some((id, next)) = match_pinned_identifier(text, i) {
+        if let Some((id, next)) = match_pinned_identifier(text, i, &mut dead) {
             if !id.is_empty() && seen.insert(id.clone()) {
                 out.push(id);
             }
@@ -1183,7 +1184,22 @@ fn boundary_before(text: &str, i: usize) -> bool {
             .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
 }
 
-fn match_pinned_identifier(text: &str, i: usize) -> Option<(String, usize)> {
+/// Path starts already known to fail. `-`, `.` and `+` are path characters
+/// and boundaries, so a dense run offers a start at nearly every index; each
+/// rescanning to the run's end made a 32k-character message take seconds.
+#[derive(Default)]
+struct DeadPaths {
+    /// Every start before this index fails: a scan stopped at an empty segment
+    /// there, and any later start reaches that segment too.
+    all_before: usize,
+    /// An unprefixed start before this index fails: a scan from an earlier
+    /// unprefixed start ended there with too few segments or no `.`, and a
+    /// suffix of those names has no more of either. A `/`, `./` or `../` start
+    /// needs neither, so it is still tried.
+    unprefixed_before: usize,
+}
+
+fn match_pinned_identifier(text: &str, i: usize, dead: &mut DeadPaths) -> Option<(String, usize)> {
     let rest = &text[i..];
     if let Some(stripped) = rest.strip_prefix('`') {
         let (inner, _) = stripped.split_once('`')?;
@@ -1208,7 +1224,20 @@ fn match_pinned_identifier(text: &str, i: usize) -> Option<(String, usize)> {
     if let Some(issue) = match_issue(rest) {
         return Some((issue.0, i + issue.1));
     }
-    match_path(rest).map(|(path, len)| (path, i + len))
+    if i < dead.all_before || (i < dead.unprefixed_before && path_prefix(rest) == 0) {
+        return None;
+    }
+    match match_path(rest) {
+        Ok((path, len)) => Some((path, i + len)),
+        Err(PathMiss::EmptySegment(at)) => {
+            dead.all_before = dead.all_before.max(i + at);
+            None
+        }
+        Err(PathMiss::Unprefixed(at)) => {
+            dead.unprefixed_before = dead.unprefixed_before.max(i + at);
+            None
+        }
+    }
 }
 
 fn match_url(rest: &str) -> Option<(String, usize)> {
@@ -1271,22 +1300,32 @@ fn match_issue(rest: &str) -> Option<(String, usize)> {
     }
 }
 
-fn match_path(rest: &str) -> Option<(String, usize)> {
-    let prefixed = if rest.starts_with("../") {
+/// Bytes of a `../`, `./` or `/` prefix at the start of `rest`, else 0.
+fn path_prefix(rest: &str) -> usize {
+    if rest.starts_with("../") {
         3
     } else if rest.starts_with("./") {
         2
-    } else if rest.starts_with('/') {
-        1
     } else {
-        0
-    };
+        usize::from(rest.starts_with('/'))
+    }
+}
+
+/// Why `match_path` found no path, and how far its scan reached.
+enum PathMiss {
+    /// A segment starting at this offset was empty (`//`, or `/` at the end).
+    EmptySegment(usize),
+    /// Unprefixed names ending at this offset, too few or with no `.`.
+    Unprefixed(usize),
+}
+
+fn match_path(rest: &str) -> std::result::Result<(String, usize), PathMiss> {
+    let prefixed = path_prefix(rest);
     let mut j = prefixed;
     let mut segments = 0;
     loop {
         let start = j;
-        while j < rest.len() {
-            let c = rest[j..].chars().next()?;
+        while let Some(c) = rest[j..].chars().next() {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-') {
                 j += c.len_utf8();
             } else {
@@ -1294,7 +1333,7 @@ fn match_path(rest: &str) -> Option<(String, usize)> {
             }
         }
         if j == start {
-            return None;
+            return Err(PathMiss::EmptySegment(j));
         }
         segments += 1;
         if rest[j..].starts_with('/') {
@@ -1303,14 +1342,11 @@ fn match_path(rest: &str) -> Option<(String, usize)> {
         }
         break;
     }
-    if segments == 0 || (prefixed == 0 && segments < 2) {
-        return None;
-    }
     let path = &rest[..j];
-    if prefixed == 0 && !path.contains('.') {
-        return None;
+    if prefixed == 0 && (segments < 2 || !path.contains('.')) {
+        return Err(PathMiss::Unprefixed(j));
     }
-    Some((path.to_string(), j))
+    Ok((path.to_string(), j))
 }
 
 fn absent_identifiers(summary: &str, required: &[String]) -> Vec<String> {
@@ -2939,6 +2975,45 @@ Corrections (later user changes):
         let elapsed = started.elapsed();
         assert_eq!(ids.len(), 40_000);
         assert!(elapsed < std::time::Duration::from_millis(500), "{elapsed:?}");
+    }
+
+    /// `-`, `.` and `+` are path characters and also boundaries, so a dense
+    /// run of them, or of `/`-separated names with no `.`, offers a path start
+    /// at nearly every index. A start that fails must not rescan the run: each
+    /// of these took 9-18 s in a debug build before.
+    #[test]
+    fn scanning_a_dense_path_run_stays_linear() {
+        let len = crate::server::schemas::MAX_MESSAGE_LEN;
+        for run in [
+            "a-".repeat(len / 2),
+            "-".repeat(len),
+            ".".repeat(len),
+            "a/-".repeat(len / 3),
+            "+a/".repeat(len / 3),
+            "-/".repeat(len / 2),
+        ] {
+            let started = std::time::Instant::now();
+            let ids = pinned_identifiers(&run);
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_millis(500),
+                "{:?}: {elapsed:?}",
+                &run[..6]
+            );
+            assert!(ids.is_empty(), "{:?}: {ids:?}", &run[..6]);
+        }
+        // Skipping a failed run's starts still finds a later match inside it.
+        for (text, want) in [
+            ("x-https://example.com/a", vec!["https://example.com/a"]),
+            ("a-b//c.d/e", vec!["/c.d/e"]),
+            ("note-/tmp/x", vec!["/tmp/x"]),
+            ("v1-./run.sh", vec!["v1-./run.sh"]),
+            ("a-b/c-d.rs/", vec![]),
+            ("-a/b.c d.e/f", vec!["-a/b.c", "d.e/f"]),
+            ("a-../b/c", vec!["a-../b/c"]),
+        ] {
+            assert_eq!(pinned_identifiers(text), want, "{text:?}");
+        }
     }
 
     #[test]
