@@ -2997,6 +2997,11 @@ function renderResearch(result) {
   }
   if (answer.missing?.length) sys('Missing: ' + answer.missing.join('; '));
   if (result.warnings?.length) sys('Warnings: ' + result.warnings.join(', '));
+  if (result.drop_reasons?.length) {
+    const counts = new Map();
+    for (const reason of result.drop_reasons) counts.set(reason, (counts.get(reason) || 0) + 1);
+    sys('Citation checks dropped ' + result.drop_reasons.length + ': ' + [...counts].map(([reason, n]) => String(reason).replace(/_/g, ' ') + ' ×' + n).join(', '));
+  }
   const sources=document.createElement('details'), summary=document.createElement('summary'); summary.textContent='Sources and original extracts ('+(result.passages||[]).length+')'; sources.appendChild(summary);
   sources.appendChild(table((result.passages || []).map(p => [p.id, p.url, p.text]), ['citation', 'source', 'original extract'])); sys(sources);
   sys(renderWebCoverage(result.coverage),'Bounded research; not an exhaustive site summary.');
