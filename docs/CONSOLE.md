@@ -87,8 +87,7 @@ Preview is private, `no-store` and local-chat only.
 
 Place prompt skills under `<home>/skills/<id>/SKILL.md` and use
 `/skill use <id...>` to replace the session's selection (up to four
-IDs). Files must be readable, bounded and valid. Startup seeds
-`ponytail` and `karpathy-guidelines` when absent.
+IDs). Files must be readable, bounded and valid. None is bundled or seeded.
 `/skill status` reports the last successful snapshot's hashes. Repository
 [development skills](../AGENTS.md#project-skills) are separate.
 

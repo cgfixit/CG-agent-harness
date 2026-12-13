@@ -13,7 +13,7 @@
 //!   soul.md            optional operator persona (unset on fresh homes)
 //!   styles/<name>.md   optional operator overlay for output-style presets
 //!   sessions/          one JSON per chat session
-//!   skills/<name>/SKILL.md
+//!   skills/<name>/SKILL.md  optional operator prompt skills (none seeded)
 //!   tools/             web allowlist + last extract
 //!   memory/            operator /memory notes; structured.sqlite3 only if enabled
 //!   data/agentic/      skills_registry.json, workspaces/, harness_optimizer/runs/
@@ -72,14 +72,6 @@ const SUBDIRS: [&str; 13] = [
     "exports",
     "attachments",
     "notes_corpus",
-];
-
-const EMBEDDED_SKILLS: [(&str, &str); 2] = [
-    ("ponytail", include_str!("../../assets/skills/ponytail/SKILL.md")),
-    (
-        "karpathy-guidelines",
-        include_str!("../../assets/skills/karpathy-guidelines/SKILL.md"),
-    ),
 ];
 
 /// Lexically normalize (`.`/`..` collapsed) without touching the filesystem.
@@ -238,7 +230,7 @@ impl Home {
             .join("runs")
     }
 
-    /// Create the layout and seed config/skills/registry that do not exist yet.
+    /// Create the layout and seed the config and registry that do not exist yet.
     pub fn ensure_layout(&self) -> Result<()> {
         std::fs::create_dir_all(&self.root).map_err(|e| {
             HarnessError::harness_config("cannot create harness home directory")
@@ -268,24 +260,7 @@ impl Home {
                 None,
             )?;
         }
-        self.seed_skills();
         Ok(())
-    }
-
-    /// Copy the embedded discipline skills into `skills/` once; never overwrite.
-    fn seed_skills(&self) {
-        for (name, body) in EMBEDDED_SKILLS {
-            let dest = self.skills_dir().join(name).join("SKILL.md");
-            if dest.exists() {
-                continue;
-            }
-            if let Some(parent) = dest.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if std::fs::write(&dest, body).is_err() {
-                tracing::warn!("harness: could not seed skill {name}");
-            }
-        }
     }
 
     /// Resolve a config-relative path (absolute stays as-is) against the home.
