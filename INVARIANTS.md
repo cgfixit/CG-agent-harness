@@ -314,7 +314,7 @@ revocation cannot erase historical chat or text already sent to a model. No
 atomicity against external file edits between a check and an OS operation is claimed.
 
 A chat `web_fetch` URL that only a `/*` or `*.` rule, or denylist mode, permits, that no
-search listed and the turn's message or goal did not name, is composed (#901): an
+search in the turn or its `/loop` run listed and the turn's message or goal did not name, is composed (#901): an
 administrator's streaming console turn pauses for Approve or Decline
 (`/api/chat/fetch-confirm`; owner-bound, one answer, 120 s) and rechecks web and policy
 before reading; `/loop`, JSON and other-role turns refuse it (`WEB_FETCH_COMPOSED`).

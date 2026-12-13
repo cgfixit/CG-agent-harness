@@ -38,7 +38,15 @@ pub(crate) struct RunEvidence {
     pub granted: Vec<String>,
     /// Delivered listing references only. Each read still requires current authorization.
     pub candidates: crate::server::web_select::Candidates,
+    /// Canonical URLs this run's delivered listings returned, latest last
+    /// (#1346). Provenance only: a later turn's read of one is listed, not
+    /// composed (#901), and still needs the URL policy or a grant. A grant
+    /// holds at most `max_urls`; this keeps listings the grant did not.
+    pub listed: Vec<String>,
 }
+
+/// The most listed URLs a run keeps for provenance: a few full listings.
+const MAX_LISTED: usize = 64;
 
 impl RunEvidence {
     pub(crate) fn has_revision_passages(&self, goal: &str) -> bool {
@@ -111,6 +119,16 @@ impl RunEvidence {
                 receipt.passages.remove(oldest);
             }
         }
+    }
+
+    /// Records a delivered listing's URLs; one listed again moves to the back.
+    pub(super) fn listed(&mut self, urls: impl IntoIterator<Item = String>) {
+        for url in urls {
+            self.listed.retain(|known| *known != url);
+            self.listed.push(url);
+        }
+        let excess = self.listed.len().saturating_sub(MAX_LISTED);
+        self.listed.drain(..excess);
     }
 
     pub fn searched(&mut self, query: &str) {
