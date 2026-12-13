@@ -5273,6 +5273,15 @@ mod tests {
         assert!(long.chars().count() > cfg.limit("structured_memory.max_search_query_chars") as usize);
         let hits = recall(long);
         assert_eq!(hits, only_units, "lesson {} must not ride on filler words", lesson.id);
+        // Pasted hashes are longer than a token may be, so they can never
+        // match whole: they must not take the slots of the words that can.
+        let shas: Vec<String> = (1..=8u32)
+            .map(|i| format!("{:08x}", i.wrapping_mul(0x9e37_79b9)).repeat(5))
+            .collect();
+        assert_eq!(
+            recall(&format!("what units do I prefer? {}", shas.join(" "))),
+            only_units
+        );
         // Typed keyword search keeps its char bound, AND semantics and every word.
         assert!(store.search_facts_fts("user_alice", long, 4).is_err());
         assert!(store
