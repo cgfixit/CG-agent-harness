@@ -1,6 +1,6 @@
 # assets
 
-Embedded configuration, persona reference, runtime skills, console and manual.
+Embedded configuration, persona reference, console and manual.
 Product Markdown is exempt from documentation budgets; folder indexes are not.
 
 - [`config.default.yaml`](config.default.yaml): every tunable and its shipped
@@ -10,8 +10,6 @@ Product Markdown is exempt from documentation budgets; folder indexes are not.
   (`DEFAULT_SOUL` in `src/common/home.rs`). Copy it into `soul.md`, editable per home from the console.
 - [`skills_registry.json`](skills_registry.json): the empty runtime skills
   registry seeded into a fresh home's `data/agentic/`.
-- [`skills/`](skills/README.md): the two bundled runtime skills seeded into a
-  fresh home.
 - [`static/`](static/README.md): the console page and admin script served by
   `cgagentharness serve`.
 - [`self/MANUAL.md`](self/MANUAL.md): generated, embedded background for local

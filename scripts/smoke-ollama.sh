@@ -131,7 +131,8 @@ has "Agentic layer disabled" "$AGENTIC_STATUS"
 
 echo "== open panels"
 TOOLS=$(curl_account -fsS "$BASE/api/tools"); has '"wired":84[,}]' "$TOOLS"
-SKILLS=$(curl_account -fsS "$BASE/api/skills"); has 'ponytail' "$SKILLS"
+SKILLS=$(curl_account -fsS "$BASE/api/skills"); has 'cargo-test' "$SKILLS"
+if has '"role":"repo"' "$SKILLS"; then echo "a fresh home listed a prompt skill"; exit 1; fi
 CHECKS=$(curl_account -fsS "$BASE/api/agent/checks"); has 'cargo-test' "$CHECKS"
 
 echo "== live model turn ($MODEL_URL)"

@@ -3621,7 +3621,7 @@ fn checkout_files(manifest: &Path) -> Vec<String> {
 }
 
 /// Markdown the binary compiles in with `include_str!` (styles, the default
-/// soul, bundled skills): product assets rather than docs, so they need no row.
+/// soul): product assets rather than docs, so they need no row.
 fn runtime_markdown(manifest: &Path) -> Vec<String> {
     let checkout = std::fs::canonicalize(manifest).unwrap();
     let mut out = Vec::new();

@@ -1620,13 +1620,14 @@ async fn skill_identity_and_soul_status_match_the_actual_prompt() {
     assert_eq!(fresh["truncated"], false);
     let skills = s.home.join("skills");
     std::fs::create_dir_all(skills.join("custom")).unwrap();
+    std::fs::create_dir_all(skills.join("coding")).unwrap();
     std::fs::write(
         skills.join("custom/SKILL.md"),
-        "---\nname: ponytail\n---\nNOT_LOADED_MARKER",
+        "---\nname: coding\n---\nNOT_LOADED_MARKER",
     )
     .unwrap();
     std::fs::write(
-        skills.join("ponytail/SKILL.md"),
+        skills.join("coding/SKILL.md"),
         "---\nname: renamed\n---\nACTUAL_DISCIPLINE_MARKER",
     )
     .unwrap();
@@ -1634,7 +1635,7 @@ async fn skill_identity_and_soul_status_match_the_actual_prompt() {
     let (_, inventory) = s.open_get("/api/skills").await;
     let rows = inventory["skills"].as_array().unwrap();
     assert_eq!(rows.iter().find(|r| r["id"] == "custom").unwrap()["role"], "repo");
-    assert_eq!(rows.iter().find(|r| r["id"] == "ponytail").unwrap()["role"], "repo");
+    assert_eq!(rows.iter().find(|r| r["id"] == "coding").unwrap()["role"], "repo");
     assert!(rows.iter().all(|r| r["invoked"] == false));
     s.post_json("/api/chat", json!({"message":"test"})).await;
     let req = model.last_request().unwrap();
@@ -1646,7 +1647,7 @@ async fn skill_identity_and_soul_status_match_the_actual_prompt() {
     let (_, session) = s.post_json("/api/sessions", json!({})).await;
     let sid = session["session_id"].as_str().unwrap();
     assert_eq!(
-        s.post_json(&format!("/api/sessions/{sid}/skills"), json!({"ids":["ponytail"]}))
+        s.post_json(&format!("/api/sessions/{sid}/skills"), json!({"ids":["coding"]}))
             .await
             .0,
         200

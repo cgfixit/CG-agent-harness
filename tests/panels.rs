@@ -821,6 +821,18 @@ async fn tools_and_skills_views_report_wiring() {
     assert_eq!(tools["wired"], tools["total"], "every catalog surface is registered");
     assert_eq!(tools["total"], cgagentharness::server::views::HARNESS_SURFACES.len());
     assert!(tools["diagram"].as_str().unwrap().starts_with("HARNESS TOOLS"));
+    let (status, fresh) = s.open_get("/api/skills").await;
+    assert_eq!(status, 200);
+    assert!(
+        fresh["skills"].as_array().unwrap().iter().all(|r| r["role"] != "repo"),
+        "a fresh home ships no prompt skill"
+    );
+    std::fs::create_dir_all(s.home.join("skills/mine")).unwrap();
+    std::fs::write(
+        s.home.join("skills/mine/SKILL.md"),
+        "---\nname: mine\n---\nOperator context",
+    )
+    .unwrap();
     let (status, skills) = s.open_get("/api/skills").await;
     assert_eq!(status, 200);
     let names: Vec<&str> = skills["skills"]
@@ -829,18 +841,16 @@ async fn tools_and_skills_views_report_wiring() {
         .iter()
         .map(|r| r["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"ponytail"));
-    assert!(names.contains(&"karpathy-guidelines"));
     assert!(names.contains(&"cargo-test"));
-    let ponytail = skills["skills"]
+    let mine = skills["skills"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["name"] == "ponytail")
+        .find(|r| r["name"] == "mine")
         .unwrap();
-    assert_eq!(ponytail["role"], "repo");
-    assert_eq!(ponytail["selectable"], true);
-    assert_eq!(ponytail["wired"], false);
+    assert_eq!(mine["role"], "repo");
+    assert_eq!(mine["selectable"], true);
+    assert_eq!(mine["wired"], false);
     let (status, reg) = s.open_get("/api/registry").await;
     assert_eq!(status, 200);
     assert!(reg["connectors"]
