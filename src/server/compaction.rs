@@ -1154,7 +1154,8 @@ fn strip_summary_think(text: &str) -> String {
 /// 1..=7 digits, or a path. A path is `./`, `../`, or `/` plus one segment,
 /// or two or more `/`-separated segments, and it must contain a `.` unless
 /// it has that prefix. Segments are ASCII letters, digits, `.`, `_`, `+`,
-/// and `-`. A match has to start at a boundary (start of text, or a previous
+/// and `-`; dots ending the last segment are dropped as sentence punctuation
+/// unless that segment is only dots. A match has to start at a boundary (start of text, or a previous
 /// character that is not an ASCII letter, digit, or `_`).
 fn pinned_identifiers(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1342,11 +1343,24 @@ fn match_path(rest: &str) -> std::result::Result<(String, usize), PathMiss> {
         }
         break;
     }
-    let path = &rest[..j];
+    let path = trim_sentence_dots(&rest[..j]);
     if prefixed == 0 && (segments < 2 || !path.contains('.')) {
         return Err(PathMiss::Unprefixed(j));
     }
-    Ok((path.to_string(), j))
+    Ok((path.to_string(), path.len()))
+}
+
+/// `path` without the dots that end its last name, which close a sentence
+/// (`/srv/tools.`, `main.rs...`), unless that name is only dots (`../..`).
+/// Like `ground_identifiers`, a trailing `.` is punctuation, not a name.
+fn trim_sentence_dots(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('.');
+    let last = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if last.trim_matches('.').is_empty() {
+        path
+    } else {
+        trimmed
+    }
 }
 
 fn absent_identifiers(summary: &str, required: &[String]) -> Vec<String> {
@@ -1375,7 +1389,12 @@ fn append_identifier_block(body: &str, missing: &[String]) -> String {
     let bullets = identifier_bullets(missing);
     const HEADING: &str = "Facts and constraints from the user:";
     if let Some(pos) = body.find(HEADING) {
-        let at = pos + HEADING.len();
+        let mut at = pos + HEADING.len();
+        // The bullets go after the heading's own line break, or that break
+        // would follow them as a blank line.
+        if body[at..].starts_with('\n') {
+            at += 1;
+        }
         let mut out = String::with_capacity(body.len() + bullets.len() + 1);
         out.push_str(&body[..at]);
         if !out.ends_with('\n') {
@@ -3014,6 +3033,52 @@ Corrections (later user changes):
         ] {
             assert_eq!(pinned_identifiers(text), want, "{text:?}");
         }
+    }
+
+    /// A `.` ending a sentence is not part of the path before it: pinning
+    /// `/srv/backup-tools.` made a summary that already held the path append
+    /// it again, period and all, followed by a blank line.
+    #[test]
+    fn a_sentence_period_after_a_path_is_not_pinned() {
+        let first = "I maintain a small backup verification tool in /srv/backup-tools. \
+                     The main script is `verify_restore.py`. It reads src/cfg/main.toml.";
+        assert_eq!(
+            pinned_identifiers(first),
+            vec!["/srv/backup-tools", "verify_restore.py", "src/cfg/main.toml"]
+        );
+        let body = "Facts and constraints from the user:\n\
+                    - The backup verification tool is in `/srv/backup-tools`.\n\
+                    - The main script is `verify_restore.py`.\n\
+                    - Config is src/cfg/main.toml.\n";
+        assert_eq!(bound_summary(body, Some(first), 1500).unwrap(), body);
+
+        for (text, want) in [
+            ("see /opt/app-v1.2.", vec!["/opt/app-v1.2"]),
+            ("edit src/main.rs...", vec!["src/main.rs"]),
+            ("cd ../.. then", vec!["../.."]),
+            ("cd /srv/.", vec!["/srv/."]),
+            ("cd ./.", vec!["./."]),
+            ("src/lib. only", vec![]),
+            ("/srv/a./b.", vec!["/srv/a./b"]),
+        ] {
+            assert_eq!(pinned_identifiers(text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_identifier_bullet_joins_the_facts_without_a_blank_line() {
+        let body =
+            "Facts and constraints from the user:\n- The tool lives on the backup host.\nOpen requests:\n- None\n";
+        let out = bound_summary(body, Some("Edit /srv/backup-tools now"), 1500).unwrap();
+        assert_eq!(
+            out,
+            "Facts and constraints from the user:\n- /srv/backup-tools\n\
+             - The tool lives on the backup host.\nOpen requests:\n- None\n"
+        );
+        assert_eq!(
+            append_identifier_block("Facts and constraints from the user:", &["x/y.z".to_string()]),
+            "Facts and constraints from the user:\n- x/y.z\n"
+        );
     }
 
     #[test]
