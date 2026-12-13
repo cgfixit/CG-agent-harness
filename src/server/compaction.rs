@@ -1369,9 +1369,47 @@ fn trim_sentence_dots(path: &str) -> &str {
 fn absent_identifiers(summary: &str, required: &[String]) -> Vec<String> {
     required
         .iter()
-        .filter(|id| !summary.contains(id.as_str()))
+        .filter(|id| !names_whole(summary, id))
         .cloned()
         .collect()
+}
+
+/// `id` occurs in `summary` not glued to more identifier text, so `#12` is not
+/// kept by `#123`, `/srv/x` by `/srv/x-old` or `/srv/x/y`, or `src/a.rs` by
+/// `old/src/a.rs`. A letter, digit, `_`, `-` or `+` after it extends it; a
+/// `.` or `/` does only before a letter, digit or `_`, so a sentence's period
+/// or a trailing slash does not. Before it, a letter, digit or `_` extends it,
+/// and so does a `-`, `+`, `.` or `/` joined to one when `id` starts with a
+/// letter, digit or `_`: `./src/a.rs` still names `src/a.rs`.
+fn names_whole(summary: &str, id: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let joiner = |c: char| matches!(c, '-' | '+' | '.' | '/');
+    let Some(first) = id.chars().next() else {
+        return true;
+    };
+    let mut from = 0;
+    // Overlapping starts are tried too: `a#a` is glued at 1 in `xa#a#a` but
+    // whole at 3, which a non-overlapping search skips.
+    while let Some(k) = summary[from..].find(id) {
+        let at = from + k;
+        let mut back = summary[..at].chars().rev();
+        let glued_before = match back.next() {
+            Some(c) if word(c) => true,
+            Some(c) if joiner(c) => word(first) && back.next().is_some_and(word),
+            _ => false,
+        };
+        let mut ahead = summary[at + id.len()..].chars();
+        let glued_after = match ahead.next() {
+            Some(c) if word(c) || matches!(c, '-' | '+') => true,
+            Some('.' | '/') => ahead.next().is_some_and(word),
+            _ => false,
+        };
+        if !glued_before && !glued_after {
+            return true;
+        }
+        from = at + first.len_utf8();
+    }
+    false
 }
 
 fn identifier_bullets(missing: &[String]) -> String {
@@ -3068,6 +3106,39 @@ Open requests:
             ("/srv/a./b.", vec!["/srv/a./b"]),
         ] {
             assert_eq!(pinned_identifiers(text), want, "{text:?}");
+        }
+    }
+
+    /// A pinned identifier counts as kept only where the summary names it
+    /// whole: `#12` inside `#123` or `/srv/x` inside `/srv/x-old` is a different
+    /// identifier, so the pinned one is appended.
+    #[test]
+    fn a_pinned_identifier_inside_a_longer_one_is_not_kept() {
+        let first = "Fix #12 in /srv/x using src/a.rs at 9c3b611a.";
+        let glued = "Facts and constraints from the user:\n\
+                     - #123, /srv/x-old, old/src/a.rs and 9c3b611abc.\n";
+        let out = bound_summary(glued, Some(first), 1500).unwrap();
+        for id in ["#12", "/srv/x", "src/a.rs", "9c3b611a"] {
+            assert!(out.contains(&format!("\n- {id}\n")), "{id} not appended:\n{out}");
+        }
+        // Punctuation, a trailing slash, quotes and a `./` prefix still name
+        // the identifier whole, so nothing is appended.
+        let whole = "Facts and constraints from the user:\n\
+                     - Fix (#12) in `/srv/x/`; see ./src/a.rs:4 and \"9c3b611a\".\n";
+        assert_eq!(bound_summary(whole, Some(first), 1500).unwrap(), whole);
+
+        for (summary, id, want) in [
+            ("xa#a#a", "a#a", true),
+            ("PR#12", "#12", false),
+            ("note-/tmp/x", "/tmp/x", true),
+            ("v2.src/a.rs", "src/a.rs", false),
+            ("src/a.rs.bak", "src/a.rs", false),
+            ("src/a.rs.", "src/a.rs", true),
+            ("`--flag-two`", "--flag", false),
+            ("`--flag`", "--flag", true),
+            ("anything", "", true),
+        ] {
+            assert_eq!(names_whole(summary, id), want, "{id:?} in {summary:?}");
         }
     }
 
