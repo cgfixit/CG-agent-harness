@@ -55,6 +55,54 @@ impl FirecrawlConfig {
     }
 }
 
+/// How long a Firecrawl answer that will repeat is reused for its URL.
+const MISS_MEMORY: Duration = Duration::from_secs(3600);
+/// URLs remembered at once; the oldest is forgotten first.
+const MAX_MISSES: usize = 64;
+
+/// Firecrawl answers that the same URL will get again (#1346): its renderer
+/// followed a redirect, which the same-URL rule refuses, or the site refused
+/// the renderer too with a 4xx other than 408 or 429. Each was a paid scrape
+/// and spent 11 daily units; a read of that URL within [`MISS_MEMORY`] gets
+/// the same failure without sending, reserving or charging. In memory, global
+/// like the hourly cap, and lost on restart.
+#[derive(Debug, Default)]
+pub(crate) struct Misses(
+    std::sync::Mutex<std::collections::VecDeque<(String, Instant, crate::common::errors::HarnessError)>>,
+);
+
+impl Misses {
+    fn recall(&self, url: &str, now: Instant) -> Option<crate::common::errors::HarnessError> {
+        let mut misses = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        misses.retain(|(_, at, _)| now.saturating_duration_since(*at) < MISS_MEMORY);
+        misses
+            .iter()
+            .find(|(known, ..)| known == url)
+            .map(|(.., failure)| failure.clone())
+    }
+
+    fn remember(&self, url: &str, failure: &crate::common::errors::HarnessError, now: Instant) {
+        let repeats = match failure.code.as_str() {
+            "WEB_REDIRECT_REFUSED" => true,
+            "WEB_FETCH_FAILED" => failure
+                .details
+                .get("status")
+                .and_then(Value::as_u64)
+                .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 408 | 429)),
+            _ => false,
+        };
+        if !repeats {
+            return;
+        }
+        let mut misses = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        misses.retain(|(known, ..)| known != url);
+        misses.push_back((url.to_string(), now, failure.clone()));
+        while misses.len() > MAX_MISSES {
+            misses.pop_front();
+        }
+    }
+}
+
 /// Reads taken in the current clock hour; in memory, lost on restart.
 #[derive(Debug, Default)]
 pub(crate) struct HourlyCap(std::sync::Mutex<(u64, u64)>);
@@ -325,6 +373,9 @@ impl WebTool {
         }
         let policy = self.policy()?;
         let target = policy.authorize_read(raw, group)?;
+        if let Some(known) = self.firecrawl_misses.recall(target.as_str(), Instant::now()) {
+            return Err(known);
+        }
         let Some(slot) = self.firecrawl_spent.take_slot(unix_now(), self.firecrawl.max_per_hour) else {
             return Err(
                 error("WEB_FALLBACK_CAP", "web.firecrawl.max_per_hour is spent for this hour")
@@ -417,6 +468,8 @@ impl WebTool {
         let (title, text, status, transfer_bytes) = match fetched {
             Ok(read) => read,
             Err(failure) => {
+                self.firecrawl_misses
+                    .remember(target.as_str(), &failure, Instant::now());
                 // Only a read refused before the send gives its slot back, and its
                 // guard does that on drop. The send flag decides, not `charged`: an
                 // empty answer resets that to zero after the request already left.
@@ -684,8 +737,9 @@ mod tests {
         }
 
         /// A site with a bot wall, a script shell, a plain page and a 404, and a
-        /// Firecrawl that answers "Bearer good", refuses "quota" with 402, and
-        /// reports a redirect for /moves. A request that asks for more than
+        /// Firecrawl that answers "Bearer good", refuses "quota" with 402,
+        /// reports a redirect for /moves, and the site's 403 for /denied and 503
+        /// for /flaky. A request that asks for more than
         /// markdown, keeps the page in Firecrawl's cache or uses a costly proxy is 400.
         pub(super) async fn rig(yaml: &str, key: &str) -> Rig {
             let gate_hit = Arc::new(tokio::sync::Notify::new());
@@ -714,6 +768,8 @@ mod tests {
                     }),
                 )
                 .route("/moves", get(|| async { (StatusCode::FORBIDDEN, "blocked") }))
+                .route("/denied", get(|| async { (StatusCode::FORBIDDEN, "blocked") }))
+                .route("/flaky", get(|| async { (StatusCode::FORBIDDEN, "blocked") }))
                 .route("/missing", get(|| async { (StatusCode::NOT_FOUND, "gone") }))
                 .route(
                     "/shell",
@@ -831,6 +887,12 @@ mod tests {
                             // Longer than a 2 s `web.request_seconds`, inside its 4 s fallback budget.
                             tokio::time::sleep(Duration::from_millis(2300)).await;
                         }
+                        // The site refuses Firecrawl's renderer too (403), or fails it for now (503).
+                        let status = match url.rsplit('/').next() {
+                            Some("denied") => 403,
+                            Some("flaky") => 503,
+                            _ => 200,
+                        };
                         let final_url = if url.ends_with("/moves") {
                             "http://site.fixture/elsewhere".to_string() // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
                         } else {
@@ -839,7 +901,7 @@ mod tests {
                         (
                             StatusCode::OK,
                             Json(json!({"success":true,"data":{"markdown":"# Rendered\nFallback body",
-                                "metadata":{"title":"Rendered","url":final_url,"statusCode":200}}})),
+                                "metadata":{"title":"Rendered","url":final_url,"statusCode":status}}})),
                         )
                             .into_response()
                     }
@@ -1026,6 +1088,32 @@ mod tests {
             !audit.contains("site.fixture") && !audit.contains("good"),
             "audit lines carry codes, never the URL or key"
         );
+    }
+
+    /// #1346: a paid scrape whose answer will repeat (the renderer redirected,
+    /// or the site refused it too) is not sent again for that URL within the
+    /// hour; a failure that may clear (503) still is.
+    #[tokio::test]
+    async fn a_firecrawl_refusal_that_will_repeat_is_not_paid_for_twice() {
+        let roomy = "web: {firecrawl: {enabled: true, max_per_hour: 20, units_per_day: 1000}}";
+        let rig = fixture::rig(roomy, "good").await;
+        for path in ["moves", "denied"] {
+            let first = rig.fetch(path).await.unwrap_err();
+            let sent = rig.hits();
+            let again = rig.fetch(path).await.unwrap_err();
+            assert_eq!(rig.hits(), sent, "{path}: the second read sent no scrape");
+            assert_eq!(again.code, first.code, "{path}");
+            assert_eq!(again.details["fallback"], first.details["fallback"], "{path}");
+            assert_eq!(again.details["status"], 403, "{path}: the site's own status stays");
+        }
+        assert_eq!(rig.hits(), 2);
+        let denied = rig.fetch("denied").await.unwrap_err();
+        assert_eq!(denied.details["fallback"], "WEB_FETCH_FAILED");
+        // Unremembered: another URL, and a failure that may clear.
+        rig.fetch("wall").await.unwrap();
+        rig.fetch("flaky").await.unwrap_err();
+        rig.fetch("flaky").await.unwrap_err();
+        assert_eq!(rig.hits(), 5);
     }
 
     #[tokio::test]
@@ -1469,6 +1557,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(batch["coverage"]["failed"][0]["code"], "WEB_FETCH_FAILED");
+        // The site's status and the fallback's code, as chat and /loop show (#1355).
+        assert_eq!(batch["coverage"]["failed"][0]["status"], 403);
+        assert_eq!(batch["coverage"]["failed"][0]["fallback"], "WEB_FALLBACK_QUOTA");
         assert_eq!(batch["coverage"]["charged_bytes"], 2 * 65536);
 
         // One allowance plus the shell: room for the pinned read, not for a second one.

@@ -606,12 +606,22 @@ impl WebTool {
                     _ if fallback.is_some() && self.firecrawl.enabled => self.pdf_cap(Some(left)).max(one) + one,
                     _ => self.pdf_cap(Some(left)).max(one),
                 };
-                let code = match failed {
-                    Ok(Err(e)) => e.code,
-                    _ => "WEB_TIMEOUT".into(),
-                };
+                let mut row = json!({"url":url});
+                match failed {
+                    Ok(Err(e)) => {
+                        row["code"] = json!(e.code);
+                        // The site's status and a Firecrawl fallback's code, as
+                        // chat and /loop show them (#1355).
+                        for key in ["status", "fallback"] {
+                            if let Some(value) = e.details.get(key) {
+                                row[key] = value.clone();
+                            }
+                        }
+                    }
+                    _ => row["code"] = json!("WEB_TIMEOUT"),
+                }
                 if !quiet {
-                    coverage.failed.push(json!({"url":url,"code":code}));
+                    coverage.failed.push(row);
                 }
                 None
             }
