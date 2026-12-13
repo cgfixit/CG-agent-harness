@@ -208,3 +208,22 @@ async fn switched_off_means_absent() {
     assert!(!prompt.contains("SELF_MANUAL") && !prompt.contains("LIVE_STATE"));
     assert!(s.state.self_knowledge.manual.is_none());
 }
+
+#[tokio::test]
+async fn off_topic_local_turns_carry_no_manual_excerpts() {
+    let model = start_mock_model().await;
+    let s = enabled_server(&model).await;
+    let message = "write a python function that reverses a linked list";
+    let (status, body) = s.post_json("/api/chat", json!({"message": message})).await;
+    assert_eq!(status, 200, "{body}");
+    let prompt = whole_request(&model);
+    assert!(
+        !prompt.contains("SELF_MANUAL"),
+        "most of its words are not in the manual"
+    );
+    assert!(
+        prompt.contains("LIVE_STATE"),
+        "the live block does not depend on the message"
+    );
+    assert!(injected_rows(&s).is_empty());
+}
