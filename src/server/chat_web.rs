@@ -1824,7 +1824,16 @@ async fn run_inner(
                                 if let Some(result) = searches.get(&key) {
                                     Ok(Value::clone(result))
                                 } else {
-                                    let result = web.google_search(&query, count, true, &state.audit).await;
+                                    // A busy search slot is waited for, within
+                                    // web.request_seconds, not refused at once (#1346).
+                                    // The account may lapse during the wait.
+                                    let result = match web.wait_for_search_slot(&state.audit).await {
+                                        Ok(slot) => {
+                                            authorize_turn(state, owner, sign_in)?;
+                                            web.search_holding(&slot, &query, count, &state.audit).await
+                                        }
+                                        Err(busy) => Err(busy),
+                                    };
                                     if let Ok(value) = &result {
                                         searches.insert(key, value.clone());
                                         run_evidence.searched(&query);

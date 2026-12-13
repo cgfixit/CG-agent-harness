@@ -711,7 +711,7 @@ async fn discover_provider(
         .audit
         .log(json!({"event":"web_research_attempt","owner_id":owner,"kind":"search","count":spend.searches}));
     let listing = web
-        .research_provider_search(guard, &input.query, input.count, &state.audit)
+        .search_holding(guard, &input.query, input.count, &state.audit)
         .await?;
     let group = input.group.as_deref();
     let current = web.policy_off_worker().await?;
