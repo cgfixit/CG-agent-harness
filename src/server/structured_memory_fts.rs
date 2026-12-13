@@ -91,9 +91,13 @@ const PROMPT_STOP_WORDS: &[&str] = &[
 /// term and let BM25 rank the bounded candidates; explicit keyword search stays AND.
 /// The whole message is scanned; when it holds more distinct terms than
 /// `max_tokens`, the longest are kept (earlier first among equals): a longer
-/// word is usually the more specific one, whatever its position.
+/// word is usually the more specific one, whatever its position. A word over
+/// `max_token_chars` (a pasted hash or base64) is dropped, not clipped: the
+/// clipped prefix never equals the whole word a fact stores, and as one of the
+/// longest it would take a slot first.
 pub fn safe_prompt_match(raw: &str, max_tokens: usize, max_token_chars: usize) -> Option<String> {
-    let mut tokens = tokenize_query(raw, raw.chars().count(), max_token_chars);
+    let mut tokens = tokenize_query(raw, raw.chars().count(), usize::MAX);
+    tokens.retain(|token| token.chars().count() <= max_token_chars.max(1));
     tokens.retain(|token| !PROMPT_STOP_WORDS.iter().any(|word| token.eq_ignore_ascii_case(word)));
     // A repeated word would spend another of the few token slots on nothing new.
     let mut seen = std::collections::HashSet::new();
@@ -164,6 +168,14 @@ mod tests {
         for filler in ["remind me of this", "that is like before today", "hey, quick question"] {
             assert_eq!(safe_prompt_match(filler, 8, 32), None, "{filler}");
         }
+        // A word past the token cap could only match as a clipped fragment,
+        // which never matches the whole word stored in a fact: it takes no slot.
+        let shas: Vec<String> = (1..=8u32)
+            .map(|i| format!("{:08x}", i.wrapping_mul(0x9e37_79b9)).repeat(5))
+            .collect();
+        let expr = safe_prompt_match(&format!("units {}", shas.join(" ")), 8, 32).unwrap();
+        assert_eq!(expr, joined_expression(&["units".to_string()], " OR ").unwrap());
+        assert_eq!(safe_prompt_match(&shas.join(" "), 8, 32), None);
         // Explicit keyword search keeps every word it is given.
         assert!(safe_match("before units", 8, 32).unwrap().contains("\"before\""));
     }

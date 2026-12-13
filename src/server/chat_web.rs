@@ -952,10 +952,13 @@ async fn run_inner(
     // read under its authority, are given; a composed URL needs confirmation.
     // A loop turn's message is harness framing whose goal reminder is cut at
     // LOOP_GOAL_REMINDER_CHARS: a URL across the cut would add a prefix the
-    // operator never named. Its URLs come from the whole goal instead.
+    // operator never named. Its URLs come from the whole goal instead. A loop
+    // run's earlier listings stay listed (#1346): the model takes a URL from
+    // its own last reply, and the run's grant may not hold it.
     let mut given: std::collections::BTreeSet<String> = operator_urls(question)
         .chain(operator_urls(goal))
         .chain(passages.iter().map(|p| p.url.clone()))
+        .chain(run_evidence.listed.iter().cloned())
         .collect();
     let interactive_admin = result_reads && !loop_turn && run_id.is_none();
     let mut restored_context = false;
@@ -1833,9 +1836,8 @@ async fn run_inner(
                         .map(|mut listing| {
                             // Set before the result is sized, so the text the
                             // model reads matches what this turn may do.
-                            if web.grants_search_results() {
+                            if web.offer_grants(&mut listing) {
                                 listing["notice"] = json!(GRANTED_SEARCH_NOTICE);
-                                web.mark_arxiv_pdfs(&mut listing);
                             }
                             if web.limits.typed_selection {
                                 run_evidence.candidates.label(&mut listing, run_id.is_some());
@@ -1981,6 +1983,7 @@ async fn run_inner(
                         // needs the URL policy or a grant. Only the rows the
                         // model was handed, after sizing.
                         given.extend(listed_urls(&result));
+                        run_evidence.listed(listed_urls(&result));
                         if web.limits.typed_selection && run_evidence.candidates.remember(&result) {
                             use super::web_run_budget::Attempt;
                             let limits = web.limits.run_limits;
