@@ -512,14 +512,17 @@ pub fn prompt_messages(messages: &[Message]) -> Vec<ChatMessage> {
 }
 
 /// Headings the summary must use, in order. One list so the prompt and the
-/// parser cannot drift.
+/// parser cannot drift. Corrections come first: a model that reaches them
+/// last has already restated the changed values under Facts and then leaves
+/// the section out, and only a quoted Corrections bullet outranks the pinned
+/// first message in [`NOTE_TEXT`].
 const SUMMARY_HEADINGS: [&str; 6] = [
+    "Corrections (later user changes):",
     "Facts and constraints from the user:",
     "User decisions:",
     "Assistant answers (unverified):",
     "Working state (files, commands, last results):",
     "Open requests:",
-    "Corrections (later user changes):",
 ];
 
 /// The summarizer instructions. The opening words are matched by test fakes.
@@ -2776,6 +2779,8 @@ Corrections (later user changes):\n\
     #[test]
     fn summary_sections_parse_in_heading_order() {
         let sample = "\
+Corrections (later user changes):
+- \"use the staging vault\"
 Facts and constraints from the user:
 - vault K-42
 User decisions:
@@ -2786,20 +2791,21 @@ Working state (files, commands, last results):
 - src/server/compaction.rs
 - cargo test compaction
 Open requests:
-- None
-Corrections (later user changes):
-- \"use the staging vault\"";
+- None";
         let sections = parse_summary_sections(sample).expect("six headings");
-        assert_eq!(sections[0], vec!["- vault K-42"]);
-        assert_eq!(sections[1], vec!["- use staging"]);
-        assert_eq!(sections[2], vec!["- the build passed (assistant)"]);
+        assert_eq!(sections[0], vec!["- \"use the staging vault\""]);
+        assert_eq!(sections[1], vec!["- vault K-42"]);
+        assert_eq!(sections[2], vec!["- use staging"]);
+        assert_eq!(sections[3], vec!["- the build passed (assistant)"]);
         assert_eq!(
-            sections[3],
+            sections[4],
             vec!["- src/server/compaction.rs", "- cargo test compaction"]
         );
-        assert_eq!(sections[4], vec!["- None"]);
-        assert_eq!(sections[5], vec!["- \"use the staging vault\""]);
-        assert!(parse_summary_sections("Facts and constraints from the user:\n- only").is_none());
+        assert_eq!(sections[5], vec!["- None"]);
+        assert!(parse_summary_sections("Corrections (later user changes):\n- only").is_none());
+        // The summarizer is asked for Corrections before it restates anything.
+        assert!(summary_system(1500)
+            .contains("\"- None\":\nCorrections (later user changes):\nFacts and constraints from the user:\n"));
     }
 
     /// `summary_max_tokens` 128 is a 256-scalar cap. The narration is sized so
