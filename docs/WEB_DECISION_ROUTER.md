@@ -37,7 +37,7 @@ Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-onl
 ceilings per home and UTC day ship 30 Tavily credits, 8 SerpAPI searches and 30
 Firecrawl credits across turns, jobs, CLI and restarts. An unavailable ledger
 refuses paid dispatch. Only unsent requests release reservations. These
-local safety caps are not provider balances (see Firecrawl's dashboard).
+local caps are not provider balances.
 
 Listings carry rank, title, URL, snippet and bounded metadata, honor `site:`
 and `-site:`, and exclude answer boxes, AI overviews, knowledge graphs and
@@ -70,11 +70,11 @@ PDF workers stay local. Uncached Markdown scrapes (`maxAge: 0`,
 11 units/day. `web.firecrawl.max_per_hour` ships 20; unsent reads release slots.
 Success requires the same final URL and returns `via: firecrawl` without links.
 
-A failed fallback keeps the pinned error or thin page. Chat and `/loop` errors
-show the site's HTTP status and Firecrawl failure code when available.
-`web_fetch_fallback` audits the trigger, outcome and code.
+A failed fallback keeps the pinned error or thin page; errors show the site's
+status and Firecrawl code. A Firecrawl redirect or site 4xx (not 408/429)
+recurs unsent for an hour. `web_fetch_fallback` audits trigger, outcome and code.
 `WEB_FALLBACK_CAP` means a local hourly or daily limit (daily refusals also emit
-`web_units_refused`); `WEB_FALLBACK_QUOTA` means Firecrawl returned 402 or 429.
+`web_units_refused`); `WEB_FALLBACK_QUOTA` is Firecrawl's 402 or 429.
 
 ### Passage selection and loop carryover
 

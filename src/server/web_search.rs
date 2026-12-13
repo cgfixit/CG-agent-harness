@@ -612,6 +612,8 @@ pub struct WebTool {
     pub(super) firecrawl: super::web_firecrawl::FirecrawlConfig,
     /// Firecrawl reads this clock hour, shared by every snapshot; lost on restart.
     pub(super) firecrawl_spent: Arc<super::web_firecrawl::HourlyCap>,
+    /// Firecrawl answers a URL would get again, not paid for twice (#1346).
+    pub(super) firecrawl_misses: Arc<super::web_firecrawl::Misses>,
     /// Durable daily provider-unit ceilings for Tavily, SerpAPI and Firecrawl
     /// (`web.search.*_units_per_day`, `web.firecrawl.units_per_day`), restart-only (#772 D10).
     pub(super) units: Arc<super::web_units::Ledger>,
@@ -679,6 +681,7 @@ impl WebTool {
             firecrawl_key_from_file: false,
             firecrawl: super::web_firecrawl::FirecrawlConfig::load(cfg)?,
             firecrawl_spent: Arc::default(),
+            firecrawl_misses: Arc::default(),
             units: Arc::new(super::web_units::Ledger::new(
                 tools_dir,
                 super::web_units::Ceilings::load(cfg)?,
