@@ -1298,6 +1298,7 @@ function errorCopy(e, raw) {
   if (code === 'AUTH_PERMISSION_DENIED') return { title: "Your account can't do this", action: 'Ask an administrator, or sign in with an account that has this permission.' };
   if (code === 'CSRF_TOKEN_INVALID' || code === 'CROSS_ORIGIN_BLOCKED' || code === 'CROSS_SITE_BLOCKED') return { title: 'This page is out of date for the harness', action: 'Reload the page from the harness address, then retry.' };
   if (code === 'WEB_DISABLED') return { title: 'Web tools are off', action: 'An administrator can turn them on with /web on.' };
+  if (code === 'WEB_BUSY') return { title: 'The web tools are busy', action: 'One search, read or research run uses them at a time. /web job shows a running research job; retry when it finishes.' };
   if (code === 'WEB_TOOL_DENIED') return { title: 'The model asked for a web tool this turn does not offer', action: '/goal shows the goal web mode; /goal --web all allows Google search.' };
   if (code === 'CLOUD_CHAT_BUDGET') return { title: 'The cloud chat budget is used up', action: 'Switch to a local model with /model use <tag>, or raise the budget in config.yaml.' };
   return { title: "That didn't work", action: '' };

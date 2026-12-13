@@ -2309,6 +2309,111 @@ async fn chat_public_google_searches_in_one_turn_are_paced_by_the_floor() {
     task.abort();
 }
 
+/// #1346: while a `/web fetch` holds the home's one search slot, a `/web search`
+/// is refused at once with fixed text, never the bare code, and a chat turn's
+/// `web_search` waits for the slot and then searches instead of failing. The
+/// page is held until the model has asked for the search, so the two overlap.
+#[tokio::test]
+async fn a_chat_search_waits_for_a_slot_a_web_fetch_holds() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let (reading, searching) = (entered.clone(), asked.clone());
+    let fixture = common::ollama_router()
+        .route(
+            "/search",
+            get(|| async {
+                (
+                    [("content-type", "text/html")],
+                    "<a href='/url?q=https%3A%2F%2Fveeam.com%2Fkb1'><h3>Waited result</h3></a>",
+                )
+            }),
+        )
+        .route(
+            "/slow",
+            get(move || {
+                let (reading, asked) = (reading.clone(), asked.clone());
+                async move {
+                    reading.notify_one();
+                    let _ = tokio::time::timeout(Duration::from_secs(10), asked.notified()).await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    (
+                        [("content-type", "text/html")],
+                        "<html><body><p>A slow page that holds the search slot while it is read.</p></body></html>",
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let searching = searching.clone();
+                async move {
+                    let messages = body["messages"].as_array().unwrap();
+                    if messages.last().unwrap()["role"] == "tool" {
+                        return Json(common::ok_reply("The listing arrived.", 10, 3));
+                    }
+                    searching.notify_one();
+                    Json(tool_call_reply(
+                        "web_search",
+                        &json!({"query":"veeam cve"}).to_string(),
+                        "wait_a",
+                    ))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the test fixture binds only an ephemeral loopback port.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("google.fixture".into(), address)),
+            public_search: Some(url::Url::parse("http://google.fixture/search").unwrap()), // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+            ..legacy_options()
+        },
+    )
+    .await;
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"url":"http://google.fixture/*"})) // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+            .await
+            .0,
+        200
+    );
+    let fetch = s.post_json("/api/web/fetch", json!({"urls":["http://google.fixture/slow"]})); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+    let during = async {
+        entered.notified().await;
+        let refused = s
+            .post_json("/api/web/search", json!({"query":"veeam cve","engine":"google"}))
+            .await;
+        (
+            refused,
+            s.post_json("/api/chat", json!({"message":"Search once"})).await,
+        )
+    };
+    let ((fetched, page), ((status, busy), (chat, reply))) = tokio::join!(fetch, during);
+    assert_eq!(fetched, 200, "{page}");
+    assert_eq!(status, 409, "{busy}");
+    assert_eq!(busy["detail"]["code"], "WEB_BUSY", "{busy}");
+    assert!(
+        busy["detail"]["message"].as_str().unwrap().contains("one at a time"),
+        "{busy}"
+    );
+    assert_eq!(chat, 200, "{reply}");
+    assert_eq!(reply["reply"], "The listing arrived.", "{reply}");
+    let tools = reply["web_tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1, "{reply}");
+    assert_eq!(tools[0]["ok"], true, "the turn's search waited for the slot: {reply}");
+    let waits: Vec<Value> = s
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "web_search_slot_wait")
+        .collect();
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(waits[0]["acquired"], true, "{waits:?}");
+    task.abort();
+}
+
 /// #647 Phase 2: with Tavily down and the public Google hop on, a loop turn's
 /// search is answered by the next hop, the tool result says so, and the turn's
 /// `chat_web_turn` audit line records the provider and the fallback.

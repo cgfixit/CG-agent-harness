@@ -157,7 +157,11 @@ fn web_err(e: &HarnessError) -> ApiError {
         "WEB_BAD_QUERY" => "The query, result count or --group was refused. Use 1–200 characters with searchable words (research: 1–2,000), --count 1–10 and a group /web status lists.",
         "MODEL_SELECTION_REJECTED" => "The selected model could not be confirmed local: an Ollama cloud model (a :cloud or -cloud tag, or an alias whose /api/show names a remote host) sends the prompt off this machine, and an unreadable /api/show is refused too. Web research needs a local model: choose one with /model use.",
         crate::server::state::WINDOW_CHANGED => "The local model's loaded window changed or could not be read; nothing was sent. Check that Ollama is running, then run the research again.",
-        _ => &e.code,
+        // One search, read, crawl or research run holds the web at a time, and
+        // research also holds the local model; `/web` commands do not wait.
+        "WEB_BUSY" => "Another web search, read or research run is in progress, or the local model is busy; they run one at a time. /web job shows a running research job. Retry when it finishes.",
+        // Never the bare code: the console prints `CODE: message`.
+        _ => "The web request did not complete; the code names the reason.",
     };
     ApiError::new(status, &e.code, message)
 }

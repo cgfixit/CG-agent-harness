@@ -760,7 +760,35 @@ impl WebTool {
             .await
     }
 
-    pub(super) async fn research_provider_search(
+    /// The home has one search slot, which a `/web` command, a crawl or a
+    /// research run can hold. `google_search` refuses `WEB_BUSY` at once; a
+    /// chat or `/loop` turn takes the slot here instead, waiting up to
+    /// `web.request_seconds` (#1346). Its caller rechecks the account after the
+    /// wait and then searches with [`Self::search_holding`].
+    pub(super) async fn wait_for_search_slot(&self, audit: &Audit) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        if let Ok(slot) = self.search_gate.clone().try_acquire_owned() {
+            return Ok(slot);
+        }
+        let started = tokio::time::Instant::now();
+        let bound = Duration::from_secs(self.limits.request_seconds);
+        let slot = tokio::time::timeout(bound, self.search_gate.clone().acquire_owned())
+            .await
+            .ok()
+            .and_then(std::result::Result::ok);
+        audit.log(json!({"event":"web_search_slot_wait",
+            "waited_ms":u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),"acquired":slot.is_some()}));
+        slot.ok_or_else(|| {
+            error(
+                "WEB_BUSY",
+                &format!(
+                    "another web search, read or research run held the search slot for {} s",
+                    self.limits.request_seconds
+                ),
+            )
+        })
+    }
+
+    pub(super) async fn search_holding(
         &self,
         gate: &tokio::sync::OwnedSemaphorePermit,
         query: &str,
@@ -1897,6 +1925,45 @@ mod tests {
     }
 
     const TAVILY_CHAIN: &str = "web: {request_seconds: 10, search: {provider: tavily, fallback_to_serpapi: true, fallback_to_public_google: true}}";
+
+    /// #1346: a held search slot refuses a `/web` search at once, while a turn's
+    /// search waits for it, up to `web.request_seconds`, and then searches. A slot
+    /// held past that bound is `WEB_BUSY` with nothing sent. A wait is audited.
+    #[tokio::test]
+    async fn a_turn_search_waits_for_a_busy_slot_within_the_request_bound() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let tv = chain::tavily().await;
+        let serp = chain::serpapi().await;
+        let chain = chain::Chain::new(&chain::yaml_with(2, ""), "", &serp, None)
+            .await
+            .with_tavily("good", &tv);
+        let held = chain.web.search_gate.clone().try_acquire_owned().unwrap();
+        assert_eq!(chain.search("veeam").await.unwrap_err().code, "WEB_BUSY");
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(held);
+        });
+        let slot = chain.web.wait_for_search_slot(&chain.audit).await.unwrap();
+        let listing = chain.web.search_holding(&slot, "veeam", 3, &chain.audit).await.unwrap();
+        assert_eq!(listing["provider"], "tavily", "{listing}");
+        release.await.unwrap();
+        drop(slot);
+        assert_eq!(tv.hits.load(SeqCst), 1);
+
+        let _held = chain.web.search_gate.clone().try_acquire_owned().unwrap();
+        let started = Instant::now();
+        let busy = chain.web.wait_for_search_slot(&chain.audit).await.unwrap_err();
+        assert_eq!(busy.code, "WEB_BUSY");
+        assert!(started.elapsed() >= Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(tv.hits.load(SeqCst), 1, "a refused wait sent nothing");
+        let waits = chain.audit_events("web_search_slot_wait");
+        assert_eq!(waits.len(), 2, "{waits:?}");
+        assert_eq!(
+            (&waits[0]["acquired"], &waits[1]["acquired"]),
+            (&json!(true), &json!(false))
+        );
+        assert!(waits[0]["waited_ms"].as_u64().unwrap() >= 200, "{waits:?}");
+    }
 
     /// #772 D10: a spent daily unit ceiling refuses its hop before anything is
     /// sent and falls through like a spent quota, without a cooldown: Tavily,

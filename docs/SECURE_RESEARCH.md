@@ -107,8 +107,8 @@ Administrator listing grants (`web.search.result_reads`) and live approval
 of model-composed wildcard or denylist URLs (`web.fetch_provenance`) follow
 [read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback); other
 reads outside URL policy refuse. Empty allowlists, blocks and
-private-address checks still apply. The [router](WEB_DECISION_ROUTER.md)
-owns passage and budget rules.
+private-address checks apply. `web_search` waits at most
+`web.request_seconds` for a busy search slot; `/web` commands get `WEB_BUSY`.
 
 ### Chat capture for offline evaluation
 
