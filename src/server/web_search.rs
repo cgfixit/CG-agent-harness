@@ -825,7 +825,7 @@ impl WebTool {
     /// for a PDF the grant will really hold: once `max_urls` is reached a twin is
     /// not granted, so it is not offered. Sizing only drops later rows, which
     /// frees slots, so a labelled PDF stays granted.
-    pub(super) fn mark_arxiv_pdfs(&self, listing: &mut Value) {
+    fn mark_arxiv_pdfs(&self, listing: &mut Value) {
         let Some(grants) = &self.search_grants else {
             return;
         };
@@ -842,6 +842,40 @@ impl WebTool {
                 row["full_text_url"] = Value::String(twin.to_string());
             }
         }
+    }
+
+    /// Readies a listing for a turn that grants its rows (#1346). Each row the
+    /// grant cannot hold once `max_urls` is reached gets
+    /// `needs_url_permission: true`, and the arXiv PDFs it will hold are named.
+    /// Returns whether any row is held: when none is, the caller keeps the plain
+    /// notice instead of saying the turn may read listed URLs, which sent the
+    /// model to reads the URL policy refused. Set before sizing, which only
+    /// drops later rows, so a row held here stays held.
+    pub(super) fn offer_grants(&self, listing: &mut Value) -> bool {
+        let Some(grants) = &self.search_grants else {
+            return false;
+        };
+        let planned = {
+            let held = grants.lock().unwrap_or_else(|p| p.into_inner());
+            self.planned_grants(listing, &held)
+        };
+        let Some(rows) = listing["results"].as_array_mut() else {
+            return true;
+        };
+        let held = |row: &Value| {
+            row["url"]
+                .as_str()
+                .and_then(|raw| super::web_policy::canonical_url(raw).ok())
+                .is_some_and(|url| planned.contains(url.as_str()))
+        };
+        if !rows.is_empty() && !rows.iter().any(held) {
+            return false;
+        }
+        for row in rows.iter_mut().filter(|row| !held(row)) {
+            row["needs_url_permission"] = Value::Bool(true);
+        }
+        self.mark_arxiv_pdfs(listing);
+        true
     }
 
     /// The URLs this snapshot holds, for a loop run to carry to its next turn.
@@ -2544,6 +2578,51 @@ mod tests {
             ])
             .unwrap();
         assert!(offered(&full).is_empty());
+    }
+
+    /// #1346: once the run holds `max_urls`, a listing must not tell the
+    /// model its rows are readable as listed.
+    #[test]
+    fn a_listing_names_the_rows_its_grant_cannot_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = AppConfig::from_str(
+            "web: {max_rules: 8, search: {result_reads: {max_urls: 2, arxiv_pdf: false}}}",
+            Path::new("config.yaml"),
+        )
+        .unwrap();
+        let tool = WebTool::new(dir.path(), &cfg).unwrap();
+        let listing = json!({"results":[
+            {"url":"https://news.example.net/one"},
+            {"url":"https://news.example.net/two"},
+            {"url":"https://news.example.net/three"}
+        ]});
+        let flagged = |listing: &Value| -> Vec<bool> {
+            listing["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["needs_url_permission"] == true)
+                .collect()
+        };
+        // Room for two: the third row says it needs its own permission.
+        let turn = tool.for_search_grants(&[]).unwrap();
+        let mut offered = listing.clone();
+        assert!(turn.offer_grants(&mut offered));
+        assert_eq!(flagged(&offered), [false, false, true]);
+        turn.grant_search_results(&offered);
+        // The same listing again: its held rows are still offered.
+        let mut again = listing.clone();
+        assert!(turn.offer_grants(&mut again));
+        assert_eq!(flagged(&again), [false, false, true]);
+        // A run already holding max_urls offers none of a new listing.
+        let full = tool
+            .for_search_grants(&["https://a.example/".to_string(), "https://b.example/".to_string()])
+            .unwrap();
+        let mut none = listing.clone();
+        assert!(!full.offer_grants(&mut none));
+        assert_eq!(none, listing, "the plain listing is left as it was");
+        // An empty listing keeps the granted notice, as before.
+        assert!(turn.offer_grants(&mut json!({"results":[]})));
     }
 
     #[test]

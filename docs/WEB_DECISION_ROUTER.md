@@ -54,9 +54,9 @@ chat IDs expire each turn; reads recheck authority.
 
 An administrator's own listings grant exact result URLs for the turn or
 `/loop` run under `web.search.result_reads` (on if missing, off only via literal false).
-`max_urls` ships 20. `arxiv_pdf` (literal true; shipped on) also grants
-the exact PDF of a listed arXiv abstract within that cap. Grants are
-unsaved; blocks, DNS, redirect and account checks still apply. Operators use URL policy only. A model-composed URL
+`max_urls` ships 20; later rows carry `needs_url_permission`. `arxiv_pdf` (literal true; shipped on) also grants
+a listed arXiv abstract's PDF within that cap. Grants are
+unsaved; blocks, DNS, redirect and account checks apply. Operators use URL policy only. A model-composed URL
 allowed solely by a wildcard rule or denylist mode needs live administrator
 approval under `web.fetch_provenance`; operator, `/loop` and JSON turns get
 `WEB_FETCH_COMPOSED`. A URL the message or goal wrote is not composed,

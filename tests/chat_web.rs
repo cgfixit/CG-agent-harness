@@ -4650,6 +4650,45 @@ async fn typed_selection_reads_only_a_candidate_this_turn_listed() {
     task.abort();
 }
 
+/// #1346: past `web.search.result_reads.max_urls`, the listing the model
+/// receives says which rows need their own URL permission, so it does not
+/// spend calls on reads the policy refuses and report them as blocked.
+#[tokio::test]
+async fn a_listing_past_the_grant_limit_names_the_rows_that_need_permission() {
+    let rows = "<a href='/url?q=http%3A%2F%2Fdocs.example%2Fpage'><h3>Listed page</h3></a>\
+                <a href='/url?q=http%3A%2F%2Fdocs.example%2Fother'><h3>Other page</h3></a>";
+    let (address, reads, task) = listing_fixture_with_results(rows.into()).await;
+    let model = common::start_mock_model().await;
+    let options = legacy_options().with("web.search.result_reads.max_urls", "1");
+    let s = listing_spawn(&model, address, options).await;
+    let search_rule = "http://google.fixture/*"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+    assert_eq!(s.post_json("/api/web/allow", json!({"url":search_rule})).await.0, 200);
+    model.set_reply(json!([
+        tool_call_reply("web_search", r#"{"query":"listed page"}"#, "limit_search"),
+        common::ok_reply("Answered from the listing.", 20, 6)
+    ]));
+    let (status, reply) = s.post_json("/api/chat", json!({"message":"Search"})).await;
+    assert_eq!(status, 200, "{reply}");
+    let request = model.last_request().unwrap();
+    let tool_message = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["tool_call_id"] == "limit_search")
+        .expect("model received the listing");
+    let listing: Value = serde_json::from_str(tool_message["content"].as_str().unwrap()).unwrap();
+    assert!(
+        listing["notice"].as_str().unwrap().contains("may read listed URLs"),
+        "{listing}"
+    );
+    let delivered = listing["results"].as_array().unwrap();
+    assert_eq!(delivered.len(), 2, "{listing}");
+    assert!(delivered[0].get("needs_url_permission").is_none(), "{listing}");
+    assert_eq!(delivered[1]["needs_url_permission"], true, "{listing}");
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    task.abort();
+}
+
 #[tokio::test]
 async fn a_candidate_cut_from_the_delivered_listing_is_unknown() {
     // All ten URLs are valid. Long query strings keep the tight budget from delivering the last row.
@@ -4951,16 +4990,27 @@ async fn when_asked_offers_web_tools_only_to_turns_that_could_use_them() {
 /// next: turn 1 searches, turn 2 reads the page that search listed.
 #[tokio::test]
 async fn a_loop_run_keeps_its_search_result_grants_between_turns() {
-    check_loop_listing(false, false).await;
+    check_loop_listing(false, false, false).await;
 }
 
 #[tokio::test]
 async fn a_loop_run_reuses_only_authorized_typed_candidates_between_turns() {
-    check_loop_listing(true, false).await;
-    check_loop_listing(true, true).await;
+    check_loop_listing(true, false, false).await;
+    check_loop_listing(true, true, false).await;
 }
 
-async fn check_loop_listing(typed: bool, revoke: bool) {
+/// #1346: with no grant (result reads off, or the run's grant limit spent), a
+/// URL an earlier turn's search listed is still listed, not composed: a subtree
+/// rule lets turn 2 read it without a confirmation a loop cannot give.
+#[tokio::test]
+async fn a_loop_turn_reads_a_url_an_earlier_turn_listed_without_a_grant() {
+    check_loop_listing(false, false, true).await;
+}
+
+/// `provenance`: `web.fetch_provenance` on (shipped), no result-read grants,
+/// and a subtree rule for the listed site, so only listing provenance lets
+/// turn 2 read the page without a confirmation.
+async fn check_loop_listing(typed: bool, revoke: bool, provenance: bool) {
     let issued = Arc::new(std::sync::Mutex::new(String::new()));
     let listed = Arc::new(tokio::sync::Notify::new());
     let resume = Arc::new(tokio::sync::Notify::new());
@@ -5041,10 +5091,17 @@ async fn check_loop_listing(typed: bool, revoke: bool) {
         requests: Arc::default(),
         delay_ms: Arc::default(),
     };
+    let options = if provenance {
+        common::ServerOptions::default()
+            .with("web.carry_forward_sources", "0")
+            .with("web.search.result_reads.enabled", "false")
+    } else {
+        legacy_options()
+    };
     let s = listing_spawn(
         &model,
         address,
-        legacy_options().with("web.typed_selection", if typed { "true" } else { "false" }),
+        options.with("web.typed_selection", if typed { "true" } else { "false" }),
     )
     .await;
     assert_eq!(
@@ -5053,6 +5110,14 @@ async fn check_loop_listing(typed: bool, revoke: bool) {
             .0,
         200
     );
+    if provenance {
+        assert_eq!(
+            s.post_json("/api/web/allow", json!({"url":"http://docs.example/*"})) // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+                .await
+                .0,
+            200
+        );
+    }
     let (_, session) = s.post_json("/api/sessions", json!({"title":"loop"})).await;
     let sid = session["session_id"].as_str().unwrap().to_string();
     let (status, goal) = s
@@ -5095,6 +5160,10 @@ async fn check_loop_listing(typed: bool, revoke: bool) {
         "turn 2 reads the page exactly when its URL remains permitted"
     );
     assert_eq!(handed.load(Ordering::SeqCst), !revoke);
+    if provenance {
+        let audit = std::fs::read_to_string(s.home.join("logs/audit.jsonl")).unwrap();
+        assert!(!audit.contains(r#""event":"web_fetch_provenance""#), "{audit}");
+    }
     task.abort();
     model_task.abort();
 }
