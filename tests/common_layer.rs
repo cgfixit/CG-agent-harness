@@ -566,7 +566,7 @@ fn a_new_home_seeds_only_the_google_search_rule_and_never_reseeds() {
 }
 
 #[test]
-fn home_layout_seeds_config_registry_and_skills_once() {
+fn home_layout_seeds_config_and_registry_once_and_no_skills() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::at(dir.path().join("h"));
     home.ensure_layout().unwrap();
@@ -586,13 +586,17 @@ fn home_layout_seeds_config_registry_and_skills_once() {
         "a deleted persona is not silently recreated"
     );
     assert!(home.registry_path().exists());
-    assert!(home.skills_dir().join("ponytail").join("SKILL.md").exists());
-    std::fs::write(home.skills_dir().join("ponytail").join("SKILL.md"), "edited").unwrap();
-    home.ensure_layout().unwrap();
     assert_eq!(
-        std::fs::read_to_string(home.skills_dir().join("ponytail").join("SKILL.md")).unwrap(),
-        "edited"
+        std::fs::read_dir(home.skills_dir()).unwrap().count(),
+        0,
+        "fresh homes ship no prompt skill"
     );
+    let own_skill = home.skills_dir().join("mine").join("SKILL.md");
+    std::fs::create_dir_all(own_skill.parent().unwrap()).unwrap();
+    std::fs::write(&own_skill, "edited").unwrap();
+    home.ensure_layout().unwrap();
+    assert_eq!(std::fs::read_to_string(&own_skill).unwrap(), "edited");
+    assert_eq!(std::fs::read_dir(home.skills_dir()).unwrap().count(), 1);
     let cfg = home.load_config().unwrap();
     assert!(!cfg.flag_is_true("agentic.enabled"));
     assert!(cfg.flag_is_true("auth.enabled"));
