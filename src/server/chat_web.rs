@@ -1827,7 +1827,7 @@ async fn run_inner(
                                     // A busy search slot is waited for, within
                                     // web.request_seconds, not refused at once (#1346).
                                     // The account may lapse during the wait.
-                                    let result = match web.wait_for_search_slot(&state.audit).await {
+                                    let result = match web.wait_for_search_slot(&query, count, &state.audit).await {
                                         Ok(slot) => {
                                             authorize_turn(state, owner, sign_in)?;
                                             web.search_holding(&slot, &query, count, &state.audit).await
