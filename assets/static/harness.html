@@ -10,6 +10,14 @@
      harness/server.py's console(); served from gate.py's /static mount instead
      they stay literal, and that CSP has no nonce source, so nothing runs. -->
 <style nonce="__CYCLAW_CSP_NONCE__">
+  /* JetBrains Mono (SIL OFL 1.1, /static/OFL-JetBrainsMono.txt), latin subset
+     served by this console: no CDN. Other scripts fall back to the system mono
+     stack. Verdana is named only: macOS ships it and its license allows no
+     bundling. */
+  @font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 400; font-display: swap;
+    src: url('/static/jetbrains-mono-400.woff2') format('woff2'); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 700; font-display: swap;
+    src: url('/static/jetbrains-mono-700.woff2') format('woff2'); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
   :root {
     --bg-primary: #0d0f11;
     --bg-secondary: #13161a;
@@ -30,8 +38,8 @@
     --accent-red: #ef5350;
     --accent-blue: #4a9eff;
     --accent-purple: #b48cff;
-    --mono: 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+    --mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace;
+    --sans: Verdana, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
     /* TYPE SCALE, ported from CyClaw's terminal.html. Hardcoded px ignored the
        reader's browser font size; rem follows it, and the small vw term keeps
        the smallest rows legible on a large display. Each old size maps to one
@@ -501,15 +509,15 @@ dialog p { margin-bottom:12px; }
 :is(#passwordDialog, #soulEditor) input:not([type=checkbox]), #soulContent, #htmlEditorSource { display:block; width:100%; margin-top:6px; padding:8px 10px; background:var(--bg-input); color:var(--text-primary); border:1px solid var(--border); border-radius:6px; }
 :is(#passwordDialog, #soulEditor) input:not([type=checkbox]):focus, #soulContent:focus, #htmlEditorSource:focus { outline:none; border-color:var(--border-focus); box-shadow:0 0 0 2px rgba(212,146,11,.18); }
 :is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog) input[type=checkbox] { margin-right:6px; accent-color:var(--accent-amber); }
-:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog) button { padding:8px 14px; margin:4px 8px 8px 0; background:var(--bg-tertiary); color:var(--text-primary); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
-:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog) button:hover { background:var(--border); }
+:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog, #cloudConsentDialog) button { padding:8px 14px; margin:4px 8px 8px 0; background:var(--bg-tertiary); color:var(--text-primary); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
+:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog, #cloudConsentDialog) button:hover { background:var(--border); }
 /* One primary action per dialog; a destructive one is red, not amber. */
-:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog) button.primary { background:var(--accent-amber); border-color:var(--accent-amber); color:#000; font-weight:700; }
-:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog) button.primary:hover { background:#e8a31c; border-color:#e8a31c; }
+:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog, #cloudConsentDialog) button.primary { background:var(--accent-amber); border-color:var(--accent-amber); color:#000; font-weight:700; }
+:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog, #cloudConsentDialog) button.primary:hover { background:#e8a31c; border-color:#e8a31c; }
 :is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog) button.danger { background:transparent; border-color:var(--accent-red); color:var(--accent-red); font-weight:700; }
 :is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog) button.danger:hover { background:var(--accent-red); color:#000; }
-:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog) button:disabled { opacity:.45; cursor:default; }
-:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog) :focus-visible { outline:2px solid var(--accent-amber); outline-offset:2px; }
+:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog, #cloudConsentDialog) button:disabled { opacity:.45; cursor:default; }
+:is(#passwordDialog, #sessionClearDialog, #soulEditor, #webModeDialog, #htmlEditorDialog, #notesDialog, #cloudConsentDialog) :focus-visible { outline:2px solid var(--accent-amber); outline-offset:2px; }
 #setupCodeDialog button { padding:6px 12px; margin:4px 8px 4px 0; background:var(--bg-tertiary); color:var(--text-primary); border:1px solid var(--border); border-radius:6px; cursor:pointer; }
 #setupCodeDialog button:hover { background:var(--border); }
 #setupCodeDialog button.primary { background:var(--accent-amber); border-color:var(--accent-amber); color:#000; font-weight:700; }
@@ -734,8 +742,8 @@ dialog p { margin-bottom:12px; }
         <button id="send">SEND</button>
       </div>
       <div class="statusbar">
-        <span><span class="k">provider </span><span class="v" id="sProvider">…</span></span>
-        <span><span class="k">session </span><span class="v" id="sSession">none</span></span>
+        <button class="toggle" type="button" data-insert="/model status" title="insert /model status"><span class="k">provider </span><span class="v" id="sProvider">…</span></button>
+        <button class="toggle" type="button" data-insert="/session info" title="insert /session info"><span class="k">session </span><span class="v" id="sSession">none</span></button>
         <button class="toggle" id="sSoul" title="toggle soul.md in the system prompt">
           <span class="k">soul </span><span class="v" id="sSoulV">…</span>
         </button>
@@ -748,8 +756,8 @@ dialog p { margin-bottom:12px; }
             <option value="off">Default</option>
           </select>
         </label>
-        <span title="session /goal"><span class="k">goal </span><span class="v" id="sGoal">none</span></span>
-        <span title="human-gated /loop"><span class="k">loop </span><span class="v" id="sLoop">off</span></span>
+        <button class="toggle" type="button" data-insert="/goal" title="session /goal: insert /goal"><span class="k">goal </span><span class="v" id="sGoal">none</span></button>
+        <button class="toggle" type="button" data-insert="/loop " title="human-gated /loop: insert /loop"><span class="k">loop </span><span class="v" id="sLoop">off</span></button>
         <span class="spacer"></span>
         <span><span class="k">key </span><input class="apikey" id="apiKey" type="password" autocomplete="off"
           spellcheck="false" placeholder="optional API key" title="optional operator API key; held in memory only"></span>
@@ -1299,6 +1307,20 @@ function errorCopy(e, raw) {
   if (code === 'CSRF_TOKEN_INVALID' || code === 'CROSS_ORIGIN_BLOCKED' || code === 'CROSS_SITE_BLOCKED') return { title: 'This page is out of date for the harness', action: 'Reload the page from the harness address, then retry.' };
   if (code === 'WEB_DISABLED') return { title: 'Web tools are off', action: 'An administrator can turn them on with /web on.' };
   if (code === 'WEB_BUSY') return { title: 'The web tools are busy', action: 'One search, read or research run uses them at a time. /web job shows a running research job; retry when it finishes.' };
+  if (code === 'WEB_FETCH_FAILED') {
+    const d = (e && e.details) || {}, status = Number.isInteger(d.status) ? d.status : 0;
+    const via = typeof d.fallback === 'string' && /^[A-Z_]+$/.test(d.fallback)
+      ? ' Firecrawl fallback: ' + d.fallback + (Number.isInteger(d.fallback_status) ? ' (HTTP ' + d.fallback_status + ')' : '') + '.' : '';
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) return { title: 'The site refused the read (HTTP ' + status + ')', action: 'It will give the same answer again, so a retry will not help. Try another source.' + via };
+    if (status) return { title: 'The site returned an error (HTTP ' + status + ')', action: 'It may be temporary: wait a moment, then retry.' + via };
+    return { title: "The page couldn't be read", action: 'The connection or TLS failed before the site answered. Check the address, then retry.' + via };
+  }
+  if (code === 'WEB_HOST_DENIED') return { title: 'This address is not allowed', action: '/web check <url> shows which rule would match; www and apex hosts differ. Only an administrator can add a rule (/web allow).' };
+  if (code === 'WEB_BLOCKED') return { title: 'This address is on the block list', action: '/web status lists blocked rules; an administrator can remove one with /web unblock.' };
+  if (code === 'WEB_TIMEOUT') return { title: 'The page took too long to read', action: 'Nothing was saved. Retry, or pick a smaller page.' };
+  if (code === 'WEB_REDIRECT_REFUSED') return { title: 'The site redirected, and redirects are refused', action: 'Allow and read the final address directly.' };
+  if (code === 'WEB_DNS') return { title: "That host name didn't resolve", action: 'Check the exact host; www and apex are different hosts.' };
+  if (code === 'WEB_SEARCH_QUOTA' || code === 'WEB_SEARCH_DAILY_CAP') return { title: 'The search allowance is used up', action: 'No fallback answered. /web status shows the providers; retry later or add another key in API Keys.' };
   if (code === 'WEB_TOOL_DENIED') return { title: 'The model asked for a web tool this turn does not offer', action: '/goal shows the goal web mode; /goal --web all allows Google search.' };
   if (code === 'CLOUD_CHAT_BUDGET') return { title: 'The cloud chat budget is used up', action: 'Switch to a local model with /model use <tag>, or raise the budget in config.yaml.' };
   return { title: "That didn't work", action: '' };
@@ -1507,8 +1529,22 @@ function renderSearchResults(result) {
   return box;
 }
 function renderChatWebTools(events) {
+  /* The same failure repeated in one reply prints once, with a count, at its
+     first position; successes still print one by one. */
+  const failureKey = event => [event.tool, event.code, event.message].join('\u0000');
+  const failures = new Map();
   for (const event of events || []) {
-    if (!event.ok || event.code === 'WEB_TOOLS_WITHHELD') { sys(event.tool + ': ' + event.code + ' — ' + event.message, WEB_TOOL_NEXT_STEP[event.code]); continue; }
+    if (event && (!event.ok || event.code === 'WEB_TOOLS_WITHHELD')) failures.set(failureKey(event), (failures.get(failureKey(event)) || 0) + 1);
+  }
+  for (const event of events || []) {
+    if (!event) continue;
+    if (!event.ok || event.code === 'WEB_TOOLS_WITHHELD') {
+      const key = failureKey(event), count = failures.get(key);
+      if (!count) continue;
+      failures.delete(key);
+      sys(event.tool + ': ' + event.code + ' — ' + event.message + (count > 1 ? ' (×' + count + ')' : ''), WEB_TOOL_NEXT_STEP[event.code]);
+      continue;
+    }
     const result = event.result || {};
     if (event.tool === 'web_evidence') {
       sys('Evidence digest: ' + (result.supported || []).length + ' cited findings, ' + (result.conflicts || []).length + ' conflicts, ' + (result.inferences || []).length + ' inferences.', 'Quote references checked; logical support still needs review. ' + (result.missing || []).join(' '));
@@ -2133,8 +2169,10 @@ async function refreshSessions() {
   if (can('own_data')) pane.append(sessionSearchControls(revision));
   data.sessions.forEach(s => {
     const el = document.createElement('div');
+    const full = String(s.title || s.session_id);
     el.className = 'sess-item' + (s.session_id === currentSession ? ' current' : '');
-    const t = document.createElement('div'); t.className = 't'; t.textContent = s.title;
+    const t = document.createElement('div'); t.className = 't'; t.textContent = sessionLabel(full);
+    if (t.textContent !== full) t.title = full;
     const m = document.createElement('div'); m.className = 'm';
     m.textContent = s.session_id + ' · ' + s.message_count + ' msgs · ' + s.tokens.total + ' tok';
     const exp = document.createElement('button'); exp.type = 'button'; exp.className = 'sess-export';
@@ -2148,6 +2186,19 @@ async function refreshSessions() {
   });
 }
 
+/* A session list label: the title's first sentence, cut at a word near 60
+   characters. The full title stays on hover (title attribute) and in /session. */
+function sessionLabel(title) {
+  const text = String(title).replace(/\s+/g, ' ').trim();
+  const end = text.search(/[.!?](\s|$)/);
+  let label = end > 0 ? text.slice(0, end + 1) : text;
+  if (label.length > 60) {
+    const cut = label.slice(0, 60), space = cut.lastIndexOf(' ');
+    label = (space > 30 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, '') + '…';
+  }
+  return label || text;
+}
+
 /* Transcript search and Markdown export (#621 U1). Both call the owner- and
    CSRF-guarded APIs; results render through textContent only and are dropped
    when the session or account changes (sessionRevision). Only the typed query
@@ -2156,9 +2207,9 @@ let sessionSearchQuery = '', sessionSearchSeq = 0;
 function sessionSearchControls(revision) {
   const box = document.createElement('div'); box.id = 'sessionSearch';
   const form = document.createElement('form');
-  const label = document.createElement('label'); label.htmlFor = 'sessionSearchInput'; label.textContent = 'Search my transcripts';
+  const label = document.createElement('label'); label.htmlFor = 'sessionSearchInput'; label.textContent = 'Search transcripts';
   const q = document.createElement('input'); q.id = 'sessionSearchInput'; q.type = 'search'; q.maxLength = 200;
-  q.placeholder = 'exact phrase'; q.value = sessionSearchQuery;
+  q.placeholder = 'exact phrase in your sessions'; q.value = sessionSearchQuery;
   const go = document.createElement('button'); go.type = 'submit'; go.textContent = 'Search';
   const results = document.createElement('div'); results.id = 'sessionSearchResults'; results.setAttribute('aria-live', 'polite');
   form.append(label, q, go);
@@ -2181,7 +2232,9 @@ function sessionSearchControls(revision) {
       results.appendChild(count);
       for (const hit of hits) {
         const row = document.createElement('button'); row.type = 'button'; row.className = 'sess-item sess-hit';
-        const t = document.createElement('div'); t.className = 't'; t.textContent = String(hit.title || hit.session_id);
+        const full = String(hit.title || hit.session_id);
+        const t = document.createElement('div'); t.className = 't'; t.textContent = sessionLabel(full);
+        if (t.textContent !== full) t.title = full;
         const m = document.createElement('div'); m.className = 'm';
         const when = Number.isFinite(hit.ts) && hit.ts > 0 ? ' · ' + new Date(hit.ts * 1000).toLocaleString() : '';
         m.textContent = hit.session_id + ' · ' + hit.role + when;
@@ -2735,6 +2788,9 @@ const WORTH_KNOWING = [
   {label:'/loop stop', insert:'/loop stop', hint:'Also cancels a reply that is still streaming', key:'/loop [auto] [--web off|fetch|all] [n] [goal]|stop'},
   {label:'/web check <URL>', insert:'/web check ', hint:'Tests permission without fetching or granting anything', key:'/web check <URL> [URL ...] [--group name]'},
 ];
+/* The full /help view's first rows; every other command is one fold away. */
+const EVERYDAY = ['/status', '/session new', '/session list', '/goal ', '/loop ', '/loop stop',
+  '/web', '/web search ', '/web fetch ', '/web research ', '/model list', '/memory proposals'];
 function commandRoot(syntax) { return '/' + syntax.slice(1).split(' ')[0]; }
 /* What a click inserts: the fixed prefix, unless the manual names a form the
    prefix rule cannot keep (check:<profile> is one word with a colon). */
@@ -2887,8 +2943,12 @@ function renderHelp(topic = '', compact = false) {
     }
     if (!q && compact) { renderFamilies(content); return; }
     if (!q) {
-      const start=document.createElement('p'); start.textContent='Choose a topic above, or start here:'; content.appendChild(start);
-      ['/status','/session new','/web status','/help web','/memory proposals','/agent help'].forEach(c=>content.appendChild(commandButton(c)));
+      const start=document.createElement('p'); start.textContent='Everyday commands (click to insert, then send), or choose a topic above:'; content.appendChild(start);
+      EVERYDAY.forEach(c=>content.appendChild(commandButton(c)));
+      const more=document.createElement('details'); const moreHead=document.createElement('summary');
+      moreHead.textContent='More: all ' + COMMANDS.length + ' commands by family'; more.appendChild(moreHead);
+      more.addEventListener('toggle', () => { if (more.open && more.children.length === 1) renderFamilies(more); });
+      content.appendChild(more);
       return;
     }
     const rows=helpMatches(q); const count=document.createElement('p'); count.setAttribute('role','status'); count.textContent=rows.length ? rows.length+' matching commands' : 'No commands match. Try a topic or a shorter phrase.'; content.appendChild(count);
@@ -3824,14 +3884,19 @@ async function runSlash(line, webCommand) {
           catch (e) {
             if (e.code !== 'CLOUD_CHAT_CONFIRM_REQUIRED') throw e;
             const dialog = document.createElement('dialog');
-            dialog.setAttribute('aria-label', 'Confirm cloud chat');
+            dialog.id = 'cloudConsentDialog';
+            const heading = document.createElement('h2'); heading.id = 'cloudConsentTitle'; heading.textContent = 'Use a cloud model?';
+            dialog.setAttribute('aria-labelledby', heading.id);
             const notice = document.createElement('p');
             notice.textContent = 'Only your newly typed message leaves this machine for ' + e.details.egress_host + '. History, attachments, memory and tools stay local. Cloud selection resets to local after restart.';
             const form = document.createElement('form'); form.method = 'dialog';
-            for (const [value, label] of [['cancel', 'Keep current model'], ['confirm', 'Use cloud model']]) {
-              const button = document.createElement('button'); button.value = value; button.textContent = label; form.appendChild(button);
+            /* The safe choice comes first, so showModal focuses it. */
+            for (const [value, label, kind] of [['cancel', 'Keep current model', ''], ['confirm', 'Use cloud model', 'primary']]) {
+              const button = document.createElement('button'); button.value = value; button.textContent = label;
+              if (kind) button.className = kind;
+              form.appendChild(button);
             }
-            dialog.append(notice, form); document.body.appendChild(dialog);
+            dialog.append(heading, notice, form); document.body.appendChild(dialog);
             const consent = new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), {once:true}));
             dialog.showModal();
             const confirmed = await consent; dialog.remove();
@@ -5920,6 +5985,8 @@ async function runSlashMaybeFuzzy(text) {
 
 /* ── wiring ── */
 sendBtn.addEventListener('click', onSend);
+/* Footer items insert their command; like every suggestion, nothing runs until Send. */
+document.querySelectorAll('.statusbar [data-insert]').forEach(b => b.addEventListener('click', () => { input.value = b.dataset.insert; input.focus(); }));
 // A single-line input strips newlines during paste, before the parser sees
 // them. Refuse ambiguous slash-command pastes before the browser normalizes them.
 input.addEventListener('paste', e => {

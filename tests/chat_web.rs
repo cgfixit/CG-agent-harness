@@ -2541,6 +2541,41 @@ fn call_then_answer(name: &str, arguments: &str, id: &str) -> Value {
     ])
 }
 
+/// A `/web fetch` refusal carries the site's status and the fallback's code to
+/// the console, so it can say "HTTP 403" instead of a generic error; numbers
+/// and code names only, never the site's body.
+#[tokio::test]
+async fn a_web_fetch_refusal_names_the_site_status_and_nothing_else() {
+    let origin = Router::new().route(
+        "/release",
+        get(|| async { (axum::http::StatusCode::FORBIDDEN, "upstream-body-marker") }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the origin fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move { axum::serve(listener, origin).await.unwrap() });
+    let model = common::start_mock_model().await;
+    let server = common::spawn_server(
+        &model.base_url(),
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..common::ServerOptions::default().with("web.firecrawl.enabled", "true")
+        },
+    )
+    .await;
+    let url = "http://docs.example/release"; // DevSkim: ignore DS137138 because the synthetic origin resolves only to loopback.
+    assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    let (status, body) = server.post_json("/api/web/fetch", json!({"url":url})).await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["detail"]["code"], "WEB_FETCH_FAILED", "{body}");
+    assert_eq!(
+        body["detail"]["details"],
+        json!({"status":403,"fallback":"WEB_FALLBACK_KEY_MISSING"}),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("upstream-body-marker"), "{body}");
+    origin_task.abort();
+}
+
 #[tokio::test]
 async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
     let origin = Router::new().route(

@@ -129,6 +129,23 @@ async fn console_uses_a_per_response_nonce_and_no_store() {
     assert!(csp1.contains("script-src 'self' 'nonce-"));
     assert!(csp1.contains("frame-ancestors 'none'"));
     assert!(csp1.contains("frame-src 'self'"));
+    // The bundled mono font is same-origin; nothing else may supply one.
+    assert!(csp1.contains("font-src 'self';"), "{csp1}");
+    for (name, kind) in [
+        ("jetbrains-mono-400.woff2", "font/woff2"),
+        ("jetbrains-mono-700.woff2", "font/woff2"),
+        ("OFL-JetBrainsMono.txt", "text/plain; charset=utf-8"),
+    ] {
+        let resp = s.client.get(s.url(&format!("/static/{name}"))).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{name}");
+        assert_eq!(resp.headers()["content-type"].to_str().unwrap(), kind, "{name}");
+        assert_hardened(&resp);
+        let body = resp.bytes().await.unwrap();
+        assert!(
+            body.starts_with(b"wOF2") || body.starts_with(b"Copyright 2020 The JetBrains Mono"),
+            "{name}"
+        );
+    }
     // Static assets: no-store, correct JS type.
     let js = s.client.get(s.url("/static/auth_admin.js")).send().await.unwrap();
     assert_eq!(js.status().as_u16(), 200);

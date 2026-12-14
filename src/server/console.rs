@@ -17,6 +17,11 @@ pub const CSRF_PLACEHOLDER: &str = "__CYCLAW_CSRF_TOKEN__";
 pub const CSP_NONCE_PLACEHOLDER: &str = "__CYCLAW_CSP_NONCE__";
 pub const HARNESS_HTML: &str = include_str!("../../assets/static/harness.html");
 pub const AUTH_ADMIN_JS: &str = include_str!("../../assets/static/auth_admin.js");
+// JetBrains Mono, latin subset, from @fontsource/jetbrains-mono 5.3.1 (npm
+// sha512 integrity checked), under the SIL OFL 1.1 shipped beside it.
+const MONO_400: &[u8] = include_bytes!("../../assets/static/jetbrains-mono-400.woff2");
+const MONO_700: &[u8] = include_bytes!("../../assets/static/jetbrains-mono-700.woff2");
+const MONO_LICENSE: &str = include_str!("../../assets/static/OFL-JetBrainsMono.txt");
 
 pub async fn console(State(state): State<Arc<AppState>>) -> Response {
     // Minted per request: a nonce reused across responses is replayable by any
@@ -37,7 +42,7 @@ pub async fn console(State(state): State<Arc<AppState>>) -> Response {
     }
     let csp = format!(
         "default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'nonce-{nonce}'; \
-         connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; \
+         font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; \
          frame-src 'self'"
     );
     let mut resp = (
@@ -115,6 +120,18 @@ pub async fn static_asset(axum::extract::Path(name): axum::extract::Path<String>
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
             AUTH_ADMIN_JS,
+        )
+            .into_response(),
+        "jetbrains-mono-400.woff2" => {
+            (StatusCode::OK, [(header::CONTENT_TYPE, "font/woff2")], MONO_400).into_response()
+        }
+        "jetbrains-mono-700.woff2" => {
+            (StatusCode::OK, [(header::CONTENT_TYPE, "font/woff2")], MONO_700).into_response()
+        }
+        "OFL-JetBrainsMono.txt" => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            MONO_LICENSE,
         )
             .into_response(),
         _ => (StatusCode::NOT_FOUND, "Not Found").into_response(),

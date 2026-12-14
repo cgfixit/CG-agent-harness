@@ -164,7 +164,25 @@ fn web_err(e: &HarnessError) -> ApiError {
         // reply (tests/panels.rs).
         _ => &e.code,
     };
-    ApiError::new(status, &e.code, message)
+    ApiError::new(status, &e.code, message).details(read_failure_details(e))
+}
+
+/// The site's HTTP status and the Firecrawl fallback's code and status, when a
+/// read failed: numbers and fixed code names only, never upstream text.
+fn read_failure_details(e: &HarnessError) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if matches!(e.code.as_str(), "WEB_FETCH_FAILED" | "WEB_REDIRECT_REFUSED") {
+        for key in ["status", "fallback_status"] {
+            if let Some(n) = e.details.get(key).and_then(serde_json::Value::as_u64) {
+                out.insert(key.into(), n.into());
+            }
+        }
+        let code = e.details.get("fallback").and_then(serde_json::Value::as_str);
+        if let Some(code) = code.filter(|c| c.len() <= 64 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')) {
+            out.insert("fallback".into(), code.into());
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 fn web_enabled(state: &AppState) -> bool {

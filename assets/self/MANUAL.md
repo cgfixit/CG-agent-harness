@@ -145,10 +145,10 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/goal [--web off|fetch|all] [text]`, `/goal clear`: Inspect, set or clear the saved goal and web mode
 - `/goal stage <branch>`, `/goal task`: Stage the goal for coding or read task status.
 - `/harness`: List retained optimizer runs; starts nothing
-- `/help [topic|search words|all]`: Searchable command help
 
 ## console: slash-command quick reference (part 2)
 
+- `/help [topic|search words|all]`: Searchable command help: 12 everyday commands, then every family under **More**. Footer items (provider, session, goal, loop) insert their command too
 - `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Goal-driven chat continuation (§7.1); exact `stop` also cancels a streaming chat turn
 - `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes
 - `/memory <gate> on|off`: Administrator sub-gate override
@@ -158,11 +158,11 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/prompt`: Preview the next local turn's prompt
 - `/registry`: Combined skill, tool and connector catalog
 - `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: List, inspect, create, rename or reopen sessions
-- `/skill`, `status`, `use <id...>`, `clear`: Inspect, replace or clear the session's prompt skills
-- `/skill check:<profile>`: Select one fixed check for a staged coding request
 
 ## console: slash-command quick reference (part 3)
 
+- `/skill`, `status`, `use <id...>`, `clear`: Inspect, replace or clear the session's prompt skills
+- `/skill check:<profile>`: Select one fixed check for a staged coding request
 - `/skills [all|help|<name>]`: List or inspect skills.
 - `/soul`, `status`, `on`, `off`, `edit`, `history`, `propose`: Inspect, toggle, edit or propose persona
 - `/soul apply <id> <reason>`, `reject <id> <reason>`, `review <id>`: Review a retained proposal, then apply or reject its exact revision
@@ -173,11 +173,11 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/users`: Administrator account panel
 - `/web [status|help]`, `on`, `off`: Inspect shared-home rules; administrators toggle web
 - `/web allow`, `deny`, `mode allowlist|denylist`, `block`, `unblock`: Administrator URL policy; denylist needs confirmation
-- `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
-- `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group selects permitted-page search
 
 ## console: slash-command quick reference (part 4)
 
+- `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
+- `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group selects permitted-page search
 - `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget`: Read, search or research permitted pages; inspect or cancel owned jobs; select or drop an extract
 
 ## api: registered routes
