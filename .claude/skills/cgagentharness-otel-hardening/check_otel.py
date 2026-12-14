@@ -1078,7 +1078,8 @@ def check_npm_pins(root: Path) -> None:
         have = packages.get(f"node_modules/{name}", {}).get("version")
         if have != want:
             warn("T6", f"{lock_rel}: {name} is {have or 'absent'}, last verified {want}: re-read its "
-                       "changelog for new network behavior, then update NPM_VERIFIED_PINS")
+                       "changelog for new network behavior, then update NPM_VERIFIED_PINS "
+                       "(scripts/playwright-pin-bump.py diffs the release and moves both copies)")
             drift += 1
         got = direct.get(name)
         if name not in NPM_TRANSITIVE_PINS and got != want:
