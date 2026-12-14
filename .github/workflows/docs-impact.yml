@@ -1,6 +1,6 @@
 name: Docs impact
 
-# The repair job lives in docs-impact-repair.yml: a pull_request_target run
+# The repair job lives in docs-impact-repair.yml: a repair job run
 # here skipped `check` and posted a second, skipped "docs impact" status on the
 # PR head beside the real one, and a skipped required check reads as passing.
 

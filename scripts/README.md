@@ -4,8 +4,7 @@ Operator and CI helpers. Claude command permissions live in
 [settings.json](../.claude/settings.json). All `test-*.mjs` scripts run in
 `ci.yml`'s chat-browser job and `verify-local.sh`; they cover extracted console,
 desktop Setup and review-workflow JavaScript with fixtures. `workflow-lint.yml`
-also runs `test-review-gate.mjs`. Use scoped checks for routine changes;
-[AGENTS.md](../AGENTS.md#quality-bar) owns the verification policy.
+also runs `test-review-gate.mjs`. [AGENTS.md](../AGENTS.md#quality-bar) owns the verification policy.
 
 ## Operator
 
@@ -30,6 +29,7 @@ New Mac: run `init.sh` ([one command](../docs/INSTALL.md#one-command-initsh)) or
 - [`verify-local.sh`](verify-local.sh): broad opt-in lint/test/build/live-smoke runner; skips cargo-deny or Node checks when missing; `SKIP_LIVE=1` skips smoke.
 - [`lint-diff.py`](lint-diff.py): fast lint of a branch's changes (`--staged` for the index): unannotated `http://` Rust or Python literals, stale self-manual, docs caps and unexplained cap raises fail; short wall-clock test bounds warn. Runs in `diff-lint.yml` (with [`test-lint-diff.py`](test-lint-diff.py)) and at commit.
 - [`lint-workflows.sh`](lint-workflows.sh): `workflow-lint.yml`'s actionlint and zizmor at the same pins, from PATH or a rootless fallback; zizmor's online audits stay CI-only.
+- [`playwright-pin-bump.py`](playwright-pin-bump.py): flags network code a Playwright bump adds; `--apply` moves `check_otel`'s pin.
 - [`check-pr-template.sh`](check-pr-template.sh): local PR-body gate mirroring `pr-template-check.yml`, footer strips included, Dependabot exemption excluded.
 - [`ci-docs-only.sh`](ci-docs-only.sh): classifies changed paths so qualifying PRs skip selected compile/test jobs; other events run everything.
 - [`browser-acceptance.mjs`](browser-acceptance.mjs): native Chrome acceptance against a disposable fixture (manual, after `browser-fixture.py --http`).
