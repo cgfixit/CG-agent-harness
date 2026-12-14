@@ -788,10 +788,12 @@ summary intact (else it is unusable), then the newest middle turns clipped to
 an equal share of that budget (800 to 4000 characters each, head and tail kept),
 gaps marked. Ungrounded identifiers become `[unverified]`;
 absence claims and corrections quoting no user turn (quotes under 8 characters
-match whole turns) are dropped, unmatched quotes unquoted; identifiers match whole tokens. The tail is whole exchanges
+match whole turns) are dropped, unmatched quotes unquoted; identifiers match whole tokens.
+Harness-copied user turns follow as JSON lines, newest first within
+`2 × summary_max_tokens` bytes. The tail is whole exchanges
 within `chat.compact_keep_messages` and `chat.compact_tail_percent` of the
 trigger, at least one; the summary goes as a user-role note ranked below
-exact messages.
+exact messages, copied turns included, as records, not requests.
 A failed, empty, cut-off, timed-out or aborted summary leaves the session
 unrewritten. An unusable one (empty, cut off, prior summaries too big), or a middle
 under twice the summary's cost, sends the turn uncompacted within the hard

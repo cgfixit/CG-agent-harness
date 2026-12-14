@@ -1726,7 +1726,13 @@ pub(crate) async fn chat_inner(
                 crate::server::compaction::calibrated_tokens(crate::server::compaction::scaffold_tokens(), ratio);
             let pinned_only: Vec<_> = session.messages.iter().find(|m| m.role == "user").cloned().into_iter().collect();
             let fixed = project(&prompt_history(&pinned_only), max_tokens);
-            let room = threshold.saturating_sub(fixed + summary_send + scaffold);
+            // The summary also carries the summarized user turns verbatim; the
+            // middle is not known yet, so the tail leaves room for all of them.
+            let user_words_cap = crate::server::compaction::calibrated_tokens(
+                crate::server::compaction::user_words_cap_tokens(summary_tokens),
+                ratio,
+            );
+            let room = threshold.saturating_sub(fixed + summary_send + scaffold + user_words_cap);
             let tail_budget = (threshold * crate::server::compaction::tail_percent(&state.cfg) / 100).min(room);
             let keep = crate::server::compaction::tail_keep(&session.messages, keep_max, tail_budget, ratio);
             let retained = crate::server::compaction::retained_messages(&session.messages, keep);
@@ -1755,8 +1761,12 @@ pub(crate) async fn chat_inner(
                 ));
             }
             let mut summary_meta = crate::server::compaction::Summary::default();
+            let user_words = crate::server::compaction::calibrated_tokens(
+                crate::server::compaction::user_words_tokens(middle, summary_tokens),
+                ratio,
+            );
             let summary = if fits_uncompacted
-                && !crate::server::compaction::worth_summarizing(middle, summary_send + scaffold, ratio)
+                && !crate::server::compaction::worth_summarizing(middle, summary_send + scaffold + user_words, ratio)
             {
                 // Too little to summarize to be worth a model call.
                 compaction_skipped = Some("no_gain");

@@ -689,7 +689,10 @@ async fn observed_cjk_usage_compacts_repeatedly_and_persists_only_successful_cal
             assert_eq!(sent.len(), 2, "one summary followed by one reply");
             assert_eq!(sent[0]["max_tokens"], 1024);
             if let Some(previous) = previous {
-                assert!(sent[0]["messages"][1]["content"].as_str().unwrap().contains(&previous));
+                // The harness carries the copied user turns; the summarizer reads the rest.
+                let read = sent[0]["messages"][1]["content"].as_str().unwrap();
+                let (body, _) = previous.split_once(compaction::USER_WORDS_LABEL).unwrap();
+                assert!(read.contains(body) && !read.contains(compaction::USER_WORDS_LABEL.trim()));
             }
             let saved = s.state.store.for_owner("local").get(id).unwrap();
             assert_eq!(saved.messages[0].text, "first");
@@ -832,7 +835,7 @@ async fn compaction_is_persisted_only_with_a_successful_exchange() {
             .record_exchange(
                 sid,
                 &format!("user-{i}-{}", "u".repeat(490)),
-                &format!("reply-{i}-{}", "a".repeat(490)),
+                &format!("reply-{i}-{}", "a".repeat(900)),
                 "fixture",
                 &usage,
                 &[],
@@ -1118,10 +1121,19 @@ async fn compaction_near_the_hard_limit_counts_only_the_framing_that_will_be_sen
         });
         let history = prompt_history(&stored);
         let base = compaction::projected_prompt_tokens(system, &history, "next", 4096, 1.0, 0);
-        // Give the ordinary note 32 tokens of headroom, less than the quote guide.
-        let tail = format!("tail{}", "x".repeat(4 * (HARD_LIMIT - base - 32) as usize));
-        let usage = Default::default();
         let middle = "m".repeat(8000);
+        // The summary also carries the middle user turn, copied by the harness.
+        let copied = compaction::user_words_tokens(
+            &[Message {
+                role: "user".into(),
+                text: middle.clone(),
+                ts: 0.0,
+            }],
+            compaction::summary_max_tokens(&s.state.cfg),
+        );
+        // Give the ordinary note 32 tokens of headroom, less than the quote guide.
+        let tail = format!("tail{}", "x".repeat(4 * (HARD_LIMIT - base - copied - 32) as usize));
+        let usage = Default::default();
         for (user, reply) in [("pinned", "ok"), (middle.as_str(), middle_reply), (tail.as_str(), "ok")] {
             store.record_exchange(sid, user, reply, "fixture", &usage, &[]).unwrap();
         }
@@ -1229,7 +1241,7 @@ async fn a_long_normal_session_compacts_instead_of_clipping_at_8000_chars() {
             .record_exchange(
                 sid,
                 &format!("user-{i}-{}", "n".repeat(120)),
-                &format!("reply-{i}-{}", "a".repeat(120)),
+                &format!("reply-{i}-{}", "a".repeat(300)),
                 "fixture",
                 &usage,
                 &[],

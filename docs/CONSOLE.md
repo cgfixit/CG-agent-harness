@@ -220,7 +220,8 @@ Local chat and loops summarize middle turns above the estimated trigger;
 the goal, first user message and recent whole exchanges survive.
 Opt-in `chat.compact_follow_window` scales the trigger for tuned larger
 windows; other `chat.compact_*` keys set the trigger, kept messages and tail.
-Briefs retain bounded assistant quotations as untrusted history. Spare room can preserve
+Briefs copy the summarized user turns verbatim, newest first within
+`2 × summary_max_tokens` bytes, and retain bounded assistant quotations as untrusted history. Spare room can preserve
 a preceding source paragraph when the quotation refers to its passages and the URL
 matches the pinned request. `compaction.summary_max_tokens` ships 1500, also
 when absent. Summary failures preserve history and calibration.
