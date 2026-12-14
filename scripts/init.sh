@@ -20,6 +20,8 @@
 #   --trust-cert      trust the console certificate for your browser (choices 2 and 3 with the app)
 #   --no-profile      do not add Homebrew and Rust PATH lines to your shell profile
 #   --no-allowlist    do not grant the web allowlist
+#   --web-mode allowlist|denylist  web reads: only allowed sites (default), or every
+#                     public site the block list does not cover (asked when interactive)
 #   --no-auto-memory  do not list the local model for automatic memory suggestions
 #   --no-browse       do not install the /browse helper or set browser.sidecar
 #   --reset-home      delete the previous install's home and Keychain entries first
@@ -44,9 +46,9 @@ if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then exec arch -ar
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 choice='' interactive=1 trust=0 profile_opt=1 allowlist=1 ollama=1 app_dir='' replace=0
-auto_memory=1 reset_home=0 browse=1
+auto_memory=1 reset_home=0 browse=1 web_mode=''
 install_args=()
-usage() { sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 while [ "$#" -gt 0 ]; do
   case $1 in
     --choice) case ${2:-} in 0 | 1 | 2 | 3) choice=$2; shift ;; *) echo 'init.sh: --choice takes 0, 1, 2 or 3' >&2; exit 3 ;; esac ;;
@@ -60,6 +62,7 @@ while [ "$#" -gt 0 ]; do
     --trust-cert) trust=1 ;;
     --no-profile) profile_opt=0 ;;
     --no-allowlist) allowlist=0 ;;
+    --web-mode) case ${2:-} in allowlist | denylist) web_mode=$2; shift ;; *) echo 'init.sh: --web-mode takes allowlist or denylist' >&2; exit 3 ;; esac ;;
     --no-auto-memory) auto_memory=0 ;;
     --no-browse) browse=0 ;;
     --reset-home) reset_home=1 ;;
@@ -545,7 +548,30 @@ step_web_allowlist() {
   CGAGENTHARNESS_HOME=$home CGAH_BIN=$bin CGAH_URL=$origin bash "$root/scripts/web-allowlist-bootstrap.sh"
   rc=$?
   [ "$rc" != 4 ] || warn 'raise web.max_rules in the home config.yaml, restart, and rerun'
-  return "$rc"
+  [ "$rc" = 0 ] || return "$rc"
+  step_web_mode
+}
+
+# Allowlist mode reads only allowed sites; denylist mode reads every public site
+# the block list does not cover. Blocks and private-address refusals hold in
+# both, and /browse grants its own origins per task under the same block list.
+# A rerun keeps the current mode unless --web-mode or the answer changes it.
+step_web_mode() {
+  local current want
+  current=$(cli web --url "$origin" status 2>/dev/null | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("mode", ""))' 2>/dev/null) || current=''
+  case $current in allowlist | denylist) ;; *) warn 'could not read the web mode; it is unchanged'; return 1 ;; esac
+  want=${web_mode:-$current}
+  if [ -z "$web_mode" ] && [ "$interactive" = 1 ]; then
+    ask "Web reads: 1 allowlist (only allowed sites) or 2 block list (every public site you have not blocked)? [$([ "$current" = denylist ] && echo 2 || echo 1)]" "$([ "$current" = denylist ] && echo 2 || echo 1)"
+    case $REPLY in 1 | [Aa]*) want=allowlist ;; 2 | [Bb]* | [Dd]*) want=denylist ;; *) say "keeping $current mode"; want=$current ;; esac
+  fi
+  if [ "$want" = "$current" ]; then say "web mode: $current"; return 0; fi
+  if [ "$want" = denylist ]; then
+    cli web --url "$origin" mode denylist --confirm >/dev/null || return 1
+  else
+    cli web --url "$origin" mode allowlist >/dev/null || return 1
+  fi
+  say "web mode: $want (change it later with /web mode in the console)"
 }
 
 # A previous install's home (accounts, sessions, memory, logs) and its Keychain
