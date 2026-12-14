@@ -148,7 +148,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## console: slash-command quick reference (part 2)
 
-- `/help [topic|search words|all]`: Searchable command help: 12 everyday commands, then every family under **More**. Footer items (provider, session, goal, loop) insert their command too
+- `/help [topic|search words|all]`: Searchable command help: 12 everyday commands, then every family under **More**. Footer items (provider, session, goal, loop) insert their command…
 - `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Goal-driven chat continuation (§7.1); exact `stop` also cancels a streaming chat turn
 - `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes
 - `/memory <gate> on|off`: Administrator sub-gate override

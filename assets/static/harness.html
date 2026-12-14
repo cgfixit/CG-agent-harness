@@ -742,8 +742,8 @@ dialog p { margin-bottom:12px; }
         <button id="send">SEND</button>
       </div>
       <div class="statusbar">
-        <button class="toggle" type="button" data-insert="/model status" title="insert /model status"><span class="k">provider </span><span class="v" id="sProvider">…</span></button>
-        <button class="toggle" type="button" data-insert="/session info" title="insert /session info"><span class="k">session </span><span class="v" id="sSession">none</span></button>
+        <button class="toggle" type="button" data-insert="/model status" title="insert /model status into an empty composer"><span class="k">provider </span><span class="v" id="sProvider">…</span></button>
+        <button class="toggle" type="button" data-insert="/session info" title="insert /session info into an empty composer"><span class="k">session </span><span class="v" id="sSession">none</span></button>
         <button class="toggle" id="sSoul" title="toggle soul.md in the system prompt">
           <span class="k">soul </span><span class="v" id="sSoulV">…</span>
         </button>
@@ -756,8 +756,8 @@ dialog p { margin-bottom:12px; }
             <option value="off">Default</option>
           </select>
         </label>
-        <button class="toggle" type="button" data-insert="/goal" title="session /goal: insert /goal"><span class="k">goal </span><span class="v" id="sGoal">none</span></button>
-        <button class="toggle" type="button" data-insert="/loop " title="human-gated /loop: insert /loop"><span class="k">loop </span><span class="v" id="sLoop">off</span></button>
+        <button class="toggle" type="button" data-insert="/goal" title="session /goal: insert /goal into an empty composer"><span class="k">goal </span><span class="v" id="sGoal">none</span></button>
+        <button class="toggle" type="button" data-insert="/loop " title="human-gated /loop: insert /loop into an empty composer"><span class="k">loop </span><span class="v" id="sLoop">off</span></button>
         <span class="spacer"></span>
         <span><span class="k">key </span><input class="apikey" id="apiKey" type="password" autocomplete="off"
           spellcheck="false" placeholder="optional API key" title="optional operator API key; held in memory only"></span>
@@ -1309,15 +1309,20 @@ function errorCopy(e, raw) {
   if (code === 'WEB_BUSY') return { title: 'The web tools are busy', action: 'One search, read or research run uses them at a time. /web job shows a running research job; retry when it finishes.' };
   if (code === 'WEB_FETCH_FAILED') {
     const d = (e && e.details) || {}, status = Number.isInteger(d.status) ? d.status : 0;
-    const via = typeof d.fallback === 'string' && /^[A-Z_]+$/.test(d.fallback)
-      ? ' Firecrawl fallback: ' + d.fallback + (Number.isInteger(d.fallback_status) ? ' (HTTP ' + d.fallback_status + ')' : '') + '.' : '';
-    if (status >= 400 && status < 500 && status !== 408 && status !== 429) return { title: 'The site refused the read (HTTP ' + status + ')', action: 'It will give the same answer again, so a retry will not help. Try another source.' + via };
+    const fallback = typeof d.fallback === 'string' && /^[A-Z_]+$/.test(d.fallback) ? d.fallback : '';
+    const fallbackStatus = Number.isInteger(d.fallback_status) ? d.fallback_status : 0;
+    const via = fallback ? ' Firecrawl fallback: ' + fallback + (fallbackStatus ? ' (HTTP ' + fallbackStatus + ')' : '') + '.' : '';
+    // Mirrors web_firecrawl::repeats: a fallback that can clear (key, quota, cap) keeps a retry useful.
+    const repeats = n => n >= 400 && n < 500 && n !== 408 && n !== 429;
+    const fallbackRepeats = !fallback || fallback === 'WEB_REDIRECT_REFUSED' || (fallback === 'WEB_FETCH_FAILED' && repeats(fallbackStatus));
+    if (repeats(status) && fallbackRepeats) return { title: 'The site refused the read (HTTP ' + status + ')', action: 'It will give the same answer again, so a retry will not help. Try another source.' + via };
+    if (repeats(status)) return { title: 'The site refused the read (HTTP ' + status + ')', action: 'A retry can help once the Firecrawl fallback runs; /web status shows why it did not.' + via };
     if (status) return { title: 'The site returned an error (HTTP ' + status + ')', action: 'It may be temporary: wait a moment, then retry.' + via };
     return { title: "The page couldn't be read", action: 'The connection or TLS failed before the site answered. Check the address, then retry.' + via };
   }
   if (code === 'WEB_HOST_DENIED') return { title: 'This address is not allowed', action: '/web check <url> shows which rule would match; www and apex hosts differ. Only an administrator can add a rule (/web allow).' };
   if (code === 'WEB_BLOCKED') return { title: 'This address is on the block list', action: '/web status lists blocked rules; an administrator can remove one with /web unblock.' };
-  if (code === 'WEB_TIMEOUT') return { title: 'The page took too long to read', action: 'Nothing was saved. Retry, or pick a smaller page.' };
+  if (code === 'WEB_TIMEOUT') return { title: 'The web request timed out', action: 'Nothing was saved. Retry, or ask for less: a smaller page or a narrower question.' };
   if (code === 'WEB_REDIRECT_REFUSED') return { title: 'The site redirected, and redirects are refused', action: 'Allow and read the final address directly.' };
   if (code === 'WEB_DNS') return { title: "That host name didn't resolve", action: 'Check the exact host; www and apex are different hosts.' };
   if (code === 'WEB_SEARCH_QUOTA' || code === 'WEB_SEARCH_DAILY_CAP') return { title: 'The search allowance is used up', action: 'No fallback answered. /web status shows the providers; retry later or add another key in API Keys.' };
@@ -2190,10 +2195,13 @@ async function refreshSessions() {
    characters. The full title stays on hover (title attribute) and in /session. */
 function sessionLabel(title) {
   const text = String(title).replace(/\s+/g, ' ').trim();
-  const end = text.search(/[.!?](\s|$)/);
-  let label = end > 0 ? text.slice(0, end + 1) : text;
-  if (label.length > 60) {
-    const cut = label.slice(0, 60), space = cut.lastIndexOf(' ');
+  // A sentence ends only after 20 characters, so "Q1." or "e.g." never becomes the label.
+  const ends = /[.!?](\s|$)/g; let end = -1, hit;
+  while ((hit = ends.exec(text))) { if (hit.index >= 20) { end = hit.index; break; } }
+  let label = end >= 0 ? text.slice(0, end + 1) : text;
+  const chars = Array.from(label); // whole characters: a cut never splits an emoji
+  if (chars.length > 60) {
+    const cut = chars.slice(0, 60).join(''), space = cut.lastIndexOf(' ');
     label = (space > 30 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, '') + '…';
   }
   return label || text;
@@ -5986,7 +5994,8 @@ async function runSlashMaybeFuzzy(text) {
 /* ── wiring ── */
 sendBtn.addEventListener('click', onSend);
 /* Footer items insert their command; like every suggestion, nothing runs until Send. */
-document.querySelectorAll('.statusbar [data-insert]').forEach(b => b.addEventListener('click', () => { input.value = b.dataset.insert; input.focus(); }));
+// A footer shortcut fills only an empty composer: a typed draft is never replaced.
+document.querySelectorAll('.statusbar [data-insert]').forEach(b => b.addEventListener('click', () => { if (!input.value.trim()) input.value = b.dataset.insert; input.focus(); }));
 // A single-line input strips newlines during paste, before the parser sees
 // them. Refuse ambiguous slash-command pastes before the browser normalizes them.
 input.addEventListener('paste', e => {

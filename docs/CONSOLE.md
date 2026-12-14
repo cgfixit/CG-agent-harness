@@ -136,7 +136,7 @@ at the last `::`. For web queries, `--` ends flag parsing.
 | `/goal [--web off\|fetch\|all] [text]`, `/goal clear` | Inspect, set or clear the saved goal and web mode |
 | `/goal stage <branch>`, `/goal task` | [Stage the goal](CODING_PIPELINE.md#94-stage-a-session-goal-as-a-coding-task) for coding or read task status. |
 | `/harness` | List retained optimizer runs; starts nothing |
-| `/help [topic\|search words\|all]` | Searchable command help: 12 everyday commands, then every family under **More**. Footer items (provider, session, goal, loop) insert their command too |
+| `/help [topic\|search words\|all]` | Searchable command help: 12 everyday commands, then every family under **More**. Footer items (provider, session, goal, loop) insert their command into an empty composer |
 | `/loop [auto] [--web off\|fetch\|all] [n] [goal text]`, `/loop stop` | Goal-driven chat continuation ([§7.1](#71-sessions-and-bounded-chat-continuation)); exact `stop` also cancels a streaming chat turn |
 | `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear` | Shared [pinned notes](MEMORY_GUIDE.md#pinned-notes) |
 | `/memory <gate> on\|off` | Administrator [sub-gate override](STRUCTURED_MEMORY.md#gates) |
