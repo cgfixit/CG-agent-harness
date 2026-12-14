@@ -53,14 +53,14 @@ chat IDs expire each turn; reads recheck authority.
 ### Read authority and fallback
 
 An administrator's own listings grant exact result URLs for the turn or
-`/loop` run under `web.search.result_reads` (on if missing, off only via literal false).
+`/loop` run under `web.search.result_reads` (off only via literal false).
 `max_urls` ships 20; later rows carry `needs_url_permission`. `arxiv_pdf` (literal true; shipped on) also grants
 a listed arXiv abstract's PDF within that cap. Grants are
 unsaved; blocks, DNS, redirect and account checks apply. Operators use URL policy only. A model-composed URL
 allowed solely by a wildcard rule or denylist mode needs live administrator
 approval under `web.fetch_provenance`; operator, `/loop` and JSON turns get
 `WEB_FETCH_COMPOSED`. A URL the message or goal wrote is not composed,
-whatever its scheme case, trailing punctuation or markdown marks.
+whatever its scheme case or trailing marks.
 
 Opt-in Firecrawl retries exact URLs after 403, 429, 503,
 oversize bodies, thin script shells (text under 200 characters and 5% of markup),
@@ -70,9 +70,9 @@ PDF workers stay local. Uncached Markdown scrapes (`maxAge: 0`,
 11 units/day. `web.firecrawl.max_per_hour` ships 20; unsent reads release slots.
 Success requires the same final URL and returns `via: firecrawl` without links.
 
-A failed fallback keeps the pinned error or thin page; errors show the site's
-status and Firecrawl code. A Firecrawl redirect or site 4xx (not 408/429)
-recurs unsent for an hour. `web_fetch_fallback` audits trigger, outcome and code.
+A failed fallback keeps the pinned error or thin page with both statuses and
+codes. A redirect or site 4xx (not 408/429) recurs unsent: from Firecrawl for an
+hour, in a `/loop` run once no fallback could differ. `web_fetch_fallback` audits outcomes.
 `WEB_FALLBACK_CAP` means a local hourly or daily limit (daily refusals also emit
 `web_units_refused`); `WEB_FALLBACK_QUOTA` is Firecrawl's 402 or 429.
 

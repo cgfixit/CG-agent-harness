@@ -3,7 +3,10 @@ mod revision_passages;
 use revision_passages::{set_receipts, RevisionPassages};
 use serde_json::{json, Value};
 
-use crate::common::{audit::Audit, errors::Result};
+use crate::common::{
+    audit::Audit,
+    errors::{HarnessError, Result},
+};
 use crate::server::{
     web_index::{passages, retrieve, Passage},
     web_policy::{canonical_url, error},
@@ -43,10 +46,25 @@ pub(crate) struct RunEvidence {
     /// composed (#901), and still needs the URL policy or a grant. A grant
     /// holds at most `max_urls`; this keeps listings the grant did not.
     pub listed: Vec<String>,
+    /// Reads that failed in a way every later read repeats, latest last
+    /// (#1346). A later read of one in this run gets the failure again and
+    /// sends nothing.
+    refused: Vec<Refusal>,
+}
+
+#[derive(Clone, Debug)]
+struct Refusal {
+    /// Canonical URL.
+    url: String,
+    failure: HarnessError,
+    /// Whether the Firecrawl fallback was on for the read that failed.
+    fallback_on: bool,
 }
 
 /// The most listed URLs a run keeps for provenance: a few full listings.
 const MAX_LISTED: usize = 64;
+/// The most refused reads a run remembers; the oldest is forgotten first.
+const MAX_REFUSED: usize = 32;
 
 impl RunEvidence {
     pub(crate) fn has_revision_passages(&self, goal: &str) -> bool {
@@ -119,6 +137,41 @@ impl RunEvidence {
                 receipt.passages.remove(oldest);
             }
         }
+    }
+
+    /// Remembers a failed read of `url` when every later read would fail the
+    /// same way: the site's answer repeats (`web_firecrawl::repeats`), and so
+    /// does the Firecrawl fallback's when one ran. A fallback that may clear,
+    /// such as a spent hourly cap or quota, keeps the URL readable. Returns
+    /// whether it was remembered.
+    pub(super) fn refused(&mut self, url: &str, failure: &HarnessError, fallback_on: bool) -> bool {
+        use crate::server::web_firecrawl::repeats;
+        let status = |key: &str| failure.details.get(key).and_then(Value::as_u64);
+        let fallback = failure.details.get("fallback").and_then(Value::as_str);
+        if !repeats(&failure.code, status("status"))
+            || fallback.is_some_and(|code| !repeats(code, status("fallback_status")))
+        {
+            return false;
+        }
+        self.refused.retain(|known| known.url != url);
+        self.refused.push(Refusal {
+            url: url.to_string(),
+            failure: failure.clone(),
+            fallback_on,
+        });
+        let excess = self.refused.len().saturating_sub(MAX_REFUSED);
+        self.refused.drain(..excess);
+        true
+    }
+
+    /// The failure a read of `url` already got in this run, when a read now
+    /// would repeat it. A read refused while the Firecrawl fallback was off is
+    /// read again once it is on: the fallback may read what the site refused.
+    pub(super) fn refusal(&self, url: &str, fallback_on: bool) -> Option<HarnessError> {
+        self.refused
+            .iter()
+            .find(|known| known.url == url && (known.fallback_on || !fallback_on))
+            .map(|known| known.failure.clone())
     }
 
     /// Records a delivered listing's URLs; one listed again moves to the back.
@@ -1547,5 +1600,49 @@ mod tests {
         run.searched("query 19");
         assert_eq!(run.queries.len(), 16);
         assert!(!fresh(crate::common::now_ts() + 10.0, 60));
+    }
+
+    /// #1346: only a failure every later read repeats is remembered, and a
+    /// read refused while the Firecrawl fallback was off is read again once it
+    /// is on.
+    #[test]
+    fn a_run_remembers_only_reads_that_will_fail_the_same_way() {
+        let failed = |status: u64| error("WEB_FETCH_FAILED", "upstream error").detail("status", status);
+        let url = "https://site.example/page";
+        let mut run = RunEvidence::default();
+        // A 5xx, a timeout status or rate limit may clear; other codes are not site answers.
+        for failure in [failed(503), failed(408), failed(429), error("WEB_TIMEOUT", "x")] {
+            assert!(!run.refused(url, &failure, false), "{failure:?}");
+        }
+        // A fallback that may clear (quota, a site 5xx it saw) keeps the URL readable.
+        let quota = failed(403).detail("fallback", "WEB_FALLBACK_QUOTA");
+        let flaky = failed(403)
+            .detail("fallback_status", 503)
+            .detail("fallback", "WEB_FETCH_FAILED");
+        assert!(!run.refused(url, &quota, true));
+        assert!(!run.refused(url, &flaky, true));
+        assert!(run.refusal(url, true).is_none());
+        // The renderer refused too: remembered, whether or not the fallback stays on.
+        let both = failed(403)
+            .detail("fallback_status", 403)
+            .detail("fallback", "WEB_FETCH_FAILED");
+        assert!(run.refused(url, &both, true));
+        assert_eq!(run.refusal(url, false).unwrap().details["fallback"], "WEB_FETCH_FAILED");
+        // Refused with the fallback off: read again once it is on.
+        let other = "https://site.example/missing";
+        assert!(run.refused(other, &failed(404), false));
+        assert_eq!(run.refusal(other, false).unwrap().details["status"], 404);
+        assert!(run.refusal(other, true).is_none());
+        // A 404 the fallback was on for and did not escalate repeats either way.
+        assert!(run.refused(other, &failed(404), true));
+        assert!(run.refusal(other, true).is_some());
+        assert!(run.refused(other, &error("WEB_REDIRECT_REFUSED", "x"), true));
+        // Bounded: the oldest is forgotten first.
+        for i in 0..MAX_REFUSED {
+            assert!(run.refused(&format!("https://site.example/{i}"), &failed(410), false));
+        }
+        assert!(run.refusal(url, false).is_none());
+        assert!(run.refusal(other, false).is_none());
+        assert!(run.refusal("https://site.example/0", false).is_some());
     }
 }

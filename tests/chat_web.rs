@@ -2602,6 +2602,111 @@ async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
     origin_task.abort();
 }
 
+/// #1346: a server-run loop does not read again a URL whose site refused it
+/// for good (HTTP 403). The later turn gets the same failure, says it was not
+/// read again, and sends nothing to the site.
+#[tokio::test]
+async fn a_loop_run_does_not_read_again_a_url_the_site_refused() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let answers = Arc::new(AtomicUsize::new(0));
+    let failures = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (r, a, f) = (reads.clone(), answers.clone(), failures.clone());
+    let router = common::ollama_router()
+        .route(
+            "/docs/blocked",
+            get(move || {
+                r.fetch_add(1, Ordering::SeqCst);
+                async { (axum::http::StatusCode::FORBIDDEN, "upstream-body-marker") }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (a, f) = (a.clone(), f.clone());
+                async move {
+                    let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+                    if last["role"] == "tool" {
+                        f.lock()
+                            .unwrap()
+                            .push(serde_json::from_str(last["content"].as_str().unwrap()).unwrap());
+                        // Distinct replies, so the stall check does not end the run.
+                        let n = a.fetch_add(1, Ordering::SeqCst);
+                        return Json(common::ok_reply(&format!("Answer {n}: the page was refused."), 20, 5));
+                    }
+                    Json(tool_call_reply(
+                        "web_fetch",
+                        &json!({"url":"http://docs.example/docs/blocked"}).to_string(), // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+                        "read",
+                    ))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let fixture = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..legacy_options()
+        },
+    )
+    .await;
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+            .await
+            .0,
+        200
+    );
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal = json!({"goal":"Read the blocked page and report its headline.","web_mode":"fetch"});
+    assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), goal).await.0, 200);
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":2,"max_failures":5,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let run = s.loop_run(run_id).await;
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(run["stats"]["turns_completed"], 2, "{run}");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "the second turn sent nothing to the site"
+    );
+    let failures = failures.lock().unwrap().clone();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    for failure in &failures {
+        assert_eq!(failure["error"], "WEB_FETCH_FAILED", "{failure}");
+        assert!(failure["message"].as_str().unwrap().contains("HTTP 403"), "{failure}");
+        assert!(!failure.to_string().contains("upstream-body-marker"));
+    }
+    assert!(
+        failures[0]["notice"].as_str().unwrap().contains("same answer"),
+        "the first refusal says a retry repeats it: {}",
+        failures[0]
+    );
+    assert!(
+        failures[1]["message"].as_str().unwrap().contains("not read again"),
+        "the repeat says nothing was sent: {}",
+        failures[1]
+    );
+    fixture.abort();
+}
+
 /// The shapes a 7B–27B local model or an older OpenAI-compatible server sends:
 /// a complete tool call ending in `stop`, an argument object with a key the
 /// schema does not name, a final answer led by an inline `<think>` block and

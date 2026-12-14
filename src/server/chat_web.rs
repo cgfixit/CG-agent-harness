@@ -746,6 +746,27 @@ async fn confirm_provenance(
     Ok(())
 }
 
+/// What a failed `web_fetch` tells the console and the model (#1346): the
+/// site's status, the Firecrawl fallback's code and the status it saw, and
+/// whether this run already had the answer. Never page text.
+fn fetch_failure_message(failure: &crate::common::errors::HarnessError) -> String {
+    let details = &failure.details;
+    let mut message = match details["status"].as_u64() {
+        Some(status) => format!("upstream HTTP {status}"),
+        None => failure.message.clone(),
+    };
+    if let Some(code) = details["fallback"].as_str() {
+        message.push_str(&format!("; Firecrawl fallback: {code}"));
+        if let Some(status) = details["fallback_status"].as_u64() {
+            message.push_str(&format!(" (HTTP {status})"));
+        }
+    }
+    if details["repeat"] == true {
+        message.push_str("; refused earlier in this run, not read again");
+    }
+    message
+}
+
 /// #772 D4: charge one web tool call to `web.run_limits` before it runs. A
 /// server-run loop turn charges its run (`LoopManager::charge_web_attempt`);
 /// any other turn charges `turn_spend`. A refusal is audited with the limit
@@ -1881,6 +1902,15 @@ async fn run_inner(
                             .await
                             {
                                 Err(failure)
+                            } else if let Some(refused) = super::web_policy::canonical_url(&args.url)
+                                .ok()
+                                .and_then(|url| run_evidence.refusal(url.as_str(), web.firecrawl.enabled))
+                            {
+                                // #1346: this run already read the URL and was
+                                // refused for good: the same failure, unsent.
+                                state.audit.log(json!({"event":"web_fetch_repeat_refused",
+                                    "status":refused.details["status"],"loop_turn":loop_turn}));
+                                Err(refused.detail("repeat", true))
                             } else {
                                 let canonical = super::web_policy::canonical_url(&args.url)
                                     .ok()
@@ -2019,20 +2049,25 @@ async fn run_inner(
                     result
                 }
                 Err(failure) => {
-                    let mut message = failure.message;
+                    let mut notice =
+                        "This call returned no evidence. Answer from the other results, or say what could not be read.";
+                    let mut message = failure.message.clone();
                     if name == "web_fetch" {
-                        if let Some(status) = failure.details["status"].as_u64() {
-                            message = format!("upstream HTTP {status}");
-                        }
-                        if let Some(code) = failure.details["fallback"].as_str() {
-                            message.push_str(&format!("; Firecrawl fallback: {code}"));
+                        message = fetch_failure_message(&failure);
+                        if failure.details["repeat"] != true
+                            && super::web_policy::canonical_url(&target)
+                                .is_ok_and(|url| run_evidence.refused(url.as_str(), &failure, web.firecrawl.enabled))
+                        {
+                            notice = "This call returned no evidence, and the site's answer is final: a read of this URL again in this run gets the same answer, so do not retry it. Answer from the other results, or say what could not be read.";
+                            if let Some(id) = run_id {
+                                state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
+                            }
                         }
                     }
                     events.push(
                         json!({"tool":name,"ok":false,"target":target,"args":call_args,"code":failure.code,"message":message}),
                     );
-                    json!({"error":failure.code,"message":message,
-                        "notice":"This call returned no evidence. Answer from the other results, or say what could not be read."})
+                    json!({"error":failure.code,"message":message,"notice":notice})
                 }
             };
             if result.get("error").is_none() {
@@ -2095,6 +2130,30 @@ async fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1346: a read error names the site's status, the fallback's code and
+    /// the status it saw, and a repeat; the plain message stands otherwise.
+    #[test]
+    fn a_read_failure_names_both_statuses_and_a_repeat() {
+        let site = error("WEB_FETCH_FAILED", "upstream error").detail("status", 403);
+        assert_eq!(fetch_failure_message(&site), "upstream HTTP 403");
+        let both = site
+            .clone()
+            .detail("fallback_status", 451)
+            .detail("fallback", "WEB_FETCH_FAILED");
+        assert_eq!(
+            fetch_failure_message(&both),
+            "upstream HTTP 403; Firecrawl fallback: WEB_FETCH_FAILED (HTTP 451)"
+        );
+        assert_eq!(
+            fetch_failure_message(&site.detail("fallback", "WEB_FALLBACK_QUOTA").detail("repeat", true)),
+            "upstream HTTP 403; Firecrawl fallback: WEB_FALLBACK_QUOTA; refused earlier in this run, not read again"
+        );
+        assert_eq!(
+            fetch_failure_message(&error("WEB_TIMEOUT", "read timed out")),
+            "read timed out"
+        );
+    }
 
     #[test]
     fn preflight_counts_every_offered_definition_for_each_selection_mode() {
