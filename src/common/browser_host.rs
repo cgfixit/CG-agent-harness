@@ -3838,7 +3838,11 @@ fn guard_late_write_at_finish(
 /// after that reply, as the page's own. The server receives none. Each
 /// frame says it is ready, with its listener in place, before it is asked to
 /// post: on a slow runner the post otherwise reached a frame still loading
-/// and no write happened at all. Linux only, like `guard_busy_renderer`:
+/// and no write happened at all. The post crosses a `postMessage` hop, so on
+/// a loaded runner the frame can also start its write after the click has
+/// answered; that write is the page's own by design, held in the background.
+/// Like `click_asked`, the click is then tried again, three times in all: an
+/// untracked frame fails every try. Linux only, like `guard_busy_renderer`:
 /// 127.0.0.2 is the other site.
 fn guard_frame_renavigation(
     script: &Path,
@@ -3922,16 +3926,28 @@ addEventListener('message', (event) => {{ if (event.data === 'ready') state.text
             thread::sleep(Duration::from_millis(250));
             shown = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?.0;
         }
-        shown = click(&mut sidecar, lines, &shown, "Frame post")?;
-        if shown["held"] != json!([format!("POST {site}/api/frame-save")]) || shown["held_background"] != json!([]) {
-            // Untracked, the write lands after the click's reply; absent, never.
+        let write = json!([format!("POST {site}/api/frame-save")]);
+        for attempt in 1..=3 {
+            shown = click(&mut sidecar, lines, &shown, "Frame post")?;
+            if shown["held"] == write && shown["held_background"] == json!([]) {
+                break;
+            }
+            // Untracked, or started after the click answered, the write is
+            // decided after the reply, as the page's own; absent, never.
             thread::sleep(Duration::from_secs(5));
             let (after, _) = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?;
-            return Err(format!(
-                "a {step} frame's write was not tracked and held in the reply of the click that caused it: \
-                 {shown}; 5 s later held {} and held_background {}",
-                after["held"], after["held_background"]
+            let late = shown["held"] == json!([]) && after["held"] == json!([]) && after["held_background"] == write;
+            if !late || attempt == 3 {
+                return Err(format!(
+                    "a {step} frame's write was not tracked and held in the reply of the click that caused it \
+                     (try {attempt}): {shown}; 5 s later held {} and held_background {}",
+                    after["held"], after["held_background"]
+                ));
+            }
+            lines.push(format!(
+                "try {attempt}: the {step} frame's write left after the click answered; clicking again"
             ));
+            shown = after;
         }
         lines.push(format!("{step} frame POST -> tracked, held in its click's reply"));
     }
