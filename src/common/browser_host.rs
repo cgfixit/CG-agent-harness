@@ -3835,8 +3835,11 @@ fn guard_late_write_at_finish(
 /// writes on Network. The fixture seam holds each write's Fetch-side
 /// decision back: a write the sidecar tracks is waited for and held in the
 /// reply of the click that caused it; an untracked one would be decided
-/// after that reply, as the page's own. The server receives none. Linux
-/// only, like `guard_busy_renderer`: 127.0.0.2 is the other site.
+/// after that reply, as the page's own. The server receives none. Each
+/// frame says it is ready, with its listener in place, before it is asked to
+/// post: on a slow runner the post otherwise reached a frame still loading
+/// and no write happened at all. Linux only, like `guard_busy_renderer`:
+/// 127.0.0.2 is the other site.
 fn guard_frame_renavigation(
     script: &Path,
     headless: bool,
@@ -3847,7 +3850,8 @@ fn guard_frame_renavigation(
         return Ok(());
     }
     const FRAME: &str = "<p>FRAME</p><script>addEventListener('message', (event) => { \
-        if (event.data === 'post') fetch('/api/frame-save', {method: 'POST', body: 'qty=1'}).catch(() => {}); });</script>";
+        if (event.data === 'post') fetch('/api/frame-save', {method: 'POST', body: 'qty=1'}).catch(() => {}); }); \
+        parent.postMessage('ready', '*');</script>";
     let frame_routes = || {
         vec![
             ("/frame", Reply::Html(FRAME.to_string())),
@@ -3856,11 +3860,15 @@ fn guard_frame_renavigation(
     };
     let (cross, _, cross_seen) = serve_recording_on("127.0.0.2", frame_routes())?;
     let page = format!(
-        r#"<p>FLIP</p><iframe id="f" src="{cross}/frame"></iframe>
+        r#"<p>FLIP</p><p id="state">frame loading</p><iframe id="f" src="{cross}/frame"></iframe>
 <button onclick="go('{cross}/frame')">Frame cross-site</button>
 <button onclick="go('/frame')">Frame same-site</button>
 <button onclick="document.getElementById('f').contentWindow.postMessage('post', '*')">Frame post</button>
-<script>function go(url) {{ document.getElementById('f').src = url; }}</script>"#
+<script>
+const state = document.getElementById('state');
+function go(url) {{ state.textContent = 'frame loading'; document.getElementById('f').src = url; }}
+addEventListener('message', (event) => {{ if (event.data === 'ready') state.textContent = 'frame ready at ' + event.origin; }});
+</script>"#
     );
     let mut routes = frame_routes();
     routes.push(("/flip", Reply::Html(page)));
@@ -3905,10 +3913,24 @@ fn guard_frame_renavigation(
         if let Some(flip) = flip {
             shown = click(&mut sidecar, lines, &shown, flip)?;
         }
+        let ready = format!("frame ready at {site}");
+        let waited = Instant::now();
+        while !shown["text"].as_str().unwrap_or("").contains(&ready) {
+            if waited.elapsed() >= Duration::from_secs(10) {
+                return Err(format!("the {step} frame did not load within 10 s: {shown}"));
+            }
+            thread::sleep(Duration::from_millis(250));
+            shown = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?.0;
+        }
         shown = click(&mut sidecar, lines, &shown, "Frame post")?;
         if shown["held"] != json!([format!("POST {site}/api/frame-save")]) || shown["held_background"] != json!([]) {
+            // Untracked, the write lands after the click's reply; absent, never.
+            thread::sleep(Duration::from_secs(5));
+            let (after, _) = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?;
             return Err(format!(
-                "a {step} frame's write was not tracked and held in the reply of the click that caused it: {shown}"
+                "a {step} frame's write was not tracked and held in the reply of the click that caused it: \
+                 {shown}; 5 s later held {} and held_background {}",
+                after["held"], after["held_background"]
             ));
         }
         lines.push(format!("{step} frame POST -> tracked, held in its click's reply"));
