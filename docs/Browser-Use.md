@@ -10,7 +10,7 @@ The first site may be bare (HTTPS implied). A file-like bare first target
 requires submitting twice. Additional grants must be explicit URLs.
 
 The shim launches `cgagentharness browser run`, which starts the
-[sidecar](../browser/sidecar.mjs) with Playwright 1.65.1, installed Chrome
+[sidecar](../browser/sidecar.mjs) with Playwright 1.65.2, installed Chrome
 and a temporary profile. A clone needs
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`;
 the app, its bundled `browser prepare` (into `<home>/browser`). The sidecar receives
