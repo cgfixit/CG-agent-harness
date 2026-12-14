@@ -20,8 +20,9 @@ Managed-key commands keep only the key name.
 `/goal [--web off|fetch|all] <text>` saves the goal and mode. Use `off`
 to exclude web tools/context or `fetch` for reads without search.
 `web.goal_web_default` chooses the unspecified mode.
-A mistyped flag (`--web=all`, `-web all`, `--web-allow-all`) runs as
-`--web <mode>` and echoes the `normalized:` line; `/browser` is `/browse`.
+A mistyped flag (`--web=all`, `-web all`, `--web-allow-all`, or one typo such as
+`--wbe al`) runs as `--web <mode>` and echoes the `normalized:` line; a flag with no
+readable mode is refused; `/browser` is `/browse`.
 A failed `/web` read names the site's HTTP status and Firecrawl fallback
 code (numbers and code names only), and says when a retry cannot help.
 

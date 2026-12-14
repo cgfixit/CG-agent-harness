@@ -543,12 +543,22 @@ step_admin_password() {
 
 step_web_allowlist() {
   local rc
-  [ "$allowlist" = 1 ] || { say 'skipped (--no-allowlist)'; return "$SKIP"; }
+  if [ "$allowlist" != 1 ]; then
+    say 'skipped (--no-allowlist)'
+    # The mode is its own choice: --web-mode still applies without the starter list.
+    [ -n "$web_mode" ] || return "$SKIP"
+    [ "$signed_in" = 1 ] || { warn "the CLI is not signed in as admin; --web-mode $web_mode was not applied"; return 1; }
+    step_web_mode
+    return
+  fi
   [ "$signed_in" = 1 ] || { warn 'the CLI is not signed in as admin'; return 1; }
   CGAGENTHARNESS_HOME=$home CGAH_BIN=$bin CGAH_URL=$origin bash "$root/scripts/web-allowlist-bootstrap.sh"
   rc=$?
   [ "$rc" != 4 ] || warn 'raise web.max_rules in the home config.yaml, restart, and rerun'
-  [ "$rc" = 0 ] || return "$rc"
+  if [ "$rc" != 0 ]; then
+    [ -z "$web_mode" ] || warn "--web-mode $web_mode was not applied"
+    return "$rc"
+  fi
   step_web_mode
 }
 
@@ -563,7 +573,13 @@ step_web_mode() {
   want=${web_mode:-$current}
   if [ -z "$web_mode" ] && [ "$interactive" = 1 ]; then
     ask "Web reads: 1 allowlist (only allowed sites) or 2 block list (every public site you have not blocked)? [$([ "$current" = denylist ] && echo 2 || echo 1)]" "$([ "$current" = denylist ] && echo 2 || echo 1)"
-    case $REPLY in 1 | [Aa]*) want=allowlist ;; 2 | [Bb]* | [Dd]*) want=denylist ;; *) say "keeping $current mode"; want=$current ;; esac
+    # Only these exact answers switch: "default" or "don't change" must never
+    # widen reads to every public site.
+    case $(printf '%s' "$REPLY" | tr '[:upper:]' '[:lower:]') in
+      1 | a | allow | allowlist | 'allow list') want=allowlist ;;
+      2 | b | block | blocklist | 'block list' | deny | denylist) want=denylist ;;
+      *) say "keeping $current mode (answer 1 or 2 to choose)"; want=$current ;;
+    esac
   fi
   if [ "$want" = "$current" ]; then say "web mode: $current"; return 0; fi
   if [ "$want" = denylist ]; then
