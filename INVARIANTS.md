@@ -784,14 +784,16 @@ The incoming user paste is never compacted. One local-model call
 (`compaction.summary_max_tokens`, seed/fallback 1500/1500, clamped 128–2048, sent as its
 reservation) summarizes within 24000 characters and the calibrated budget: goal
 and first message read-only, the prior `[session-compacted]`
-summary intact (else it is unusable), then the newest middle turns clipped to
+summary intact, then the newest middle turns clipped to
 an equal share of that budget (800 to 4000 characters each, head and tail kept),
-gaps marked. Ungrounded identifiers become `[unverified]`;
-absence claims and corrections quoting no user turn (quotes under 8 characters
-match whole turns) are dropped, unmatched quotes unquoted; identifiers match whole tokens. The tail is whole exchanges
+gaps marked. Ungrounded identifiers (whole-token match) become `[unverified]`;
+absence claims and corrections quoting no user turn (unmarked verbatim bullets
+count, stored quoted; quotes under 8 characters match whole turns) are dropped,
+unmatched quotes unquoted. Harness-copied user turns follow as JSON lines, newest
+first within `2 × summary_max_tokens` bytes. The tail is whole exchanges
 within `chat.compact_keep_messages` and `chat.compact_tail_percent` of the
 trigger, at least one; the summary goes as a user-role note ranked below
-exact messages.
+exact messages, copied turns included, as records, not requests.
 A failed, empty, cut-off, timed-out or aborted summary leaves the session
 unrewritten. An unusable one (empty, cut off, prior summaries too big), or a middle
 under twice the summary's cost, sends the turn uncompacted within the hard
@@ -1053,8 +1055,8 @@ a RAM index and never persisted. The live block renders in-memory state and
 never keys, masked tails, the sandbox backend or allowlist URLs. Both enter only
 local chat turns and `/prompt`, fenced as untrusted and counted as prompt
 tokens (the live block in the system prompt, excerpts with the new message);
-a message of only stopwords, or of mostly words absent from the manual
-(`self_manual_min_coverage`), selects no excerpt. Cloud chat, `/loop` and
+a message of only stopwords, mostly non-manual words or no harness term
+selects no excerpt (`diagnostics.self_manual_min_*`). Cloud chat, `/loop` and
 `/agent` never receive them, nor does `auditor` receive the live block. Audits hold chunk
 ids, counts and the manual hash, never text. Neither is a model tool.
 
