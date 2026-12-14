@@ -763,9 +763,16 @@ impl WebTool {
     /// The home has one search slot, which a `/web` command, a crawl or a
     /// research run can hold. `google_search` refuses `WEB_BUSY` at once; a
     /// chat or `/loop` turn takes the slot here instead, waiting up to
-    /// `web.request_seconds` (#1346). Its caller rechecks the account after the
-    /// wait and then searches with [`Self::search_holding`].
-    pub(super) async fn wait_for_search_slot(&self, audit: &Audit) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    /// `web.request_seconds` (#1346). A search that would be refused is
+    /// refused before the wait. The caller rechecks the account after the wait
+    /// and then searches with [`Self::search_holding`], which checks again.
+    pub(super) async fn wait_for_search_slot(
+        &self,
+        query: &str,
+        count: usize,
+        audit: &Audit,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        self.validate_provider_search(query, count, true)?;
         if let Ok(slot) = self.search_gate.clone().try_acquire_owned() {
             return Ok(slot);
         }
@@ -1928,7 +1935,8 @@ mod tests {
 
     /// #1346: a held search slot refuses a `/web` search at once, while a turn's
     /// search waits for it, up to `web.request_seconds`, and then searches. A slot
-    /// held past that bound is `WEB_BUSY` with nothing sent. A wait is audited.
+    /// held past that bound is `WEB_BUSY` with nothing sent, and a refused query
+    /// is refused before any wait. A wait is audited.
     #[tokio::test]
     async fn a_turn_search_waits_for_a_busy_slot_within_the_request_bound() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -1943,7 +1951,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
             drop(held);
         });
-        let slot = chain.web.wait_for_search_slot(&chain.audit).await.unwrap();
+        let slot = chain.web.wait_for_search_slot("veeam", 3, &chain.audit).await.unwrap();
         let listing = chain.web.search_holding(&slot, "veeam", 3, &chain.audit).await.unwrap();
         assert_eq!(listing["provider"], "tavily", "{listing}");
         release.await.unwrap();
@@ -1951,8 +1959,20 @@ mod tests {
         assert_eq!(tv.hits.load(SeqCst), 1);
 
         let _held = chain.web.search_gate.clone().try_acquire_owned().unwrap();
+        // A search that would be refused anyway does not wait first: it writes
+        // no wait line (two lines are counted below).
+        let blank = chain
+            .web
+            .wait_for_search_slot("   ", 3, &chain.audit)
+            .await
+            .unwrap_err();
+        assert_eq!(blank.code, "WEB_BAD_QUERY");
         let started = Instant::now();
-        let busy = chain.web.wait_for_search_slot(&chain.audit).await.unwrap_err();
+        let busy = chain
+            .web
+            .wait_for_search_slot("veeam", 3, &chain.audit)
+            .await
+            .unwrap_err();
         assert_eq!(busy.code, "WEB_BUSY");
         assert!(started.elapsed() >= Duration::from_secs(2), "{:?}", started.elapsed());
         assert_eq!(tv.hits.load(SeqCst), 1, "a refused wait sent nothing");

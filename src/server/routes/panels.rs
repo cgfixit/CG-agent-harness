@@ -160,8 +160,9 @@ fn web_err(e: &HarnessError) -> ApiError {
         // One search, read, crawl or research run holds the web at a time, and
         // research also holds the local model; `/web` commands do not wait.
         "WEB_BUSY" => "Another web search, read or research run is in progress, or the local model is busy; they run one at a time. /web job shows a running research job. Retry when it finishes.",
-        // Never the bare code: the console prints `CODE: message`.
-        _ => "The web request did not complete; the code names the reason.",
+        // Any other code is its own message: no upstream text reaches the
+        // reply (tests/panels.rs).
+        _ => &e.code,
     };
     ApiError::new(status, &e.code, message)
 }
