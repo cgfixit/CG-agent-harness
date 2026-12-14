@@ -882,10 +882,21 @@ fn user_quotes_only(line: &str, users: &[String]) -> Option<String> {
     quoted.then_some(out)
 }
 
+/// An unquoted Corrections bullet whose whole text is a summarized user turn's
+/// wording (by [`quotes_user`]), quoted so [`correction_sources`] carries it
+/// into later compactions; `None` otherwise. Small models often drop the marks.
+fn verbatim_user_bullet(line: &str, users: &[String]) -> Option<String> {
+    let bullet = line.trim_start();
+    let indent = &line[..line.len() - bullet.len()];
+    let text = bullet.strip_prefix('-')?.trim();
+    quotes_user(text, users).then(|| format!("{indent}- \"{text}\""))
+}
+
 /// The deterministic checks, in order: strip echoed framing, drop claims that
 /// something was never said (the summarizer sees only part of the chat), keep
 /// only Corrections bullets that quote a summarized user turn, unmarking their
-/// other quotes, then mask ungrounded identifiers. A line is classified as it
+/// other quotes, or that have no quote marks and are one verbatim, then mask
+/// ungrounded identifiers. A line is classified as it
 /// is stored, which is how [`correction_sources`] reads it later.
 fn repair_summary(raw: &str, sources: &[&str], user_sources: &[&str]) -> (String, RepairCounts) {
     let mut counts = RepairCounts::default();
@@ -932,10 +943,12 @@ fn repair_summary(raw: &str, sources: &[&str], user_sources: &[&str]) -> (String
         } else if in_corrections && !trimmed.is_empty() {
             // Only a bullet is a correction: it is all [`correction_sources`]
             // carries, and unquoting can never turn it into a heading.
-            let checked = if trimmed.starts_with('-') {
+            let checked = if !trimmed.starts_with('-') {
+                None
+            } else if trimmed.contains(['"', '“', '”']) {
                 user_quotes_only(&rebuilt, &users)
             } else {
-                None
+                verbatim_user_bullet(&rebuilt, &users)
             };
             let Some(checked) = checked else {
                 counts.dropped_corrections += 1;
@@ -2702,6 +2715,56 @@ Corrections (later user changes):\n- \"No\"\n- \"no way\"";
         assert!(!body.contains("no way"), "a short partial quote is not: {body}");
         assert!(!body.contains("ONYX-4471 ") && !body.contains("1234."), "{body}");
         assert_eq!(counts.masked_identifiers, 2, "{body}");
+        assert_eq!(counts.dropped_corrections, 1);
+    }
+
+    #[test]
+    fn an_unquoted_verbatim_correction_is_quoted_and_carried() {
+        // gemma4:e4b bench: the bullet was the user's exact words without the marks.
+        let middle = [
+            msg("user", "Actually, use port 8080 instead of 8000 for\n  the API"),
+            msg("assistant", "Use port 9000 instead of 8000"),
+            msg("user", "No"),
+        ];
+        let compact = |middle: &[Message], raw: &str| {
+            let users = correction_sources(middle);
+            let users: Vec<&str> = users.iter().map(String::as_str).collect();
+            let texts: Vec<&str> = middle.iter().map(|m| m.text.as_str()).collect();
+            repair_summary(raw, &texts, &users)
+        };
+        let heading = "Corrections (later user changes):\n";
+        let raw = format!(
+            "{heading}- use port 8080  instead of 8000 for the API\n- No.\n- no way\n\
+- Use port 9000 instead of 8000\n- use port 8080 for everything\n\
+- use port 8080 instead of 8000 for the API, as the user said\n\
+- use port 8080 instead of 8000 for the \"API"
+        );
+        let (body, counts) = compact(&middle, &raw);
+        assert_eq!(
+            body,
+            format!("{heading}- \"use port 8080  instead of 8000 for the API\"\n- \"No.\""),
+            "squashed case-insensitive substrings and whole short turns stay, quoted"
+        );
+        // Short partial, assistant-only, paraphrase, narration, stray mark.
+        assert_eq!(counts.dropped_corrections, 5, "{body}");
+        let stored = msg("assistant", &format!("{COMPACT_PREFIX}{body}\n"));
+        let next = [stored, msg("user", "Notes batch 9"), msg("assistant", "OK")];
+        assert_eq!(
+            correction_sources(&next),
+            ["Notes batch 9", "use port 8080  instead of 8000 for the API", "No."]
+        );
+        // The user turns are gone; the carried quotes still ground the same bullets.
+        let (body, counts) = compact(
+            &next,
+            &format!("{heading}- Use port 8080 instead of 8000 for the API\n- No"),
+        );
+        assert_eq!(
+            body,
+            format!("{heading}- \"Use port 8080 instead of 8000 for the API\"\n- \"No\"")
+        );
+        assert_eq!(counts.dropped_corrections, 0, "{body}");
+        let (body, counts) = compact(&next, &format!("{heading}- port 8080 for everything"));
+        assert_eq!(body, format!("{heading}- None"));
         assert_eq!(counts.dropped_corrections, 1);
     }
 
