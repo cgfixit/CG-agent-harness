@@ -82,7 +82,9 @@ in their system prompt. Context is untrusted and reflects current gates.
 `diagnostics.self_knowledge` and `diagnostics.live_state` add the bundled
 self-manual and live status. Excerpts need at least
 `diagnostics.self_manual_min_coverage` (ships 0.75) of a message's content
-words to occur in the manual, so most off-topic turns carry none.
+words to occur in the manual and at least
+`diagnostics.self_manual_min_harness_terms` (ships 1) harness words or
+typed `/commands`, so most off-topic turns carry none.
 Preview is private, `no-store` and local-chat only.
 
 ### 7.3 Runtime skills and Codex development skills

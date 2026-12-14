@@ -1053,8 +1053,8 @@ a RAM index and never persisted. The live block renders in-memory state and
 never keys, masked tails, the sandbox backend or allowlist URLs. Both enter only
 local chat turns and `/prompt`, fenced as untrusted and counted as prompt
 tokens (the live block in the system prompt, excerpts with the new message);
-a message of only stopwords, or of mostly words absent from the manual
-(`self_manual_min_coverage`), selects no excerpt. Cloud chat, `/loop` and
+a message of only stopwords, mostly non-manual words or no harness term
+selects no excerpt (`diagnostics.self_manual_min_*`). Cloud chat, `/loop` and
 `/agent` never receive them, nor does `auditor` receive the live block. Audits hold chunk
 ids, counts and the manual hash, never text. Neither is a model tool.
 

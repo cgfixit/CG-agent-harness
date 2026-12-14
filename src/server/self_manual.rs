@@ -13,6 +13,8 @@ use tantivy::schema::{
 use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{doc, Index, IndexReader, Term};
 
+use std::collections::BTreeSet;
+
 use crate::common::config::AppConfig;
 use crate::common::errors::{HarnessError, Result};
 
@@ -20,6 +22,97 @@ pub const MANUAL: &str = include_str!("../../assets/self/MANUAL.md");
 /// Longest slice of the user message used as a query; terms are clipped to 32.
 const MAX_QUERY_CHARS: usize = 512;
 const CANDIDATES: usize = 16;
+/// Words that mark a message as being about this harness, compared after the
+/// index's `en_stem` stemming. Coverage alone passes short messages made only
+/// of everyday words the manual also uses ("say hello in one short line",
+/// "continue"); one of these is the missing signal. Typed slash commands from
+/// the manual's command reference count too, but only with their slash, so
+/// "help me write" is not `/help`. Everyday words stay out even where the
+/// harness uses them (`write`, `help`, `run`, `code`, `key`, `home`, `line`).
+/// Every entry must occur in the manual (`every_harness_term_occurs_in_the_manual`).
+const HARNESS_TERMS: &[&str] = &[
+    "account",
+    "admin",
+    "administrator",
+    "agent",
+    "agentic",
+    "allowlist",
+    "anthropic",
+    "api",
+    "approval",
+    "approve",
+    "audit",
+    "auditor",
+    "banner",
+    "browse",
+    "browser",
+    "certificate",
+    "cgagentharness",
+    "chat",
+    "clone",
+    "cloud",
+    "compaction",
+    "config",
+    "connector",
+    "console",
+    "credential",
+    "deepagent",
+    "diag",
+    "diagnostics",
+    "excerpt",
+    "fetch",
+    "firecrawl",
+    "gate",
+    "github",
+    "goal",
+    "grok",
+    "harness",
+    "jail",
+    "keychain",
+    "knowledge",
+    "log",
+    "loop",
+    "loopback",
+    "manual",
+    "mcp",
+    "memory",
+    "model",
+    "netconnect",
+    "ollama",
+    "password",
+    "persona",
+    "pinned",
+    "pipeline",
+    "prompt",
+    "provider",
+    "redact",
+    "refused",
+    "reload",
+    "role",
+    "sandbox",
+    "scanner",
+    "search",
+    "session",
+    "shim",
+    "sidecar",
+    "skill",
+    "soul",
+    "spend",
+    "takeover",
+    "tls",
+    "token",
+    "transcript",
+    "upload",
+    "url",
+    "web",
+    "webhook",
+    "workspace",
+    "yaml",
+];
+
+/// Title prefix of the manual chunks whose `` `/name `` entries are commands.
+const COMMAND_CHUNKS: &str = "console: slash-command quick reference";
+
 /// The content words of `message`: no stopwords, single characters or
 /// punctuation, at most 32.
 fn content_terms(message: &str) -> Vec<&str> {
@@ -29,6 +122,58 @@ fn content_terms(message: &str) -> Vec<&str> {
         .filter(|term| !super::retrieval_ranking::is_stopword(term))
         .take(32)
         .collect()
+}
+
+/// The distinct `en_stem` stems of `words`, in first-seen order.
+fn stems(stemmer: &TextAnalyzer, words: &[&str]) -> Vec<String> {
+    let mut stemmer = stemmer.clone();
+    let mut out: Vec<String> = Vec::new();
+    for word in words {
+        let mut stream = stemmer.token_stream(word);
+        while let Some(token) = stream.next() {
+            if !out.contains(&token.text) {
+                out.push(token.text.clone());
+            }
+        }
+    }
+    out
+}
+
+/// `` `/name `` entries of the manual's command reference chunks, lowercase.
+fn documented_commands(chunks: &[Chunk]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for chunk in chunks.iter().filter(|chunk| chunk.title.starts_with(COMMAND_CHUNKS)) {
+        for (at, _) in chunk.text.match_indices("`/") {
+            let name: String = chunk.text[at + 2..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            if name.chars().count() > 1 {
+                out.insert(name.to_ascii_lowercase());
+            }
+        }
+    }
+    out
+}
+
+/// Names typed as `/name` in `message` at the start or after whitespace or an
+/// opening bracket or quote, lowercase. A path such as `a/b` is not a command.
+fn typed_commands(message: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut previous: Option<char> = None;
+    for (at, c) in message.char_indices() {
+        if c == '/' && previous.is_none_or(|p| p.is_whitespace() || "([{`'\"".contains(p)) {
+            let name: String = message[at + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            if !name.is_empty() {
+                out.push(name.to_ascii_lowercase());
+            }
+        }
+        previous = Some(c);
+    }
+    out
 }
 
 /// The Tantivy query for `terms`: each content word quoted, so the text is
@@ -47,6 +192,7 @@ pub struct SelfKnowledgeConfig {
     pub max_chars: usize,
     pub min_score: f32,
     pub min_coverage: f32,
+    pub min_harness_terms: usize,
     pub live_state: bool,
 }
 
@@ -69,12 +215,14 @@ impl SelfKnowledgeConfig {
                 as f32,
         };
         let min_coverage = cfg.f64_in("diagnostics.self_manual_min_coverage", 0.75, 0.0..=1.0)? as f32;
+        let min_harness_terms = cfg.u64_in("diagnostics.self_manual_min_harness_terms", 1, 0..=4)? as usize;
         Ok(Self {
             self_knowledge: cfg.flag_missing_on("diagnostics.self_knowledge")?,
             max_chunks,
             max_chars,
             min_score,
             min_coverage,
+            min_harness_terms,
             live_state: cfg.flag_missing_on("diagnostics.live_state")?,
         })
     }
@@ -116,6 +264,10 @@ pub struct SelfManual {
     index: Index,
     reader: IndexReader,
     stemmer: TextAnalyzer,
+    /// Stems of [`HARNESS_TERMS`].
+    harness_stems: BTreeSet<String>,
+    /// Lowercase names of the documented slash commands, without the slash.
+    commands: BTreeSet<String>,
     f_title: Field,
     f_body: Field,
     f_row: Field,
@@ -147,12 +299,16 @@ impl SelfManual {
             .tokenizers()
             .get("en_stem")
             .ok_or_else(|| HarnessError::new("SELF_MANUAL_INDEX", "could not index the bundled manual"))?;
+        let commands = documented_commands(&chunks);
+        let harness_stems = stems(&stemmer, HARNESS_TERMS).into_iter().collect();
         Ok(Self {
             chunks,
             sha256: crate::common::sha256_hex(manual),
             index,
             reader,
             stemmer,
+            harness_stems,
+            commands,
             f_title,
             f_body,
             f_row,
@@ -164,17 +320,7 @@ impl SelfManual {
     /// question from an off-topic one: a long message collects score from
     /// many incidental words. Its vocabulary can: an off-topic message
     /// carries words the manual never uses.
-    fn covers(&self, searcher: &tantivy::Searcher, terms: &[&str], min_coverage: f32) -> bool {
-        let mut stemmer = self.stemmer.clone();
-        let mut stems: Vec<String> = Vec::new();
-        for term in terms {
-            let mut stream = stemmer.token_stream(term);
-            while let Some(token) = stream.next() {
-                if !stems.contains(&token.text) {
-                    stems.push(token.text.clone());
-                }
-            }
-        }
+    fn covers(&self, searcher: &tantivy::Searcher, stems: &[String], min_coverage: f32) -> bool {
         let known = stems
             .iter()
             .filter(|stem| {
@@ -188,16 +334,39 @@ impl SelfManual {
         known as f32 >= min_coverage * stems.len() as f32
     }
 
+    /// How many distinct harness terms `message` carries: words of
+    /// [`HARNESS_TERMS`] among `stems`, plus documented commands typed with
+    /// their slash. A command name without its slash counts only if it is
+    /// itself a listed word.
+    fn harness_terms(&self, message: &str, stems: &[String]) -> usize {
+        let mut found: BTreeSet<String> = stems
+            .iter()
+            .filter(|stem| self.harness_stems.contains(*stem))
+            .cloned()
+            .collect();
+        let typed: Vec<String> = typed_commands(message)
+            .into_iter()
+            .filter(|name| self.commands.contains(name))
+            .collect();
+        let typed: Vec<&str> = typed.iter().map(String::as_str).collect();
+        found.extend(self::stems(&self.stemmer, &typed));
+        found.len()
+    }
+
     /// The best chunks for `message` above `min_score`, at most `max_chunks`
     /// whole chunks within `max_chars` (a first chunk longer than that is
-    /// clipped). `None` when nothing matches or fewer than `min_coverage` of
-    /// the message's content words occur in the manual.
+    /// clipped). `None` when nothing matches, when fewer than `min_coverage`
+    /// of the message's content words occur in the manual, or when it names
+    /// fewer than `min_harness_terms` harness terms.
     pub fn select(&self, message: &str, cfg: &SelfKnowledgeConfig) -> Option<Selection> {
         let query = crate::common::clip_chars(message.trim(), MAX_QUERY_CHARS);
         let terms = content_terms(&query);
         let expression = content_expression(&terms)?;
         let searcher = self.reader.searcher();
-        if !self.covers(&searcher, &terms, cfg.min_coverage) {
+        let stems = stems(&self.stemmer, &terms);
+        if !self.covers(&searcher, &stems, cfg.min_coverage)
+            || self.harness_terms(&query, &stems) < cfg.min_harness_terms
+        {
             return None;
         }
         let parser = QueryParser::for_index(&self.index, vec![self.f_title, self.f_body]);
@@ -294,15 +463,20 @@ mod tests {
                 shipped.max_chunks,
                 shipped.max_chars,
                 shipped.min_score,
-                shipped.min_coverage
+                shipped.min_coverage,
+                shipped.min_harness_terms
             ),
-            (4, 6000, 0.0, 0.75)
+            (4, 6000, 0.0, 0.75, 1)
         );
         let missing = cfg("{}\n").unwrap();
         assert!(missing.self_knowledge && missing.live_state);
         assert_eq!(
             missing.min_coverage, shipped.min_coverage,
             "a home config without the key gets the gate"
+        );
+        assert_eq!(
+            missing.min_harness_terms, shipped.min_harness_terms,
+            "so does one without this key"
         );
         let off = cfg("diagnostics:\n  self_knowledge: false\n  live_state: false\n").unwrap();
         assert!(!off.self_knowledge && !off.live_state);
@@ -321,6 +495,10 @@ mod tests {
             "diagnostics:\n  self_manual_min_coverage: 1.5\n",
             "diagnostics:\n  self_manual_min_coverage: .nan\n",
             "diagnostics:\n  self_manual_min_coverage: \"0.5\"\n",
+            "diagnostics:\n  self_manual_min_harness_terms: 5\n",
+            "diagnostics:\n  self_manual_min_harness_terms: -1\n",
+            "diagnostics:\n  self_manual_min_harness_terms: 1.5\n",
+            "diagnostics:\n  self_manual_min_harness_terms: \"1\"\n",
             "diagnostics: true\n",
         ] {
             assert!(cfg(bad).is_err(), "{bad}");
@@ -411,6 +589,77 @@ mod tests {
             assert!(manual.select(message, &config).is_some(), "{message}");
         }
         config.min_coverage = 0.0;
-        assert!(manual.select(off_topic[0], &config).is_some(), "0 turns the gate off");
+        config.min_harness_terms = 0;
+        assert!(manual.select(off_topic[0], &config).is_some(), "0 turns both gates off");
+    }
+
+    #[test]
+    fn everyday_messages_name_no_harness_term_and_select_nothing() {
+        let manual = SelfManual::build(MANUAL).unwrap();
+        let mut config = cfg(AppConfig::embedded_default()).unwrap();
+        // Every content word of these occurs in the manual, so coverage
+        // alone passed each of them (the first carried 4 chunks, 2,748 chars).
+        let everyday = [
+            "Say hello in one short line.",
+            "continue",
+            "what time is it",
+            "help me write an email",
+            "write a short note to my boss",
+            "can you help me",
+            "start over",
+        ];
+        for message in everyday {
+            assert!(manual.select(message, &config).is_none(), "{message}");
+        }
+        // A command counts with its slash only.
+        assert!(manual.select("what does /help do", &config).is_some());
+        assert!(manual.select("how do I clear it", &config).is_none());
+        assert!(manual.select("what does /clear do", &config).is_some());
+        for message in [
+            "compaction?",
+            "how do I log in",
+            "what model am I using",
+            "can I use grok",
+        ] {
+            assert!(manual.select(message, &config).is_some(), "{message}");
+        }
+        config.min_harness_terms = 0;
+        assert!(
+            manual.select(everyday[0], &config).is_some(),
+            "0 turns the term gate off"
+        );
+    }
+
+    #[test]
+    fn every_harness_term_occurs_in_the_manual() {
+        let manual = SelfManual::build(MANUAL).unwrap();
+        let searcher = manual.reader.searcher();
+        let mut sorted = HARNESS_TERMS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted, HARNESS_TERMS, "keep HARNESS_TERMS sorted and unique");
+        let absent: Vec<&str> = HARNESS_TERMS
+            .iter()
+            .copied()
+            .filter(|word| {
+                let stem = stems(&manual.stemmer, &[word]);
+                stem.len() != 1 || !manual.covers(&searcher, &stem, 1.0)
+            })
+            .collect();
+        assert!(
+            absent.is_empty(),
+            "not one token or no longer in the manual (drop them or restore the text): {absent:?}"
+        );
+        for name in ["help", "web", "loop", "clear", "prompt", "browse", "diag"] {
+            assert!(manual.commands.contains(name), "/{name}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_typed_with_its_slash_at_a_word_start() {
+        assert_eq!(
+            typed_commands("/WEB allow (`/loop`) and \"/help\" but not a/b, https://x/y or /"),
+            ["web", "loop", "help"]
+        );
     }
 }
