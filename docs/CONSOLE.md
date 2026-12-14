@@ -56,8 +56,8 @@ model's window check) it retries
 past `loop.max_failures` for up to two minutes. Server loops wait up to two
 hours for a busy model. A browser loop turn waits up to five minutes for
 the model speed measurement alone, then runs once or stops. Ordinary chat
-refuses busy immediately, so during a server run it gets `CHAT_BUSY` except
-between turns.
+refuses busy immediately, so it gets `CHAT_BUSY` during server-run
+turns.
 
 #### Search and export session transcripts
 
