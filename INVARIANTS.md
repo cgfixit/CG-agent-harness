@@ -767,14 +767,12 @@ The effective trigger is
 calibrated_tool_definition_tokens)`, capped at 30000 (scaled to an `auto_tune`-verified
 window); that cap, floored with `compaction::reply_reservation` in place of
 `max_tokens`, is the hard limit a compacting turn may still send. Web-enabled chat tightens both
-toward `web.total_tokens - minimal tool result` (the projection carries the reservation and definitions, so every admitted
-prompt fits a round)
+toward `web.total_tokens - minimal tool result` (the projection carries the reservation and definitions)
 and never below their floors; the web dispatcher charges each call's prompt once,
 offers tools only while the prompt, definitions, a minimal result and one reply
 fit, runs a batch only when each result's minimum fits, cuts a result to the
-room left, and returns a failed read to the model as its result (a batch that
-fails entirely ends the tool rounds: the model answers without web evidence
-it does not have, and each failure stays an `ok: false` event). A web turn's
+room left, and returns a failed read as its tool result (a batch that
+fails entirely ends the tool rounds: the model answers without that evidence, and each failure stays an `ok: false` event). A web turn's
 deadline adds a measured tool-round allowance, at most doubling the chat timeout.
 Startup and reload warn below 4096 remaining input tokens. Ollama with explicit `reasoning_effort: "none"` reserves the reply ceiling
 once; anything else reserves it twice in validation, the hard limit and dispatch
@@ -788,12 +786,13 @@ summary intact (else it is unusable), then the newest middle turns clipped to
 an equal share of that budget (800 to 4000 characters each, head and tail kept),
 gaps marked. Ungrounded identifiers become `[unverified]`;
 absence claims and corrections quoting no user turn (quotes under 8 characters
-match whole turns) are dropped, unmatched quotes unquoted; identifiers match whole tokens. The tail is whole exchanges
+match whole turns) are dropped, unmatched quotes unquoted; identifiers match whole tokens.
+Harness-copied user turns follow as JSON lines, newest-first within
+`2 × summary_max_tokens` bytes. The tail is whole exchanges
 within `chat.compact_keep_messages` and `chat.compact_tail_percent` of the
 trigger, at least one; the summary goes as a user-role note ranked below
-exact messages.
-A failed, empty, cut-off, timed-out or aborted summary leaves the session
-unrewritten. An unusable one (empty, cut off, prior summaries too big), or a middle
+exact messages, copied turns included, as records, not requests.
+A failed or aborted summary leaves the session unrewritten. An unusable one (empty, cut off, prior summaries too big), or a middle
 under twice the summary's cost, sends the turn uncompacted within the hard
 limit (audit `chat_compaction_skipped`); other failures refuse it. A new
 message alone must fit the trigger; a compacted prompt above the hard limit is
@@ -804,7 +803,7 @@ user message are preserved, even at `MAX_MESSAGES`. A local chat turn's
 per-message sections (earlier web reads, memory facts, manual and attachment
 excerpts, a staged `/diag` excerpt) are fenced ahead of the new message
 (`prompts::with_turn_context`), counted with it and never stored, so a changed
-excerpt leaves the prompt before the last exchange unchanged; `/loop` turns keep
+excerpt leaves earlier history unchanged; `/loop` turns keep
 them in the system prompt. The audits `chat_session_compacted`, `chat_compaction_skipped`, `chat_prompt_too_large`
 (projected sizes) and `chat_busy` store no bodies.
 
