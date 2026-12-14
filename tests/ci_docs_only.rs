@@ -53,7 +53,13 @@ fn classify(script_path: &Path, paths: &[&str]) -> Output {
     {
         let mut stdin = child.stdin.take().expect("stdin");
         for path in paths {
-            writeln!(stdin, "{path}").expect("write path");
+            // The classifier may refuse (exit 1) before it reads stdin, as an
+            // empty INPUTS list does; its exit code is the assertion, so a
+            // pipe it already closed is not a failure.
+            if let Err(err) = writeln!(stdin, "{path}") {
+                assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe, "write path: {err}");
+                break;
+            }
         }
     }
     child.wait_with_output().expect("wait for ci-docs-only.sh")
