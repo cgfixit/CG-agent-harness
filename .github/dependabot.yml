@@ -36,7 +36,8 @@ updates:
           - "*"
   - package-ecosystem: npm
     # browser/package-lock.json: the /browse sidecar's exact Playwright pin.
-    # docs/Browser-Use.md names that version; move it in the same PR.
+    # docs/Browser-Use.md and check_otel.py's NPM_VERIFIED_PINS name that version:
+    # run scripts/playwright-pin-bump.py on the PR branch before merging.
     directory: /browser
     schedule:
       interval: weekly
