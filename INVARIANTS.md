@@ -784,13 +784,13 @@ The incoming user paste is never compacted. One local-model call
 (`compaction.summary_max_tokens`, seed/fallback 1500/1500, clamped 128–2048, sent as its
 reservation) summarizes within 24000 characters and the calibrated budget: goal
 and first message read-only, the prior `[session-compacted]`
-summary intact (else it is unusable), then the newest middle turns clipped to
+summary intact, then the newest middle turns clipped to
 an equal share of that budget (800 to 4000 characters each, head and tail kept),
-gaps marked. Ungrounded identifiers become `[unverified]`;
-absence claims and corrections quoting no user turn (quotes under 8 characters
-match whole turns) are dropped, unmatched quotes unquoted; identifiers match whole tokens.
-Harness-copied user turns follow as JSON lines, newest first within
-`2 × summary_max_tokens` bytes. The tail is whole exchanges
+gaps marked. Ungrounded identifiers (whole-token match) become `[unverified]`;
+absence claims and corrections quoting no user turn (unmarked verbatim bullets
+count, stored quoted; quotes under 8 characters match whole turns) are dropped,
+unmatched quotes unquoted. Harness-copied user turns follow as JSON lines, newest
+first within `2 × summary_max_tokens` bytes. The tail is whole exchanges
 within `chat.compact_keep_messages` and `chat.compact_tail_percent` of the
 trigger, at least one; the summary goes as a user-role note ranked below
 exact messages, copied turns included, as records, not requests.
