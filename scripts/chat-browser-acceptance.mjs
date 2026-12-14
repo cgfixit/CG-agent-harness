@@ -617,6 +617,7 @@ try {
  assert.match(await fetchAdvice({status:403,fallback:'WEB_FALLBACK_KEY_MISSING'}),/A retry can help once the Firecrawl fallback runs.*WEB_FALLBACK_KEY_MISSING/);
  assert.match(await fetchAdvice({status:503}),/may be temporary/);
  assert.equal(await evaluate('errorCopy({code:"WEB_TIMEOUT"},"").title'),'The web request timed out','a turn or search timeout is not called a slow page');
+ assert.equal(await evaluate('errorCopy({code:"WEB_SEARCH_PROVIDER"},"").title'),'No search provider answered','a keyless or failing search names its cause');
  await send('/help all');
  assert.deepEqual(await evaluate('[...document.querySelectorAll("#stream .msg:last-child .c")].map(node=>node.textContent)'),menu,'help all and the sidebar must expose the same catalog');
  await evaluate('(()=>{const search=document.querySelector("#stream .msg:last-child input[type=search]");search.value="--group";search.dispatchEvent(new Event("input"));})()');

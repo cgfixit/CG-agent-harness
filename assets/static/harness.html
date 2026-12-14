@@ -1325,6 +1325,7 @@ function errorCopy(e, raw) {
   if (code === 'WEB_TIMEOUT') return { title: 'The web request timed out', action: 'Nothing was saved. Retry, or ask for less: a smaller page or a narrower question.' };
   if (code === 'WEB_REDIRECT_REFUSED') return { title: 'The site redirected, and redirects are refused', action: 'Allow and read the final address directly.' };
   if (code === 'WEB_DNS') return { title: "That host name didn't resolve", action: 'Check the exact host; www and apex are different hosts.' };
+  if (code === 'WEB_SEARCH_PROVIDER') return { title: 'No search provider answered', action: 'Nothing was made up. /web status shows the providers and their keys; retry in a moment, or add a key in API Keys.' };
   if (code === 'WEB_SEARCH_QUOTA' || code === 'WEB_SEARCH_DAILY_CAP') return { title: 'The search allowance is used up', action: 'No fallback answered. /web status shows the providers; retry later or add another key in API Keys.' };
   if (code === 'WEB_TOOL_DENIED') return { title: 'The model asked for a web tool this turn does not offer', action: '/goal shows the goal web mode; /goal --web all allows Google search.' };
   if (code === 'CLOUD_CHAT_BUDGET') return { title: 'The cloud chat budget is used up', action: 'Switch to a local model with /model use <tag>, or raise the budget in config.yaml.' };
