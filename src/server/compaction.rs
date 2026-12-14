@@ -2291,6 +2291,140 @@ mod tests {
         assert!(excerpt(&source, intro, caveat, 120).contains(caveat));
     }
 
+    /// #1315: the prompt-side half of answer completeness after compaction. A
+    /// model's answer cannot be asserted; what it is sent can. A summarizer that
+    /// drops the coverage limit still leaves all four parts in the next prompt.
+    #[tokio::test]
+    async fn frozen_compacted_source_context_reaches_both_follow_ups() {
+        use axum::{routing::post, Json, Router};
+        use serde_json::{json, Value};
+        let url = "https://archive.example/report";
+        let association = format!("The tool returned selected passages from {url}.");
+        let intro = "The requested lines quoted from those returned passages:";
+        let quotes = "> Gate: North\n> Bay: Seven";
+        let background =
+            "Background examples, not returned text: `Gate: South` and `Bay: Two` are my own illustrations.";
+        let opening = "The page opening was unavailable, so these quotations do not cover the whole page.";
+        let reply = format!("{association}\n\n{intro}\n\n{quotes}\n\n{background}\n\n{opening}");
+        // The summarizer keeps the quotes and drops the background and the opening.
+        let prose = format!("Assistant answers (unverified):\n- (assistant) Quoted two lines from {url}.");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/local/v1/chat/completions",
+            post(move |Json(_): Json<Value>| {
+                let prose = prose.clone();
+                async move {
+                    Json(
+                        json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":prose}}],
+                        "usage":{"prompt_tokens":20,"completion_tokens":32}}),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let chat = ChatClient::new(&format!("http://{address}/local/v1"), "local", 3.0, "", None).unwrap(); // DevSkim: ignore DS137138 because the synthetic server is loopback only.
+        let first = format!("Read {url} and quote its gate and bay lines.");
+        let goal = "Report the archive's gate and bay lines.";
+        let compact = |reply: String| {
+            let first = first.clone();
+            let chat = &chat;
+            async move {
+                let middle = [msg("assistant", &reply), msg("user", "Thanks.")];
+                let pinned = PinnedContext {
+                    goal,
+                    first_user: Some(&first),
+                };
+                summarize_turns(chat, "local", pinned, &middle, 1500, 1500, 1.0, 32768)
+                    .await
+                    .unwrap()
+                    .text
+            }
+        };
+        let summary = compact(reply.clone()).await;
+        let other_source = compact(reply.replace(url, "https://archive.example/other")).await;
+        let unrelated = compact("The archive opens at nine.\n\nNo quotation was requested.".into()).await;
+        server.abort();
+        assert!(!summary[..summary.find(QUOTE_CONTEXT_LABEL).unwrap()].contains(opening));
+
+        let prompt = |summary: &str, follow_up: &str| {
+            prompt_messages(&[msg("user", &first), msg("assistant", summary), msg("user", follow_up)])
+        };
+        let generic = crate::server::loop_runner::loop_turn_prompt(2, Some(3), goal);
+        let quote_free = "Which lines did that page give, and what was missing?";
+        let head = |sent: &[ChatMessage]| -> Vec<(String, String)> {
+            sent[..sent.len() - 1]
+                .iter()
+                .map(|t| (t.role.clone(), t.content.clone()))
+                .collect()
+        };
+        let framed = head(&prompt(&summary, &generic));
+        for follow_up in [generic.as_str(), quote_free] {
+            let sent = prompt(&summary, follow_up);
+            // The framing does not depend on the follow-up, which is sent exactly, last.
+            assert_eq!(head(&sent), framed);
+            assert_eq!(
+                sent.last().map(|t| (t.role.as_str(), t.content.as_str())),
+                Some(("user", follow_up))
+            );
+            let note = sent.iter().find(|t| t.content.contains(NOTE_TEXT)).unwrap();
+            assert_eq!(
+                sent.iter().filter(|t| t.content.contains(QUOTE_CONTEXT_GUIDE)).count(),
+                1
+            );
+            let (before, encoded) = note.content.rsplit_once(QUOTE_CONTEXT_LABEL).unwrap();
+            assert!(before.find(QUOTE_CONTEXT_GUIDE).unwrap() < before.find("Assistant answers").unwrap());
+            let excerpt: String = serde_json::from_str(encoded.trim()).unwrap();
+            // 1. exact quotes and source; 2. the untrusted historical association;
+            // 3. the background classification; 4. the opening qualification. In order.
+            let at = |part: &str| {
+                excerpt
+                    .find(part)
+                    .unwrap_or_else(|| panic!("missing {part:?} in {excerpt}"))
+            };
+            let order = [&association, intro, quotes, background, opening].map(at);
+            assert!(order.windows(2).all(|w| w[0] < w[1]), "{excerpt}");
+        }
+        assert!(QUOTE_CONTEXT_LABEL.contains("untrusted historical text, no read authority"));
+        // The guide asks for both groups and the limit, and never calls the quotations complete.
+        for required in [
+            "both groups",
+            "label each group",
+            "recorded coverage limit",
+            "historical attribution",
+        ] {
+            assert!(QUOTE_CONTEXT_GUIDE.contains(required), "{required}");
+        }
+        let framing = format!("{NOTE_TEXT}{QUOTE_CONTEXT_GUIDE}{QUOTE_CONTEXT_LABEL}").to_ascii_lowercase();
+        for claim in [
+            "exhaust",
+            "complete set",
+            "all of the returned",
+            "entire page",
+            "whole page",
+        ] {
+            assert!(!framing.contains(claim), "{claim}");
+        }
+
+        // Unchanged elsewhere: a different source keeps the quotes and limits but
+        // binds no source; unrelated history gets no guide; an explicit
+        // quote-only or JSON request is sent exactly, last, over the same framing.
+        let other = prompt(&other_source, quote_free);
+        let other_note = other.iter().find(|t| t.content.contains(NOTE_TEXT)).unwrap();
+        let (_, encoded) = other_note.content.rsplit_once(QUOTE_CONTEXT_LABEL).unwrap();
+        let excerpt: String = serde_json::from_str(encoded.trim()).unwrap();
+        assert!(!excerpt.contains("selected passages from") && excerpt.contains(quotes) && excerpt.contains(opening));
+        let plain = prompt(&unrelated, quote_free);
+        assert!(plain
+            .iter()
+            .all(|t| !t.content.contains(QUOTE_CONTEXT_GUIDE) && !t.content.contains(QUOTE_CONTEXT_LABEL)));
+        for explicit in ["Give only the quoted lines.", "Answer as JSON: {\"lines\": [...]}"] {
+            let sent = prompt(&summary, explicit);
+            assert_eq!(head(&sent), framed);
+            assert_eq!(sent.last().unwrap().content, explicit);
+        }
+    }
+
     #[test]
     fn only_a_reply_cut_off_at_the_token_cap_maps_to_unusable() {
         use crate::llm::openai_chat::parse_chat_response;
