@@ -301,6 +301,31 @@ pub(super) fn prompt_passages(evidence: &[Passage], stale_seconds: u64) -> Vec<V
         .collect()
 }
 
+/// The span of `text` that `quote` names when each run of whitespace in both
+/// reads as one space (#1346, operator decision 3: a line break the model
+/// turned into a space, or the reverse). Every other character still matches
+/// exactly, and the span starts and ends on a non-space character.
+fn whitespace_span<'a>(text: &'a str, quote: &str) -> Option<&'a str> {
+    let want: Vec<char> = quote.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    if want.is_empty() {
+        return None;
+    }
+    // Each folded character with the byte range it covers in `text`.
+    let mut folded: Vec<(char, usize, usize)> = Vec::new();
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        match folded.last_mut() {
+            Some((' ', _, run_end)) if c.is_whitespace() => *run_end = end,
+            _ if c.is_whitespace() => folded.push((' ', at, end)),
+            _ => folded.push((c, at, end)),
+        }
+    }
+    folded
+        .windows(want.len())
+        .find(|window| window.iter().map(|(c, ..)| *c).eq(want.iter().copied()))
+        .map(|window| &text[window[0].1..window[window.len() - 1].2])
+}
+
 /// The passage a citation names: its full id, or the prompt's short id written
 /// as `S3`, `s3`, `[S3]` or `3`.
 fn cited<'a>(evidence: &'a [Passage], id: &str) -> Option<&'a Passage> {
@@ -416,7 +441,13 @@ impl Answer {
                 return Err("quote_too_long");
             }
             if !source.text.contains(&citation.quote) {
-                return Err("quote_not_verbatim");
+                // Only whitespace may differ; the passage's own span is kept,
+                // so every delivered quote stays an exact substring.
+                let span = whitespace_span(&source.text, &citation.quote).ok_or("quote_not_verbatim")?;
+                if span.chars().count() > QUOTE_MAX_CHARS {
+                    return Err("quote_too_long");
+                }
+                citation.quote = span.to_string();
             }
             citation.id = source.id.clone();
             sources.insert(&source.source_id);
@@ -848,6 +879,8 @@ async fn run_with(
     let mut evidence = Vec::new();
     let mut coverage = Coverage::default();
     let mut answer = Answer::default();
+    // One fixed code per claim or limitation the citation checks dropped.
+    let mut drop_reasons: Vec<&'static str> = Vec::new();
     // Two deadlines: `research_seconds` bounds discovery and planning, and
     // `synthesis_seconds` starts only when they finish, so a slow local model's
     // answer is not cut off by time the crawl already spent.
@@ -993,8 +1026,11 @@ async fn run_with(
                         &mut usage,
                     )
                     .await
-                    .and_then(|s| Answer::parse(&s, &evidence))
-                    {
+                    .and_then(|s| {
+                        let (parsed, reasons) = Answer::parse_with_reasons(&s, &evidence);
+                        drop_reasons = reasons;
+                        parsed
+                    }) {
                         Ok((a, dropped)) => {
                             answer = a;
                             if dropped > 0 {
@@ -1027,10 +1063,12 @@ async fn run_with(
         Ok(Err(e)) => {
             warnings.push(e.code);
             answer = Answer::default();
+            drop_reasons.clear();
         }
         Err(code) => {
             warnings.push(code.into());
             answer = Answer::default();
+            drop_reasons.clear();
         }
     }
     // Reading, hashing and parsing the whole cache (16 MiB at the default cap)
@@ -1048,6 +1086,7 @@ async fn run_with(
         // No text derived from a revoked source is delivered, including synthesis.
         evidence.clear();
         answer = Answer::default();
+        drop_reasons.clear();
         queries = vec![question.into()];
         warnings.push("WEB_POLICY_CHANGED".into());
     }
@@ -1064,7 +1103,7 @@ async fn run_with(
         json!({"question":question,"group":group,"model":model,"scope":"request","answer":answer,"passages":evidence,
         "queries":queries,"coverage":coverage,"stale_passages":stale,"cache_errors":cache_errors,
         "usage":{"calls":usage,"total_tokens":spent(&usage),"contains_estimates":estimated,"estimate_method":"UTF-8 bytes / 4 + message overhead; incomplete output reserved at requested maximum"},
-        "warnings":warnings,"complete":false,"elapsed_ms":start.elapsed().as_millis(),
+        "warnings":warnings,"drop_reasons":drop_reasons,"complete":false,"elapsed_ms":start.elapsed().as_millis(),
         "citation_validation":"IDs and exact quotes checked; semantic support still requires judgment"}),
     )
 }
@@ -1206,6 +1245,57 @@ mod tests {
         assert_eq!(reasons, ["quote_too_long"]);
     }
 
+    /// #1346 decision 3: a quote whose only difference is whitespace (a line
+    /// break read as a space, or doubled spaces) is kept as the passage's own
+    /// span. A changed letter or hyphen is still dropped, and so is a span
+    /// whose whitespace runs push it past the quote limit.
+    #[test]
+    fn a_quote_that_differs_only_in_whitespace_keeps_the_passages_own_span() {
+        let passage = |text: &str| Passage {
+            id: "id".into(),
+            source_id: "source".into(),
+            url: "https://example.com/".into(),
+            title: "".into(),
+            heading: "".into(),
+            text: text.into(),
+            start: 0,
+            end: text.len(),
+            fetched_at: 0.0,
+            content_hash: "hash".into(),
+            original_sha256: None,
+            groups: vec![],
+            score: 1.0,
+        };
+        let p = passage("Results show prompt-\nbased  tuning\tworks only on small models.");
+        let claim = |quote: &str| json!({"text":"A claim.","citations":[{"id":"S1","quote":quote}]});
+        let answer = json!({"supported":[
+            claim("prompt- based tuning works only"),
+            claim(" tuning works only on small models. "),
+            claim("promptbased tuning works"),
+            claim("prompt-based tuning works"),
+            claim("tuning works only on large models"),
+        ]});
+        let (parsed, reasons) = Answer::parse_with_reasons(&answer.to_string(), std::slice::from_ref(&p));
+        let (parsed, dropped) = parsed.unwrap();
+        let quotes: Vec<&str> = parsed.supported.iter().map(|c| c.citations[0].quote.as_str()).collect();
+        assert_eq!(
+            quotes,
+            [
+                "prompt-\nbased  tuning\tworks only",
+                "tuning\tworks only on small models."
+            ]
+        );
+        assert!(quotes.iter().all(|q| p.text.contains(q)), "{quotes:?}");
+        assert_eq!(dropped, 3);
+        assert_eq!(reasons, ["quote_not_verbatim"; 3]);
+
+        let spaced = passage(&format!("start{}end", " ".repeat(QUOTE_MAX_CHARS)));
+        let answer = json!({"supported":[claim("start end"), claim("start")]});
+        let (parsed, reasons) = Answer::parse_with_reasons(&answer.to_string(), std::slice::from_ref(&spaced));
+        assert_eq!(parsed.unwrap().1, 1);
+        assert_eq!(reasons, ["quote_too_long"]);
+    }
+
     #[test]
     fn schemas_refuse_privileged_fields_and_invented_or_mismatched_citations() {
         assert!(Plan::parse(r#"{"queries":["a","b"],"gaps":[]}"#, 1).is_err());
@@ -1227,15 +1317,19 @@ mod tests {
         };
         let mut answer = json!({"supported":[{"text":"Three retries.","citations":[{"id":"id","quote":"Retry count is three."}]}],"conflicts":[],"inferences":[],"missing":[]});
         assert!(Answer::parse(&answer.to_string(), std::slice::from_ref(&p)).is_ok());
-        for quote in [
-            "Retry count...three.",
-            "Retry  count is three.",
-            "Retry count is\nthree.",
-        ] {
+        answer["supported"][0]["citations"][0]["quote"] = json!("Retry count...three.");
+        assert!(
+            Answer::parse(&answer.to_string(), std::slice::from_ref(&p)).is_err(),
+            "quotes must remain verbatim apart from whitespace"
+        );
+        // #1346 decision 3: whitespace runs compare as one space, and the
+        // passage's own text is what the answer keeps.
+        for quote in ["Retry  count is three.", "Retry count is\nthree."] {
             answer["supported"][0]["citations"][0]["quote"] = json!(quote);
-            assert!(
-                Answer::parse(&answer.to_string(), std::slice::from_ref(&p)).is_err(),
-                "quotes must remain verbatim: {quote}"
+            let (kept, _) = Answer::parse(&answer.to_string(), std::slice::from_ref(&p)).unwrap();
+            assert_eq!(
+                kept.supported[0].citations[0].quote, "Retry count is three.",
+                "{quote:?}"
             );
         }
         answer["supported"][0]["citations"][0]["quote"] = json!("Retry count is nine.");
