@@ -642,6 +642,7 @@ diagnostics:
   self_manual_max_chars: 6000 # 512–16000 injected characters per turn
   self_manual_min_score: 0.0 # finite, >= 0; Tantivy score floor, 0 keeps every hit that passes coverage
   self_manual_min_coverage: 0.75 # 0–1 share of a message's content words found in the manual; 0 turns it off
+  self_manual_min_harness_terms: 1 # 0–4 distinct harness words or /commands a message must name; 0 turns it off
   live_state: true
 
 # Account-private structured facts, governed proposals, and optional episodes.

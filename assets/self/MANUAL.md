@@ -500,6 +500,7 @@ Bounds and failures: Request, response, rate, concurrency and deadline bounds ar
   - diagnostics.self_manual_max_chars: 512–16000 injected characters per turn
   - diagnostics.self_manual_min_score: finite, >= 0; Tantivy score floor, 0 keeps every hit that passes coverage
   - diagnostics.self_manual_min_coverage: 0–1 share of a message's content words found in the manual; 0 turns it off
+  - diagnostics.self_manual_min_harness_terms: 0–4 distinct harness words or /commands a message must name; 0 turns it off
   - diagnostics.live_state
 
 ## config: sections and keys (values omitted) (part 11)
