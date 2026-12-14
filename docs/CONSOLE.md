@@ -47,7 +47,7 @@ a minute); if the browser resumes after that, the loop stops.
 
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist run state under `loops/` and recheck the owner per turn;
-restart does not resume them. Attachment and manual loops run in the
+restart does not resume them, and the next start marks their records `failed`. Attachment and manual loops run in the
 browser. Each turn has its own `web.run_limits` counters. Loops wait out a
 bounded rate-limit delay. A server run's failed turn retries after a
 doubling pause; while the model server is down (refused or reset
@@ -56,7 +56,8 @@ model's window check) it retries
 past `loop.max_failures` for up to two minutes. Server loops wait up to two
 hours for a busy model. A browser loop turn waits up to five minutes for
 the model speed measurement alone, then runs once or stops. Ordinary chat
-refuses busy immediately.
+refuses busy immediately, so it gets `CHAT_BUSY` during server-run
+turns.
 
 #### Search and export session transcripts
 

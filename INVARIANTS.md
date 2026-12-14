@@ -732,8 +732,8 @@ warn and audit `loop_budgets_unlimited`; unchanged or finite reloads do not.
 configured `web.run_limits` cap schedules one final server-run turn with web
 tools withdrawn and only still-authorized evidence restored. Its reason names
 the spent web limit. Turn/token caps, cancellation and authority still apply.
-Runs live in process memory: a restart ends them without resuming, and
-`loops/<run_id>.json` is a record, not a resume point. Audits hold start and
+Runs live in process memory: a restart ends them, and the next
+start rewrites a `loops/<run_id>.json` record left `running` to `failed`. Audits hold start and
 finish metadata, never replies.
 
 - Locked by: `tests/loop_runner.rs` (`runs_are_owner_bound_and_end_when_the_account_is_disabled`,

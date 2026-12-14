@@ -335,9 +335,13 @@ pub struct LoopStats {
     pub last_reply_preview: String,
 }
 
+/// The reason a record left `running` by an earlier process gets at startup.
+pub const LOOP_RESTART_REASON: &str = "server restarted; loops do not resume";
+
 /// One server-side `/loop` run. Persisted to `$CGAGENTHARNESS_HOME/loops/<run_id>.json`
 /// after every turn so a run's progress survives a restart (a running run does
-/// not resume; the file is the operator's record).
+/// not resume; the file is the operator's record, and startup marks one an
+/// earlier process left `running` as `failed`).
 #[derive(Debug, Clone, Serialize)]
 pub struct LoopRun {
     pub run_id: String,
@@ -529,6 +533,13 @@ impl LoopManager {
             tracing::info!(
                 tightened,
                 "loop run records written before they were owner-only are now 0600"
+            );
+        }
+        let ended = fail_records_left_running(&dir);
+        if ended > 0 {
+            tracing::info!(
+                ended,
+                "loop run records an earlier process left running now read failed"
             );
         }
         Self {
@@ -728,6 +739,56 @@ fn make_records_owner_only(dir: &std::path::Path) -> usize {
         }
         tightened
     }
+}
+
+/// Runs live in this process's memory, and the server holds the home lock
+/// before it builds a `LoopManager`, so a record that still reads `running`
+/// here belongs to a process that has exited. It is rewritten `failed` with
+/// [`LOOP_RESTART_REASON`], keeping any reason it had as `last:`. Returns how
+/// many records changed.
+fn fail_records_left_running(dir: &std::path::Path) -> usize {
+    // A record is a few KiB (goals stop at 2,000 characters); a larger file is
+    // not one a loop run wrote.
+    const RECORD_MAX_BYTES: u64 = 1 << 20;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut ended = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= RECORD_MAX_BYTES) {
+            continue;
+        }
+        let Some(mut record) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            continue;
+        };
+        if record["state"] != LoopRunState::Running.as_str() {
+            continue;
+        }
+        let reason = match record["reason"].as_str().unwrap_or_default() {
+            "" => LOOP_RESTART_REASON.to_string(),
+            last => format!("{LOOP_RESTART_REASON} (last: {last})"),
+        };
+        record["state"] = json!(LoopRunState::Failed.as_str());
+        record["reason"] = json!(reason);
+        let Ok(text) = serde_json::to_string_pretty(&record) else {
+            continue;
+        };
+        match crate::common::atomic::write_atomic(&path, text.as_bytes(), Some(0o600)) {
+            Ok(()) => ended += 1,
+            Err(e) => tracing::warn!(error = %e.message, "a loop run record left running could not be marked failed"),
+        }
+    }
+    ended
 }
 
 fn persist_blocking(dir: &std::path::Path, run: &LoopRun) {
@@ -1166,6 +1227,68 @@ mod tests {
         assert_eq!((mode(&dir), mode(&old), mode(&private)), (0o700, 0o600, 0o600));
         assert_eq!(mode(&outside), 0o644, "a link's target is never changed");
         assert_eq!(make_records_owner_only(&home.path().join("missing")), 0);
+    }
+
+    /// A restart ends every run, so a record an earlier process left `running`
+    /// reads `failed` once the next server starts (#1225), keeping its other
+    /// fields and its last reason. Finished, torn, non-record and linked files
+    /// are left as they are.
+    #[test]
+    fn startup_fails_records_an_earlier_process_left_running() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("loops");
+        std::fs::create_dir(&dir).unwrap();
+        let record = |state: &str, reason: &str| {
+            json!({"run_id": "r1", "session_id": "s1", "goal": "ship it", "state": state,
+                   "reason": reason, "stats": {"turns_completed": 3}})
+        };
+        let write = |name: &str, value: &Value| std::fs::write(dir.join(name), value.to_string()).unwrap();
+        write("quiet.json", &record("running", ""));
+        write("retrying.json", &record("running", "turn 4 failed: WEB_TIMEOUT (slow)"));
+        write("done.json", &record("done", "model reported GOAL_DONE (unverified)"));
+        write("not-a-record.txt", &record("running", ""));
+        std::fs::write(dir.join("torn.json"), r#"{"state": "running""#).unwrap();
+        let outside = home.path().join("outside.json");
+        std::fs::write(&outside, record("running", "").to_string()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, dir.join("link.json")).unwrap();
+
+        let _ = LoopManager::new(home.path());
+
+        let read =
+            |path: &std::path::Path| serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut ended = record("failed", LOOP_RESTART_REASON);
+        assert_eq!(read(&dir.join("quiet.json")), ended);
+        ended["reason"] = json!(format!(
+            "{LOOP_RESTART_REASON} (last: turn 4 failed: WEB_TIMEOUT (slow))"
+        ));
+        assert_eq!(read(&dir.join("retrying.json")), ended);
+        assert_eq!(
+            read(&dir.join("done.json")),
+            record("done", "model reported GOAL_DONE (unverified)")
+        );
+        assert_eq!(read(&dir.join("not-a-record.txt")), record("running", ""));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("torn.json")).unwrap(),
+            r#"{"state": "running""#
+        );
+        assert_eq!(
+            read(&outside),
+            record("running", ""),
+            "a link's target is never changed"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("quiet.json")).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "a rewritten record stays owner-only");
+        }
+        assert_eq!(
+            fail_records_left_running(&dir),
+            0,
+            "a second start finds nothing left running"
+        );
+        assert_eq!(fail_records_left_running(&home.path().join("missing")), 0);
     }
 
     /// A failed turn's retry waits the cooldown doubled per consecutive
