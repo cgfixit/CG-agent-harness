@@ -746,8 +746,49 @@ fn make_records_owner_only(dir: &std::path::Path) -> usize {
 /// here belongs to a process that has exited. It is rewritten `failed` with
 /// [`LOOP_RESTART_REASON`], keeping any reason it had as `last:`. Returns how
 /// many records changed.
-fn fail_records_left_running(_dir: &std::path::Path) -> usize {
-    0
+fn fail_records_left_running(dir: &std::path::Path) -> usize {
+    // A record is a few KiB (goals stop at 2,000 characters); a larger file is
+    // not one a loop run wrote.
+    const RECORD_MAX_BYTES: u64 = 1 << 20;
+    if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut ended = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= RECORD_MAX_BYTES) {
+            continue;
+        }
+        let Some(mut record) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            continue;
+        };
+        if record["state"] != LoopRunState::Running.as_str() {
+            continue;
+        }
+        let reason = match record["reason"].as_str().unwrap_or_default() {
+            "" => LOOP_RESTART_REASON.to_string(),
+            last => format!("{LOOP_RESTART_REASON} (last: {last})"),
+        };
+        record["state"] = json!(LoopRunState::Failed.as_str());
+        record["reason"] = json!(reason);
+        let Ok(text) = serde_json::to_string_pretty(&record) else {
+            continue;
+        };
+        match crate::common::atomic::write_atomic(&path, text.as_bytes(), Some(0o600)) {
+            Ok(()) => ended += 1,
+            Err(e) => tracing::warn!(error = %e.message, "a loop run record left running could not be marked failed"),
+        }
+    }
+    ended
 }
 
 fn persist_blocking(dir: &std::path::Path, run: &LoopRun) {
