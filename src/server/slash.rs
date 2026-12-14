@@ -358,6 +358,20 @@ fn parse_slash_primary(line: &str) -> SlashParse {
             &[("memory", 50), ("memory facts", 45), ("help memory", 40)],
         );
     }
+    // #1346 decision 2: a mistyped web flag at the start of /goal or /loop
+    // is read as the canonical pair and echoed, not refused or kept as text.
+    // Filler is judged on the words as typed: the flag rewrite is not filler.
+    let filler_stripped = filler_was_stripped(after_cmd, sub.as_deref(), &args);
+    let mut args = args;
+    let mut flag_notice = None;
+    if matches!((cmd, sub.as_deref()), ("goal", None) | ("loop", None | Some("auto"))) {
+        if let Some((mode, read)) = read_web_flag(&args) {
+            if args[..read] != ["--web", mode] {
+                flag_notice = Some(format!("read {} as --web {mode}", args[..read].join(" ")));
+            }
+            args.splice(..read, ["--web", mode]);
+        }
+    }
     if let Some(notice) = mutation_argument_refusal(cmd, sub.as_deref(), &args) {
         return suggest_only(notice, &[("help", 100)]);
     }
@@ -371,7 +385,7 @@ fn parse_slash_primary(line: &str) -> SlashParse {
     };
     let fuzzy = aliased
         || sub_fuzzy
-        || filler_was_stripped(after_cmd, sub.as_deref(), &args)
+        || filler_stripped
         || (cmd == "memory" && sub.as_deref() == Some("consolidate") && rest != args.join(" "));
     let confidence = if !fuzzy && cmd_score == 100 {
         100
@@ -402,7 +416,7 @@ fn parse_slash_primary(line: &str) -> SlashParse {
     } else {
         None
     };
-    let mut notice = web.as_ref().and_then(|w| w.notice.clone());
+    let mut notice = web.as_ref().and_then(|w| w.notice.clone()).or(flag_notice);
     if cmd == "memory" && sub.as_deref() == Some("consolidate") && rest.is_empty() {
         notice = Some(
             "consolidate needs selected episode ids or the Memory panel; no ids were taken from filler text".into(),
@@ -459,7 +473,7 @@ fn parse_slash_primary(line: &str) -> SlashParse {
 /// against this set and dropped on a hit. `net` itself is excluded because
 /// this registry owns that root.
 pub fn preexisting_slash_names() -> std::collections::BTreeSet<&'static str> {
-    const EARLIER_ALIASES: &[&str] = &["cmds", "commands", "mem", "persona", "diagnostics", "logs"];
+    const EARLIER_ALIASES: &[&str] = &["cmds", "commands", "mem", "persona", "diagnostics", "logs", "browser"];
     let mut names = std::collections::BTreeSet::new();
     for name in COMMANDS {
         if *name != "net" {
@@ -512,6 +526,8 @@ fn resolve_command(cmd: &str) -> (Option<&'static str>, bool, u8) {
         "cmds" | "commands" => (Some("help"), true, 80),
         "mem" => (Some("memory"), true, 80),
         "persona" => (Some("soul"), true, 70),
+        // The operator's own spelling (#1346): an exact name, not a guess.
+        "browser" => (Some("browse"), false, 100),
         _ => (None, false, 0),
     }
 }
@@ -769,6 +785,69 @@ fn mutation_argument_refusal(cmd: &str, sub: Option<&str>, args: &[&str]) -> Opt
         return Some("help, dry-run or confirm flags are not an approval reason; command not dispatched — use /help");
     }
     None
+}
+
+/// The goal web modes and the words read as each (#1346 decision 2).
+const WEB_MODES: &[(&str, &[&str])] = &[
+    ("off", &["off", "none"]),
+    ("fetch", &["fetch", "read", "pages"]),
+    ("all", &["all", "on", "search"]),
+];
+
+/// Reads a mistyped `--web <mode>` at the start of /goal or /loop words
+/// (#1346 decision 2): any letter case; one or more dashes of any kind; `=`,
+/// `-`, `_` or nothing between flag and mode (`--web=all`, `--web-all`,
+/// `--weball`); `allow` or `mode` before the mode (`--web-allow-all`); a mode
+/// synonym from [`WEB_MODES`]; a flag up to two edits from `web` and a mode one
+/// edit from a mode (two from `fetch`). A bare `web` needs an exact mode, so
+/// goal text such as "web design" stays text. Returns the mode and how many
+/// words were read, or None.
+fn read_web_flag(args: &[&str]) -> Option<(&'static str, usize)> {
+    let first = args.first()?;
+    let body = first.trim_start_matches(['-', '\u{2013}', '\u{2014}']);
+    if body.len() == first.len() {
+        let mode = args.get(1)?;
+        return first
+            .eq_ignore_ascii_case("web")
+            .then(|| WEB_MODES.iter().find(|(m, _)| m.eq_ignore_ascii_case(mode)))
+            .flatten()
+            .map(|(m, _)| (*m, 2));
+    }
+    let body = body.to_lowercase().replace('_', "-");
+    let (name, inline) = match body.split_once(['=', '-']) {
+        Some((name, value)) => (name.to_string(), value.to_string()),
+        None if body.len() > 3 && body.starts_with("web") => ("web".to_string(), body[3..].to_string()),
+        None => (body, String::new()),
+    };
+    if name.chars().count() < 2 || edit_distance(&name, "web") > 2 {
+        return None;
+    }
+    let inline: Vec<&str> = inline
+        .split(['=', '-'])
+        .filter(|part| !part.is_empty() && !matches!(*part, "allow" | "mode"))
+        .collect();
+    match inline.as_slice() {
+        [] => Some((web_mode(args.get(1)?)?, 2)),
+        [mode] => Some((web_mode(mode)?, 1)),
+        _ => None,
+    }
+}
+
+/// A mode word, a synonym, or the one mode it is a near miss of.
+fn web_mode(word: &str) -> Option<&'static str> {
+    let word = word.to_lowercase();
+    if let Some((mode, _)) = WEB_MODES.iter().find(|(_, words)| words.contains(&word.as_str())) {
+        return Some(mode);
+    }
+    let near: Vec<&'static str> = WEB_MODES
+        .iter()
+        .map(|(mode, _)| *mode)
+        .filter(|mode| edit_distance(&word, mode) <= if mode.len() > 3 { 2 } else { 1 })
+        .collect();
+    match near.as_slice() {
+        [mode] => Some(mode),
+        _ => None,
+    }
 }
 
 /// The `/loop` tail after an optional `auto` subcommand. `auto` may also follow
@@ -1075,7 +1154,6 @@ mod tests {
             "/loop auto auto",
             "/loop auto 2 --help",
             "/loop 2 --web all find hvac",
-            "/loop --web=all find hvac",
             "/loop auto auto find hvac",
         ] {
             assert!(!parse_line(line).dispatch, "{line}");
@@ -1123,10 +1201,9 @@ mod tests {
             "{p:?}"
         );
         for line in [
-            "/goal --web=all find hvac",
-            "/goal -web all find hvac",
             "/goal --web bogus find hvac",
-            "/goal web all find hvac",
+            "/goal --web=bogus find hvac",
+            "/goal --web",
         ] {
             assert!(!parse_line(line).dispatch, "{line}");
         }
@@ -1147,6 +1224,78 @@ mod tests {
         let p = parse_line("/model qwen3:8b");
         assert!(!p.dispatch && p.suggestions[0].line == "/model use qwen3:8b", "{p:?}");
         assert_eq!(parse_line("/model HELP").canonical.as_deref(), Some("/help model"));
+    }
+
+    /// #1346 decision 2: a mistyped goal or loop web flag is read as the
+    /// canonical `--web <mode>` and echoed, and dispatches; a word that is no
+    /// web mode is still refused, and goal text stays text.
+    #[test]
+    fn a_mistyped_web_flag_is_read_as_the_canonical_one_and_echoed() {
+        for (line, canonical) in [
+            ("/goal --web=all find hvac", "/goal --web all find hvac"),
+            ("/goal -web all find hvac", "/goal --web all find hvac"),
+            ("/goal \u{2014}web all find hvac", "/goal --web all find hvac"),
+            ("/goal --WEB ALL find hvac", "/goal --web all find hvac"),
+            ("/goal --web-all find hvac", "/goal --web all find hvac"),
+            ("/goal --web_all find hvac", "/goal --web all find hvac"),
+            ("/goal --weball find hvac", "/goal --web all find hvac"),
+            ("/goal --web-allow-all find hvac", "/goal --web all find hvac"),
+            ("/goal -web-allow-all find hvac", "/goal --web all find hvac"),
+            ("/goal --web-mode=fetch find hvac", "/goal --web fetch find hvac"),
+            ("/goal --web on find hvac", "/goal --web all find hvac"),
+            ("/goal --web search find hvac", "/goal --web all find hvac"),
+            ("/goal --wbe al find hvac", "/goal --web all find hvac"),
+            ("/goal --wb fech find hvac", "/goal --web fetch find hvac"),
+            ("/goal --web of find hvac", "/goal --web off find hvac"),
+            ("/goal web all find hvac", "/goal --web all find hvac"),
+            ("/goal Web Fetch find hvac", "/goal --web fetch find hvac"),
+            ("/goal --web=off", "/goal --web off"),
+            ("/loop --web=all find hvac", "/loop --web all find hvac"),
+            ("/loop -web fetch 3", "/loop --web fetch 3"),
+            (
+                "/loop auto --web-allow-all 2 compare vendors",
+                "/loop auto --web all 2 compare vendors",
+            ),
+            ("/loop --Web=Off auto", "/loop --web off auto"),
+        ] {
+            let p = parse_line(line);
+            assert!(p.dispatch, "{line}: {p:?}");
+            assert_eq!(p.canonical.as_deref(), Some(canonical), "{line}");
+            let mode = canonical.split(' ').skip_while(|w| *w != "--web").nth(1).unwrap();
+            let notice = p.notice.unwrap_or_default();
+            assert!(notice.starts_with("read "), "{line}: {notice}");
+            assert!(notice.ends_with(&format!(" as --web {mode}")), "{line}: {notice}");
+        }
+        // The exact flag needs no echo.
+        assert_eq!(parse_line("/goal --web all find hvac").notice, None);
+        for line in [
+            "/goal --web=bogus find hvac",
+            "/goal --web-allow-everything find hvac",
+            "/loop --web=sometimes",
+            "/loop 2 --web=all find hvac",
+            "/goal --web ftch-or-all find hvac",
+        ] {
+            assert!(!parse_line(line).dispatch, "{line}");
+        }
+        // A bare `web` needs an exact mode: everything else is goal text.
+        for line in [
+            "/goal web design for the shop",
+            "/goal web search engines compared",
+            "/goal web al pages",
+            "/goal website redesign plan",
+        ] {
+            let p = parse_line(line);
+            assert!(p.dispatch, "{line}: {p:?}");
+            assert_eq!(p.canonical.as_deref(), Some(line), "{line}");
+            assert_eq!(p.notice, None, "{line}");
+        }
+        // `/browser` is `/browse`: the same administrator command, exactly.
+        let p = parse_line("/browser docs.python.org find the latest version");
+        assert!(p.dispatch, "{p:?}");
+        assert_eq!(
+            p.canonical.as_deref(),
+            Some("/browse docs.python.org find the latest version")
+        );
     }
 
     #[test]

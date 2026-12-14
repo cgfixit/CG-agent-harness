@@ -20,6 +20,8 @@ Managed-key commands keep only the key name.
 `/goal [--web off|fetch|all] <text>` saves the goal and mode. Use `off`
 to exclude web tools/context or `fetch` for reads without search.
 `web.goal_web_default` chooses the unspecified mode.
+A mistyped flag (`--web=all`, `-web all`, `--web-allow-all`) runs as
+`--web <mode>` and echoes the `normalized:` line; `/browser` is `/browse`.
 
 `/loop [auto] [--web off|fetch|all] [n] [text]` continues local chat.
 Bare `/loop` defaults to three turns. Text sets a goal. Auto starts after
