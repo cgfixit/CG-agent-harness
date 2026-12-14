@@ -936,9 +936,7 @@ fn loop_args_ok(args: &[&str], auto_allowed: bool) -> bool {
     match rest {
         [] => true,
         [n] if n.bytes().all(|b| b.is_ascii_digit()) => false,
-        [first, ..] => {
-            !first.starts_with(['-', '–', '—']) && !["auto", "stop"].iter().any(|w| first.eq_ignore_ascii_case(w))
-        }
+        [first, ..] => !first.starts_with(DASHES) && !["auto", "stop"].iter().any(|w| first.eq_ignore_ascii_case(w)),
     }
 }
 
@@ -1394,6 +1392,9 @@ mod tests {
             "/loop --yes all 3",
             "/loop --net on 3",
             "/loop --set off 2 tidy notes",
+            // Loop goal text never opens with a dash of any kind.
+            "/loop \u{2012}E -rf 3",
+            "/loop \u{2212}help",
         ] {
             let p = parse_line(line);
             assert!(!p.dispatch, "{line}: {p:?}");
