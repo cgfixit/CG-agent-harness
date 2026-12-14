@@ -227,3 +227,16 @@ async fn off_topic_local_turns_carry_no_manual_excerpts() {
     );
     assert!(injected_rows(&s).is_empty());
 }
+
+#[tokio::test]
+async fn everyday_local_turns_carry_no_manual_excerpts() {
+    let model = start_mock_model().await;
+    let s = enabled_server(&model).await;
+    // Every content word occurs in the manual; none is a harness term.
+    let (status, body) = s
+        .post_json("/api/chat", json!({"message": "Say hello in one short line."}))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!whole_request(&model).contains("SELF_MANUAL"));
+    assert!(injected_rows(&s).is_empty());
+}

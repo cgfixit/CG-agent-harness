@@ -146,10 +146,10 @@ result. Receipts bind canonical URL, digest, time and passage offsets.
 Research starts from permitted URLs, seeds or cached pages. Unseeded
 wildcards can return `WEB_SEED_REQUIRED`. Robots checks spend crawl budget;
 unreadable robots limit traversal to seeds.
-`/web research --engine provider` sends one short query to the provider
+`/web research --engine provider` sends the provider one short query
 and reads exact results within policy, group and read limits,
 without seeds or link following; listings grant no access.
-Both modes check citation IDs and exact quotes against passages.
+Both modes check citation IDs and quotes against passages (whitespace aside).
 
 `/web job` and `/web jobs` inspect owner-bound work surviving the tab;
 `/web cancel` stops research (no restart resume).

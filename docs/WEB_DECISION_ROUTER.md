@@ -89,8 +89,8 @@ refreshes once per page per turn; `false` permits policy-checked reuse.
 
 A useful changed batch gets a digest of up to 1,024 tokens before the
 next decision; invalid digest JSON keeps valid passages and shows the failure.
-Quotes must come from supplied passages; one over 160 characters drops its
-claim. Exact quotes still need semantic review.
+Quotes must match supplied passages except whitespace; one over 160 characters drops its
+claim. Quotes still need semantic review.
 Each run starts empty and keeps nine latest URL/hash references (three
 passage IDs each), sixteen queries and one validated packet. Restore checks permissions,
 age and hashes and maps citations to URLs. `web.carry_forward_sources` lists
