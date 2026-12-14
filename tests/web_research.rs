@@ -582,6 +582,10 @@ async fn a_detached_research_job_outlives_its_request_and_refuses_like_the_route
         s.state.generation_gate.is_held(),
         "the job, not the request, holds the model"
     );
+    // #1346: synthesis is model work only, so the job gave the search slot
+    // back when discovery ended: a /web read runs instead of WEB_BUSY.
+    let (status, read) = s.post_json("/api/web/fetch", json!({"urls":[url]})).await;
+    assert_eq!(status, 200, "a /web read during synthesis: {read}");
 
     // A second start refuses synchronously, like the route, and records nothing.
     let (status, busy) = s

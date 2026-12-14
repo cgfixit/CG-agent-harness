@@ -784,7 +784,8 @@ async fn discover_provider(
 }
 
 /// The research run. `on_start` fires once it holds the lease and both gates,
-/// so a detached job is recorded only for a run that actually started.
+/// so a detached job is recorded only for a run that actually started. The
+/// search gate is held through discovery only; synthesis holds the other two.
 async fn run_with(
     state: Arc<AppState>,
     owner: &str,
@@ -975,6 +976,11 @@ async fn run_with(
         result = tokio::time::timeout_at(discovery_deadline, gather) => result,
         _ = lease.token.cancelled() => Ok(Err(error("WEB_CANCELLED", "research cancelled"))),
     };
+    // #1346: what follows is model work and local cache reads, so the search
+    // slot goes back now and /web commands run during synthesis. The lease and
+    // the generation gate stay held. A discovery read still running past its
+    // deadline holds its own clone, so the slot frees only when it ends.
+    drop(guard);
     let synthesized = match gathered {
         Ok(Ok(())) => {
             let synthesize = async {

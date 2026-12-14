@@ -36,8 +36,8 @@ provider and automatic selection. Audit records fallback hops and SerpAPI bursts
 Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-only
 ceilings per home and UTC day ship 30 Tavily credits, 8 SerpAPI searches and 30
 Firecrawl credits across turns, jobs, CLI and restarts. An unavailable ledger
-refuses paid dispatch. Only unsent requests release reservations. These
-local caps are not provider balances.
+refuses paid dispatch. Only unsent requests release reservations. Local
+caps are not provider balances.
 
 Listings carry rank, title, URL, snippet and bounded metadata, honor `site:`
 and `-site:`, and exclude answer boxes, AI overviews, knowledge graphs and
@@ -118,7 +118,7 @@ rereads and digests. A finite completion budget reserves half (up to the reply c
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch; excess calls return `WEB_RUN_BUDGET` and [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
 reserve one answer turn within their caps.
-Standalone research has separate discovery (1,200 seconds) and synthesis (1,800 seconds) deadlines;
+Standalone research has discovery (1,200 seconds, search slot held) and synthesis (1,800 seconds) deadlines;
 discovery also bounds pages, bytes and per-origin reads. Ranges and
 `tool_offer: when_asked`: [config](../assets/config.default.yaml).
 
