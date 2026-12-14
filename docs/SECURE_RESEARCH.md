@@ -108,13 +108,13 @@ of model-composed wildcard or denylist URLs (`web.fetch_provenance`) follow
 [read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback); other
 reads outside URL policy refuse. Empty allowlists, blocks and
 private-address checks apply. `web_search` waits at most
-`web.request_seconds` for a busy search slot; `/web` commands get `WEB_BUSY`.
+`web.request_seconds` for a busy search slot (research frees it at synthesis); `/web` commands get `WEB_BUSY`.
 
 ### Chat capture for offline evaluation
 
 Restart a disposable single-account macOS or Linux home with
 `web.capture.enabled: true` (ships false). The private mode-0600
-`data/web-capture/capture.jsonl` (capped at 128 MiB) holds fitted chat tool
+`data/web-capture/capture.jsonl` (128 MiB cap) holds fitted chat tool
 strings and restored goal passages after successful model calls.
 `original_sha256` hashes the downloaded bytes when known; `text_sha256`
 hashes the replay input. Audit keeps IDs, digests, channels and write status.
@@ -146,9 +146,9 @@ result. Receipts bind canonical URL, digest, time and passage offsets.
 Research starts from permitted URLs, seeds or cached pages. Unseeded
 wildcards can return `WEB_SEED_REQUIRED`. Robots checks spend crawl budget;
 unreadable robots limit traversal to seeds.
-`/web research --engine provider` sends the provider one short query
+`/web research --engine provider` sends one short query
 and reads exact results within policy, group and read limits,
-without seeds or link following; listings grant no access.
+without seeds or links; listings grant nothing.
 Both modes check citation IDs and quotes against passages (whitespace aside).
 
 `/web job` and `/web jobs` inspect owner-bound work surviving the tab;
