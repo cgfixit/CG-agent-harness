@@ -2541,6 +2541,188 @@ fn call_then_answer(name: &str, arguments: &str, id: &str) -> Value {
     ])
 }
 
+/// A remembered refusal stands in for the network only (review of #1346): a
+/// page the cache still holds is served, and a rule revoked mid-run reports
+/// the current policy, not the site's old answer.
+#[tokio::test]
+async fn a_remembered_refusal_yields_to_the_cache_and_the_current_policy() {
+    let cached = "http://docs.example/docs/cached"; // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+    let calls = [
+        json!({"url":cached,"refresh":true}),
+        json!({"url":cached,"refresh":false}),
+        json!({"url":cached,"refresh":true}),
+    ];
+    let reads = Arc::new(AtomicUsize::new(0));
+    let (asks, answers) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let results = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (paused, resume) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let (r, a, n, f, p, q) = (
+        reads.clone(),
+        asks.clone(),
+        answers.clone(),
+        results.clone(),
+        paused.clone(),
+        resume.clone(),
+    );
+    let router = common::ollama_router()
+        .route(
+            "/docs/{page}",
+            get(move || {
+                // The operator's read gets the page; every later one is refused.
+                let first = r.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        (axum::http::StatusCode::OK, "PAGE_BODY_OK headline here")
+                    } else {
+                        (axum::http::StatusCode::FORBIDDEN, "upstream-body-marker")
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (a, n, f, p, q, calls) = (a.clone(), n.clone(), f.clone(), p.clone(), q.clone(), calls.clone());
+                async move {
+                    let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+                    if last["role"] == "tool" {
+                        f.lock()
+                            .unwrap()
+                            .push(serde_json::from_str(last["content"].as_str().unwrap()).unwrap());
+                        let k = n.fetch_add(1, Ordering::SeqCst);
+                        return Json(common::ok_reply(&format!("Answer {k}: noted."), 20, 5));
+                    }
+                    a.fetch_add(1, Ordering::SeqCst);
+                    // One call per turn, chosen by the results seen so far.
+                    let k = f.lock().unwrap().len();
+                    if k == 2 {
+                        // The operator revokes the rule before the last turn reads.
+                        p.notify_one();
+                        q.notified().await;
+                    }
+                    Json(tool_call_reply(
+                        "web_fetch",
+                        &calls[k.min(2)].to_string(),
+                        &format!("read{k}"),
+                    ))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let fixture = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..legacy_options()
+        },
+    )
+    .await;
+    let rule = json!({"url":"http://docs.example/docs/*"}); // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+    assert_eq!(s.post_json("/api/web/allow", rule.clone()).await.0, 200);
+    assert_eq!(s.post_json("/api/web/fetch", json!({"urls":[cached]})).await.0, 200);
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal = json!({"goal":"Read the pages and report their headlines.","web_mode":"fetch"});
+    assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), goal).await.0, 200);
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":3,"max_failures":5,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), paused.notified())
+        .await
+        .unwrap();
+    assert_eq!(s.post_json("/api/web/deny", rule).await.0, 200);
+    resume.notify_one();
+    let run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let run = s.loop_run(run_id).await;
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let results = results.lock().unwrap().clone();
+    // Turn 3 meets the empty policy, which blocks a loop: the run ends naming
+    // the policy refusal, not turn 1's remembered 403.
+    assert_eq!(run["stats"]["turns_completed"], 2, "{run}");
+    assert!(
+        run["reason"]
+            .as_str()
+            .unwrap()
+            .contains("WEB_ALLOWLIST_EMPTY on turn 3"),
+        "{run}"
+    );
+    assert_eq!(results.len(), 2, "{results:?}");
+    // Turn 1: the site refused the cached page's refresh, and that is remembered.
+    assert!(
+        results[0]["message"].as_str().unwrap().contains("HTTP 403"),
+        "{}",
+        results[0]
+    );
+    assert!(
+        results[0]["notice"].as_str().unwrap().contains("same answer"),
+        "{}",
+        results[0]
+    );
+    // Turn 2: a cache read sends nothing, so the memory does not withhold it.
+    assert!(results[1].get("error").is_none(), "{}", results[1]);
+    assert_eq!(results[1]["cache_reused"], true, "{}", results[1]);
+    assert!(results[1].to_string().contains("PAGE_BODY_OK"), "{}", results[1]);
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "the operator's read and turn 1's refresh; turns 2 and 3 send nothing"
+    );
+    fixture.abort();
+}
+
+/// A `/web fetch` refusal carries the site's status and the fallback's code to
+/// the console, so it can say "HTTP 403" instead of a generic error; numbers
+/// and code names only, never the site's body.
+#[tokio::test]
+async fn a_web_fetch_refusal_names_the_site_status_and_nothing_else() {
+    let origin = Router::new().route(
+        "/release",
+        get(|| async { (axum::http::StatusCode::FORBIDDEN, "upstream-body-marker") }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the origin fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let origin_task = tokio::spawn(async move { axum::serve(listener, origin).await.unwrap() });
+    let model = common::start_mock_model().await;
+    let server = common::spawn_server(
+        &model.base_url(),
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..common::ServerOptions::default().with("web.firecrawl.enabled", "true")
+        },
+    )
+    .await;
+    let url = "http://docs.example/release"; // DevSkim: ignore DS137138 because the synthetic origin resolves only to loopback.
+    assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    let (status, body) = server.post_json("/api/web/fetch", json!({"url":url})).await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["detail"]["code"], "WEB_FETCH_FAILED", "{body}");
+    assert_eq!(
+        body["detail"]["details"],
+        json!({"status":403,"fallback":"WEB_FALLBACK_KEY_MISSING"}),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("upstream-body-marker"), "{body}");
+    origin_task.abort();
+}
+
 #[tokio::test]
 async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
     let origin = Router::new().route(
@@ -2600,6 +2782,111 @@ async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
     assert!(!request.to_string().contains("upstream-body-marker"));
     assert!(!reply.to_string().contains("upstream-body-marker"));
     origin_task.abort();
+}
+
+/// #1346: a server-run loop does not read again a URL whose site refused it
+/// for good (HTTP 403). The later turn gets the same failure, says it was not
+/// read again, and sends nothing to the site.
+#[tokio::test]
+async fn a_loop_run_does_not_read_again_a_url_the_site_refused() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let answers = Arc::new(AtomicUsize::new(0));
+    let failures = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (r, a, f) = (reads.clone(), answers.clone(), failures.clone());
+    let router = common::ollama_router()
+        .route(
+            "/docs/blocked",
+            get(move || {
+                r.fetch_add(1, Ordering::SeqCst);
+                async { (axum::http::StatusCode::FORBIDDEN, "upstream-body-marker") }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let (a, f) = (a.clone(), f.clone());
+                async move {
+                    let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+                    if last["role"] == "tool" {
+                        f.lock()
+                            .unwrap()
+                            .push(serde_json::from_str(last["content"].as_str().unwrap()).unwrap());
+                        // Distinct replies, so the stall check does not end the run.
+                        let n = a.fetch_add(1, Ordering::SeqCst);
+                        return Json(common::ok_reply(&format!("Answer {n}: the page was refused."), 20, 5));
+                    }
+                    Json(tool_call_reply(
+                        "web_fetch",
+                        &json!({"url":"http://docs.example/docs/blocked"}).to_string(), // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+                        "read",
+                    ))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let fixture = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..legacy_options()
+        },
+    )
+    .await;
+    assert_eq!(
+        s.post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+            .await
+            .0,
+        200
+    );
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal = json!({"goal":"Read the blocked page and report its headline.","web_mode":"fetch"});
+    assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), goal).await.0, 200);
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":2,"max_failures":5,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let run = s.loop_run(run_id).await;
+            if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                break run.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(run["stats"]["turns_completed"], 2, "{run}");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        1,
+        "the second turn sent nothing to the site"
+    );
+    let failures = failures.lock().unwrap().clone();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    for failure in &failures {
+        assert_eq!(failure["error"], "WEB_FETCH_FAILED", "{failure}");
+        assert!(failure["message"].as_str().unwrap().contains("HTTP 403"), "{failure}");
+        assert!(!failure.to_string().contains("upstream-body-marker"));
+    }
+    assert!(
+        failures[0]["notice"].as_str().unwrap().contains("same answer"),
+        "the first refusal says a retry repeats it: {}",
+        failures[0]
+    );
+    assert!(
+        failures[1]["message"].as_str().unwrap().contains("not read again"),
+        "the repeat says nothing was sent: {}",
+        failures[1]
+    );
+    fixture.abort();
 }
 
 /// The shapes a 7B–27B local model or an older OpenAI-compatible server sends:

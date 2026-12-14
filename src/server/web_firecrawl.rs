@@ -55,6 +55,17 @@ impl FirecrawlConfig {
     }
 }
 
+/// Whether reading the same URL again gets this answer again (#1346): a
+/// redirect the same-URL rule refuses, or a site 4xx other than 408 and 429.
+/// `code` and `status` are a read failure's code and its `status` detail.
+pub(crate) fn repeats(code: &str, status: Option<u64>) -> bool {
+    match code {
+        "WEB_REDIRECT_REFUSED" => true,
+        "WEB_FETCH_FAILED" => status.is_some_and(|status| (400..500).contains(&status) && !matches!(status, 408 | 429)),
+        _ => false,
+    }
+}
+
 /// How long a Firecrawl answer that will repeat is reused for its URL.
 const MISS_MEMORY: Duration = Duration::from_secs(3600);
 /// URLs remembered at once; the oldest is forgotten first.
@@ -82,16 +93,7 @@ impl Misses {
     }
 
     fn remember(&self, url: &str, failure: &crate::common::errors::HarnessError, now: Instant) {
-        let repeats = match failure.code.as_str() {
-            "WEB_REDIRECT_REFUSED" => true,
-            "WEB_FETCH_FAILED" => failure
-                .details
-                .get("status")
-                .and_then(Value::as_u64)
-                .is_some_and(|status| (400..500).contains(&status) && !matches!(status, 408 | 429)),
-            _ => false,
-        };
-        if !repeats {
+        if !repeats(&failure.code, failure.details.get("status").and_then(Value::as_u64)) {
             return;
         }
         let mut misses = self.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -334,6 +336,12 @@ impl WebTool {
                         Ok(page)
                     }
                     Err(original) => {
+                        // The site's status as the renderer saw it, so a caller can
+                        // tell a refusal that repeats from one that may clear.
+                        let original = match failure.details.get("status").and_then(Value::as_u64) {
+                            Some(status) => original.detail("fallback_status", status),
+                            None => original,
+                        };
                         let original = original.detail("fallback", failure.code);
                         Err(if fallback_charge > 0 {
                             original.detail("charged_bytes", pinned_charge + fallback_charge)
@@ -1109,6 +1117,7 @@ mod tests {
         assert_eq!(rig.hits(), 2);
         let denied = rig.fetch("denied").await.unwrap_err();
         assert_eq!(denied.details["fallback"], "WEB_FETCH_FAILED");
+        assert_eq!(denied.details["fallback_status"], 403, "the renderer's own site status");
         // Unremembered: another URL, and a failure that may clear.
         rig.fetch("wall").await.unwrap();
         rig.fetch("flaky").await.unwrap_err();

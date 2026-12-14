@@ -594,6 +594,30 @@ try {
  await evaluate('document.getElementById("input").value=""');
  await send('/help');
  assert.ok(await evaluate('document.querySelector("#stream .msg:last-child").textContent.includes("Choose a topic")'),'default help must be an overview, not the complete table');
+  assert.equal(await evaluate('document.querySelectorAll("#stream .msg:last-child .cmd-row").length'),0,'the full catalog stays folded until More is opened');
+  await evaluate('(()=>{const more=document.querySelector("#stream .msg:last-child details:last-of-type");more.open=true;more.dispatchEvent(new Event("toggle"));})()');
+  assert.ok(await evaluate('document.querySelectorAll("#stream .msg:last-child .cmd-row").length')>=menu.length,'opening More shows every command by family');
+ // Footer shortcuts fill only an empty composer: a typed draft survives a click (#1346).
+ await evaluate('document.getElementById("input").value="half typed draft"');
+ await evaluate('document.querySelector(".statusbar [data-insert=\'/session info\']").click()');
+ assert.equal(await evaluate('document.getElementById("input").value'),'half typed draft','a footer shortcut never replaces a draft');
+ await evaluate('document.getElementById("input").value=""');
+ await evaluate('document.querySelector(".statusbar [data-insert=\'/session info\']").click()');
+ assert.equal(await evaluate('document.getElementById("input").value'),'/session info','a footer shortcut fills an empty composer');
+ await evaluate('document.getElementById("input").value=""');
+ // Session labels: an early abbreviation is not a sentence end, and a cut keeps whole characters.
+ assert.equal(await evaluate('sessionLabel("Q1. revenue by region and quarter")'),'Q1. revenue by region and quarter');
+ assert.equal(await evaluate('sessionLabel("Mr. Smith asked for the quarterly numbers. Then more")'),'Mr. Smith asked for the quarterly numbers.');
+ const emojiLabel=await evaluate('sessionLabel("a"+"\\u{1F600}".repeat(80))');
+ assert.ok(emojiLabel.endsWith('…')&&!/[\uD800-\uDBFF]$/.test(emojiLabel.slice(0,-1)),'a label cut never splits an emoji: '+JSON.stringify(emojiLabel));
+ // A refused read says a retry cannot help only when the fallback's answer repeats too (web_firecrawl::repeats).
+ const fetchAdvice=details=>evaluate('errorCopy({code:"WEB_FETCH_FAILED",details:'+JSON.stringify(details)+'},"").action');
+ assert.match(await fetchAdvice({status:403}),/retry will not help/);
+ assert.match(await fetchAdvice({status:403,fallback:'WEB_FETCH_FAILED',fallback_status:403}),/retry will not help/);
+ assert.match(await fetchAdvice({status:403,fallback:'WEB_FALLBACK_KEY_MISSING'}),/A retry can help once the Firecrawl fallback runs.*WEB_FALLBACK_KEY_MISSING/);
+ assert.match(await fetchAdvice({status:503}),/may be temporary/);
+ assert.equal(await evaluate('errorCopy({code:"WEB_TIMEOUT"},"").title'),'The web request timed out','a turn or search timeout is not called a slow page');
+ assert.equal(await evaluate('errorCopy({code:"WEB_SEARCH_PROVIDER"},"").title'),'No search provider answered','a keyless or failing search names its cause');
  await send('/help all');
  assert.deepEqual(await evaluate('[...document.querySelectorAll("#stream .msg:last-child .c")].map(node=>node.textContent)'),menu,'help all and the sidebar must expose the same catalog');
  await evaluate('(()=>{const search=document.querySelector("#stream .msg:last-child input[type=search]");search.value="--group";search.dispatchEvent(new Event("input"));})()');

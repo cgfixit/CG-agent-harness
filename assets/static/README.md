@@ -10,6 +10,8 @@ The console embedded by `cgagentharness serve`. Keep the contractual
   forms, with inline script and styles.
 - [`auth_admin.js`](auth_admin.js): the sign-in, password and account-admin
   script loaded by the console.
+- `jetbrains-mono-{400,700}.woff2`: the console's mono font (latin subset of
+  `@fontsource/jetbrains-mono` 5.3.1), under [OFL-JetBrainsMono.txt](OFL-JetBrainsMono.txt).
 
 Related: [docs/CONSOLE.md](../../docs/CONSOLE.md) (operator view),
 [docs/API_ROUTES.md](../../docs/API_ROUTES.md), the `scripts/test-*.mjs`

@@ -20,6 +20,11 @@ Managed-key commands keep only the key name.
 `/goal [--web off|fetch|all] <text>` saves the goal and mode. Use `off`
 to exclude web tools/context or `fetch` for reads without search.
 `web.goal_web_default` chooses the unspecified mode.
+A mistyped flag (`--web=all`, `-web all`, `--web-allow-all`, or one typo such as
+`--wbe al`) runs as `--web <mode>` and echoes the `normalized:` line; a flag with no
+readable mode is refused; `/browser` is `/browse`.
+A failed `/web` read names the site's HTTP status and Firecrawl fallback
+code (numbers and code names only), and says when a retry cannot help.
 
 `/loop [auto] [--web off|fetch|all] [n] [text]` continues local chat.
 Bare `/loop` defaults to three turns. Text sets a goal. Auto starts after
@@ -55,7 +60,7 @@ refuses busy immediately.
 
 #### Search and export session transcripts
 
-**Search my transcripts** matches queries up to 200 characters as literal
+**Search transcripts** (your own sessions) matches queries up to 200 characters as literal
 case-insensitive phrases. The per-owner index reads at most 200 sessions
 and 2,000,000 bytes and returns at most 16 hits, two per session. Memory
 holds at most 32 owners' indexes; clearing history or deleting the account
@@ -131,7 +136,7 @@ at the last `::`. For web queries, `--` ends flag parsing.
 | `/goal [--web off\|fetch\|all] [text]`, `/goal clear` | Inspect, set or clear the saved goal and web mode |
 | `/goal stage <branch>`, `/goal task` | [Stage the goal](CODING_PIPELINE.md#94-stage-a-session-goal-as-a-coding-task) for coding or read task status. |
 | `/harness` | List retained optimizer runs; starts nothing |
-| `/help [topic\|search words\|all]` | Searchable command help |
+| `/help [topic\|search words\|all]` | Searchable command help: 12 everyday commands, then every family under **More**. Footer items (provider, session, goal, loop) insert their command into an empty composer |
 | `/loop [auto] [--web off\|fetch\|all] [n] [goal text]`, `/loop stop` | Goal-driven chat continuation ([§7.1](#71-sessions-and-bounded-chat-continuation)); exact `stop` also cancels a streaming chat turn |
 | `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear` | Shared [pinned notes](MEMORY_GUIDE.md#pinned-notes) |
 | `/memory <gate> on\|off` | Administrator [sub-gate override](STRUCTURED_MEMORY.md#gates) |

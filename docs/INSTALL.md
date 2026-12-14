@@ -22,12 +22,13 @@ operator-provided packages or `--no-ollama`.
 
 On Apple Silicon, run `scripts/init.sh` or open `init.command`.
 It installs missing prerequisites, adds profile paths, keeps the admin
-password in the login Keychain, grants the starter web rules, offers
+password in the login Keychain, grants the starter web rules, asks
+allowlist or block-list mode (`--web-mode`), offers
 memory setup, the [`/browse` helper](Browser-Use.md) and launch choices, reusing a running same-home standalone
 server. `--choice 0` through `3` picks none,
 app, browser or both; `--yes` is unattended. `--reset-home` deletes the
 home and its selected Keychain entries (read `--help` before reset or trust
-options); the interactive path asks before updating an older working app. `--no-profile`, `--no-allowlist` and
+options); interactively it asks before updating an older app. `--no-profile`, `--no-allowlist` and
 `--no-auto-memory` and `--no-browse` skip those steps. The Keychain service is
 `CGagentHarness admin (<home>)`; the private installer log excludes setup
 codes and passwords.

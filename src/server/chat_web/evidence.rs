@@ -3,7 +3,10 @@ mod revision_passages;
 use revision_passages::{set_receipts, RevisionPassages};
 use serde_json::{json, Value};
 
-use crate::common::{audit::Audit, errors::Result};
+use crate::common::{
+    audit::Audit,
+    errors::{HarnessError, Result},
+};
 use crate::server::{
     web_index::{passages, retrieve, Passage},
     web_policy::{canonical_url, error},
@@ -43,10 +46,25 @@ pub(crate) struct RunEvidence {
     /// composed (#901), and still needs the URL policy or a grant. A grant
     /// holds at most `max_urls`; this keeps listings the grant did not.
     pub listed: Vec<String>,
+    /// Reads that failed in a way every later read repeats, latest last
+    /// (#1346). A later read of one in this run gets the failure again and
+    /// sends nothing.
+    refused: Vec<Refusal>,
+}
+
+#[derive(Clone, Debug)]
+struct Refusal {
+    /// Canonical URL.
+    url: String,
+    failure: HarnessError,
+    /// Whether the Firecrawl fallback was on for the read that failed.
+    fallback_on: bool,
 }
 
 /// The most listed URLs a run keeps for provenance: a few full listings.
 const MAX_LISTED: usize = 64;
+/// The most refused reads a run remembers; the oldest is forgotten first.
+const MAX_REFUSED: usize = 32;
 
 impl RunEvidence {
     pub(crate) fn has_revision_passages(&self, goal: &str) -> bool {
@@ -119,6 +137,41 @@ impl RunEvidence {
                 receipt.passages.remove(oldest);
             }
         }
+    }
+
+    /// Remembers a failed read of `url` when every later read would fail the
+    /// same way: the site's answer repeats (`web_firecrawl::repeats`), and so
+    /// does the Firecrawl fallback's when one ran. A fallback that may clear,
+    /// such as a spent hourly cap or quota, keeps the URL readable. Returns
+    /// whether it was remembered.
+    pub(super) fn refused(&mut self, url: &str, failure: &HarnessError, fallback_on: bool) -> bool {
+        use crate::server::web_firecrawl::repeats;
+        let status = |key: &str| failure.details.get(key).and_then(Value::as_u64);
+        let fallback = failure.details.get("fallback").and_then(Value::as_str);
+        if !repeats(&failure.code, status("status"))
+            || fallback.is_some_and(|code| !repeats(code, status("fallback_status")))
+        {
+            return false;
+        }
+        self.refused.retain(|known| known.url != url);
+        self.refused.push(Refusal {
+            url: url.to_string(),
+            failure: failure.clone(),
+            fallback_on,
+        });
+        let excess = self.refused.len().saturating_sub(MAX_REFUSED);
+        self.refused.drain(..excess);
+        true
+    }
+
+    /// The failure a read of `url` already got in this run, when a read now
+    /// would repeat it. A read refused while the Firecrawl fallback was off is
+    /// read again once it is on: the fallback may read what the site refused.
+    pub(super) fn refusal(&self, url: &str, fallback_on: bool) -> Option<HarnessError> {
+        self.refused
+            .iter()
+            .find(|known| known.url == url && (known.fallback_on || !fallback_on))
+            .map(|known| known.failure.clone())
     }
 
     /// Records a delivered listing's URLs; one listed again moves to the back.
@@ -553,12 +606,18 @@ fn retain_original_funder_role(selected: &mut Vec<Passage>, text: &str, availabl
     }
 }
 
+/// `known_refusal` is this run's remembered final answer for the URL
+/// (`RunEvidence::refusal`). It stands in for the network read only: the
+/// policy check and a fresh cached copy come first, so a revoked rule still
+/// reports the policy and a cached page is still served.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn read<'a>(
     web: &WebTool,
     url: &str,
     query: impl Into<Query<'a>>,
     refresh: bool,
     cache_only: bool,
+    known_refusal: Option<HarnessError>,
     audit: &Audit,
     owner: &str,
 ) -> Result<(Value, Vec<Passage>, Option<String>)> {
@@ -592,7 +651,11 @@ pub(super) async fn read<'a>(
             "WEB_REFRESH_REUSED",
             "this page was already read fresh this turn and is no longer cached; use the passages already delivered",
         )),
-        None => web.fetch_page(&url, true, audit, owner).await?,
+        None => match known_refusal {
+            // #1346: the same failure, unsent.
+            Some(refused) => return Err(refused.detail("repeat", true)),
+            None => web.fetch_page(&url, true, audit, owner).await?,
+        },
     };
     let policy = web.policy()?;
     page.validate(&policy, None)?;
@@ -887,9 +950,18 @@ mod tests {
         let mut run = RunEvidence::default();
         let comparison = Comparison::for_goal("Give the original online and issue dates. Who reported the correction?");
         for focus in [focus, "Supplement containing a missing affiliation"] {
-            let (_, found, _) = read(&web, url, Query { focus, comparison }, false, true, &audit, "owner")
-                .await
-                .unwrap();
+            let (_, found, _) = read(
+                &web,
+                url,
+                Query { focus, comparison },
+                false,
+                true,
+                None,
+                &audit,
+                "owner",
+            )
+            .await
+            .unwrap();
             assert_eq!(found.len(), 3);
             run.remember(&found, comparison);
         }
@@ -948,9 +1020,18 @@ mod tests {
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
         let mut run = RunEvidence::default();
         for focus in ["editor requested updated disclosures", "archival administration"] {
-            let (result, delivered, _) = read(&web, url, Query { focus, comparison }, false, true, &audit, "owner")
-                .await
-                .unwrap();
+            let (result, delivered, _) = read(
+                &web,
+                url,
+                Query { focus, comparison },
+                false,
+                true,
+                None,
+                &audit,
+                "owner",
+            )
+            .await
+            .unwrap();
             assert_eq!(result["receipts"].as_array().unwrap().len(), 3);
             assert!(delivered.iter().any(|p| p.text == quote));
             for passage in &delivered {
@@ -973,6 +1054,7 @@ mod tests {
             "editor requested updated disclosures",
             false,
             true,
+            None,
             &audit,
             "owner",
         )
@@ -1231,7 +1313,9 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, &audit, "owner").await.unwrap();
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+            .await
+            .unwrap();
         let delivered = result["text"].as_str().unwrap();
         assert!(delivered.contains("Published: June 21, 2021"));
         assert!(delivered.contains("after six months"));
@@ -1267,7 +1351,9 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, &audit, "owner").await.unwrap();
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+            .await
+            .unwrap();
         let delivered = result["text"].as_str().unwrap();
         assert!(delivered.contains("Published: June 21, 2021"));
         assert!(delivered.contains("due by September 12"));
@@ -1309,7 +1395,9 @@ mod tests {
                 focus: "eligibility reimbursement deadline",
             };
             let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-            let (result, _, _) = read(&web, url, query, false, true, &audit, "owner").await.unwrap();
+            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+                .await
+                .unwrap();
             let delivered = result["text"].as_str().unwrap();
             assert!(delivered.contains("Published: June 21, 2021"));
             assert!(delivered.contains("The decision is documented in the"));
@@ -1360,9 +1448,18 @@ mod tests {
         assert_eq!(comparison.unwrap().event, Some("overnight service interruption"));
         let mut run = RunEvidence::default();
         for focus in ["response-time intervals", "gate access"] {
-            let found = read(&web, &url, Query { focus, comparison }, false, false, &audit, "owner")
-                .await
-                .unwrap();
+            let found = read(
+                &web,
+                &url,
+                Query { focus, comparison },
+                false,
+                false,
+                None,
+                &audit,
+                "owner",
+            )
+            .await
+            .unwrap();
             assert!(found.0["text"].as_str().unwrap().contains("Issued: 12 June 2023"));
             assert!(found.0["text"]
                 .as_str()
@@ -1414,17 +1511,17 @@ mod tests {
         web.allow_rule(&url, "manuals", &[], true).unwrap();
         web.allow_rule("https://example.com/", "other", &[], true).unwrap();
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (first, selected, original) = read(&web, &url, "RECOVERY_ANCHOR", true, false, &audit, "owner")
+        let (first, selected, original) = read(&web, &url, "RECOVERY_ANCHOR", true, false, None, &audit, "owner")
             .await
             .unwrap();
         assert!(first["text"].as_str().unwrap().contains("two independent replicas"));
         assert!(selected[0].start > 24_000, "the anchor must be beyond the old prefix");
         let other = format!("http://passages.invalid:{}/other", address.port()); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
         web.allow_rule(&other, "other", &[], true).unwrap();
-        read(&web, &other, "OTHER_PAGE", true, false, &audit, "owner")
+        read(&web, &other, "OTHER_PAGE", true, false, None, &audit, "owner")
             .await
             .unwrap();
-        let (cached, _, cached_original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, &audit, "owner")
+        let (cached, _, cached_original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, None, &audit, "owner")
             .await
             .unwrap();
         assert_eq!(cached["cache_reused"], true);
@@ -1435,7 +1532,7 @@ mod tests {
             .contains("Background material about unrelated widgets"));
         assert!(!web.context_text(true, "owner").contains("OTHER_PAGE"));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        read(&web, &url, "RECOVERY_ANCHOR", true, false, &audit, "owner")
+        read(&web, &url, "RECOVERY_ANCHOR", true, false, None, &audit, "owner")
             .await
             .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
@@ -1453,7 +1550,7 @@ mod tests {
         let mut page: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         page.as_object_mut().unwrap().remove("original_sha256");
         std::fs::write(&path, page.to_string()).unwrap();
-        let (cached, _, original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, &audit, "owner")
+        let (cached, _, original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, None, &audit, "owner")
             .await
             .unwrap();
         assert_eq!(cached["cache_reused"], true);
@@ -1509,7 +1606,10 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 let _ = release.send(());
             };
-            let (page, ()) = tokio::join!(read(&web, &url, "LOCK_ANCHOR", refresh, false, &audit, "owner"), timer);
+            let (page, ()) = tokio::join!(
+                read(&web, &url, "LOCK_ANCHOR", refresh, false, None, &audit, "owner"),
+                timer
+            );
             assert_eq!(page.unwrap().0["cache_reused"], !refresh);
             assert!(
                 holder.join().unwrap(),
@@ -1547,5 +1647,49 @@ mod tests {
         run.searched("query 19");
         assert_eq!(run.queries.len(), 16);
         assert!(!fresh(crate::common::now_ts() + 10.0, 60));
+    }
+
+    /// #1346: only a failure every later read repeats is remembered, and a
+    /// read refused while the Firecrawl fallback was off is read again once it
+    /// is on.
+    #[test]
+    fn a_run_remembers_only_reads_that_will_fail_the_same_way() {
+        let failed = |status: u64| error("WEB_FETCH_FAILED", "upstream error").detail("status", status);
+        let url = "https://site.example/page";
+        let mut run = RunEvidence::default();
+        // A 5xx, a timeout status or rate limit may clear; other codes are not site answers.
+        for failure in [failed(503), failed(408), failed(429), error("WEB_TIMEOUT", "x")] {
+            assert!(!run.refused(url, &failure, false), "{failure:?}");
+        }
+        // A fallback that may clear (quota, a site 5xx it saw) keeps the URL readable.
+        let quota = failed(403).detail("fallback", "WEB_FALLBACK_QUOTA");
+        let flaky = failed(403)
+            .detail("fallback_status", 503)
+            .detail("fallback", "WEB_FETCH_FAILED");
+        assert!(!run.refused(url, &quota, true));
+        assert!(!run.refused(url, &flaky, true));
+        assert!(run.refusal(url, true).is_none());
+        // The renderer refused too: remembered, whether or not the fallback stays on.
+        let both = failed(403)
+            .detail("fallback_status", 403)
+            .detail("fallback", "WEB_FETCH_FAILED");
+        assert!(run.refused(url, &both, true));
+        assert_eq!(run.refusal(url, false).unwrap().details["fallback"], "WEB_FETCH_FAILED");
+        // Refused with the fallback off: read again once it is on.
+        let other = "https://site.example/missing";
+        assert!(run.refused(other, &failed(404), false));
+        assert_eq!(run.refusal(other, false).unwrap().details["status"], 404);
+        assert!(run.refusal(other, true).is_none());
+        // A 404 the fallback was on for and did not escalate repeats either way.
+        assert!(run.refused(other, &failed(404), true));
+        assert!(run.refusal(other, true).is_some());
+        assert!(run.refused(other, &error("WEB_REDIRECT_REFUSED", "x"), true));
+        // Bounded: the oldest is forgotten first.
+        for i in 0..MAX_REFUSED {
+            assert!(run.refused(&format!("https://site.example/{i}"), &failed(410), false));
+        }
+        assert!(run.refusal(url, false).is_none());
+        assert!(run.refusal(other, false).is_none());
+        assert!(run.refusal("https://site.example/0", false).is_some());
     }
 }

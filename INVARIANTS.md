@@ -655,12 +655,12 @@ resurrect a job the operator killed.
   `src/server/agent_jobs.rs` unit tests.
 
 `POST /api/web/research/jobs` runs `POST /api/web/research`'s run the same way.
-Its task takes the research lease, the search gate and the generation gate, and
+Its task takes the research lease, the search gate (for discovery only) and the generation gate, and
 the route answers 202 only once they are held, so validation, policy and busy
 refusals stay synchronous. `POST /api/web/research/cancel` reaches it through the
 owner's lease. Jobs are owner-bound (another account's read is
 `WEB_JOB_NOT_FOUND`), memory-only (at most eight; finished ones
-evicted oldest first), never on disk; a restart ends them. Every read
+evicted oldest first); a restart ends them. Every read
 of a finished job reloads current account and URL policy, as the synchronous route
 does before delivery; a revoked or unproven source withholds the passages and the
 answer (`WEB_POLICY_CHANGED`). On macOS the run holds an idle-sleep assertion until

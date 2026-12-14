@@ -36,8 +36,8 @@ provider and automatic selection. Audit records fallback hops and SerpAPI bursts
 Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-only
 ceilings per home and UTC day ship 30 Tavily credits, 8 SerpAPI searches and 30
 Firecrawl credits across turns, jobs, CLI and restarts. An unavailable ledger
-refuses paid dispatch. Only unsent requests release reservations. These
-local caps are not provider balances.
+refuses paid dispatch. Only unsent requests release reservations. Local
+caps are not provider balances.
 
 Listings carry rank, title, URL, snippet and bounded metadata, honor `site:`
 and `-site:`, and exclude answer boxes, AI overviews, knowledge graphs and
@@ -53,14 +53,14 @@ chat IDs expire each turn; reads recheck authority.
 ### Read authority and fallback
 
 An administrator's own listings grant exact result URLs for the turn or
-`/loop` run under `web.search.result_reads` (on if missing, off only via literal false).
+`/loop` run under `web.search.result_reads` (off only via literal false).
 `max_urls` ships 20; later rows carry `needs_url_permission`. `arxiv_pdf` (literal true; shipped on) also grants
 a listed arXiv abstract's PDF within that cap. Grants are
 unsaved; blocks, DNS, redirect and account checks apply. Operators use URL policy only. A model-composed URL
 allowed solely by a wildcard rule or denylist mode needs live administrator
 approval under `web.fetch_provenance`; operator, `/loop` and JSON turns get
 `WEB_FETCH_COMPOSED`. A URL the message or goal wrote is not composed,
-whatever its scheme case, trailing punctuation or markdown marks.
+whatever its scheme case or trailing marks.
 
 Opt-in Firecrawl retries exact URLs after 403, 429, 503,
 oversize bodies, thin script shells (text under 200 characters and 5% of markup),
@@ -70,9 +70,9 @@ PDF workers stay local. Uncached Markdown scrapes (`maxAge: 0`,
 11 units/day. `web.firecrawl.max_per_hour` ships 20; unsent reads release slots.
 Success requires the same final URL and returns `via: firecrawl` without links.
 
-A failed fallback keeps the pinned error or thin page; errors show the site's
-status and Firecrawl code. A Firecrawl redirect or site 4xx (not 408/429)
-recurs unsent for an hour. `web_fetch_fallback` audits trigger, outcome and code.
+A failed fallback keeps the pinned error or thin page with both statuses and
+codes. A redirect or site 4xx (not 408/429) recurs unsent: from Firecrawl for an
+hour, in a `/loop` run once no fallback could differ. `web_fetch_fallback` audits outcomes.
 `WEB_FALLBACK_CAP` means a local hourly or daily limit (daily refusals also emit
 `web_units_refused`); `WEB_FALLBACK_QUOTA` is Firecrawl's 402 or 429.
 
@@ -118,7 +118,7 @@ rereads and digests. A finite completion budget reserves half (up to the reply c
 First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
 dispatch; excess calls return `WEB_RUN_BUDGET` and [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
 reserve one answer turn within their caps.
-Standalone research has separate discovery (1,200 seconds) and synthesis (1,800 seconds) deadlines;
+Standalone research has discovery (1,200 seconds, search slot held) and synthesis (1,800 seconds) deadlines;
 discovery also bounds pages, bytes and per-origin reads. Ranges and
 `tool_offer: when_asked`: [config](../assets/config.default.yaml).
 
