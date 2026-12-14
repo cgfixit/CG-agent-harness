@@ -3838,12 +3838,14 @@ fn guard_late_write_at_finish(
 /// after that reply, as the page's own. The server receives none. Each
 /// frame says it is ready, with its listener in place, before it is asked to
 /// post: on a slow runner the post otherwise reached a frame still loading
-/// and no write happened at all. The post crosses a `postMessage` hop, so on
-/// a loaded runner the frame can also start its write after the click has
-/// answered; that write is the page's own by design, held in the background.
-/// Like `click_asked`, the click is then tried again, three times in all: an
-/// untracked frame fails every try. Linux only, like `guard_busy_renderer`:
-/// 127.0.0.2 is the other site.
+/// and no write happened at all. A same-site frame is called directly, so its
+/// write starts inside the click; a message hop there left the write after the
+/// click's reply on every try on a slow runner (CI run 49407107157). The
+/// cross-site frame can only be sent a message, so its write can still start
+/// after the click has answered; that write is the page's own by design, held
+/// in the background. Like `click_asked`, the click is then tried again, three
+/// times in all: an untracked frame fails every try. Linux only, like
+/// `guard_busy_renderer`: 127.0.0.2 is the other site.
 fn guard_frame_renavigation(
     script: &Path,
     headless: bool,
@@ -3853,8 +3855,9 @@ fn guard_frame_renavigation(
     if !cfg!(target_os = "linux") {
         return Ok(());
     }
-    const FRAME: &str = "<p>FRAME</p><script>addEventListener('message', (event) => { \
-        if (event.data === 'post') fetch('/api/frame-save', {method: 'POST', body: 'qty=1'}).catch(() => {}); }); \
+    const FRAME: &str = "<p>FRAME</p><script>\
+        function save() { fetch('/api/frame-save', {method: 'POST', body: 'qty=1'}).catch(() => {}); } \
+        addEventListener('message', (event) => { if (event.data === 'post') save(); }); \
         parent.postMessage('ready', '*');</script>";
     let frame_routes = || {
         vec![
@@ -3867,10 +3870,16 @@ fn guard_frame_renavigation(
         r#"<p>FLIP</p><p id="state">frame loading</p><iframe id="f" src="{cross}/frame"></iframe>
 <button onclick="go('{cross}/frame')">Frame cross-site</button>
 <button onclick="go('/frame')">Frame same-site</button>
-<button onclick="document.getElementById('f').contentWindow.postMessage('post', '*')">Frame post</button>
+<button onclick="post()">Frame post</button>
 <script>
 const state = document.getElementById('state');
 function go(url) {{ state.textContent = 'frame loading'; document.getElementById('f').src = url; }}
+// A same-site frame is called directly, so its write starts inside the click.
+// A cross-site one cannot be called, so it gets a message.
+function post() {{
+  const frame = document.getElementById('f').contentWindow;
+  try {{ frame.save(); }} catch (_) {{ frame.postMessage('post', '*'); }}
+}}
 addEventListener('message', (event) => {{ if (event.data === 'ready') state.textContent = 'frame ready at ' + event.origin; }});
 </script>"#
     );
