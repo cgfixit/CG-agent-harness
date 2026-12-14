@@ -1902,15 +1902,6 @@ async fn run_inner(
                             .await
                             {
                                 Err(failure)
-                            } else if let Some(refused) = super::web_policy::canonical_url(&args.url)
-                                .ok()
-                                .and_then(|url| run_evidence.refusal(url.as_str(), web.firecrawl.enabled))
-                            {
-                                // #1346: this run already read the URL and was
-                                // refused for good: the same failure, unsent.
-                                state.audit.log(json!({"event":"web_fetch_repeat_refused",
-                                    "status":refused.details["status"],"loop_turn":loop_turn}));
-                                Err(refused.detail("repeat", true))
                             } else {
                                 let canonical = super::web_policy::canonical_url(&args.url)
                                     .ok()
@@ -1931,25 +1922,45 @@ async fn run_inner(
                                 // Readable only because one of this turn's searches
                                 // listed it: marked on the result and audited.
                                 let by_grant = web.read_by_search_grant(&args.url);
-                                evidence::read(web, &args.url, &query, refresh, refresh_reused, &state.audit, owner)
-                                    .await
-                                    .map(|(mut result, found, original)| {
-                                        selected = found;
-                                        original_sha256 = original;
-                                        if refresh {
-                                            refreshed.extend(canonical);
-                                        }
-                                        if refresh_reused {
-                                            result["refresh_reused"] = json!(true);
-                                        }
-                                        if by_grant {
-                                            result["granted_by"] = json!("search_result");
-                                            state.audit.log(
+                                // #1346: a URL this run was refused for good is
+                                // not sent again; read checks policy and cache first.
+                                let known = canonical
+                                    .as_deref()
+                                    .and_then(|url| run_evidence.refusal(url, web.firecrawl.enabled));
+                                evidence::read(
+                                    web,
+                                    &args.url,
+                                    &query,
+                                    refresh,
+                                    refresh_reused,
+                                    known,
+                                    &state.audit,
+                                    owner,
+                                )
+                                .await
+                                .inspect_err(|failure| {
+                                    if failure.details["repeat"] == true {
+                                        state.audit.log(json!({"event":"web_fetch_repeat_refused",
+                                                "status":failure.details["status"],"loop_turn":loop_turn}));
+                                    }
+                                })
+                                .map(|(mut result, found, original)| {
+                                    selected = found;
+                                    original_sha256 = original;
+                                    if refresh {
+                                        refreshed.extend(canonical);
+                                    }
+                                    if refresh_reused {
+                                        result["refresh_reused"] = json!(true);
+                                    }
+                                    if by_grant {
+                                        result["granted_by"] = json!("search_result");
+                                        state.audit.log(
                                         json!({"event":"web_result_read","url":result["url"],"loop_turn":loop_turn}),
                                     );
-                                        }
-                                        result
-                                    })
+                                    }
+                                    result
+                                })
                             }
                         }
                     },
