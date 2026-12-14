@@ -3836,13 +3836,10 @@ fn guard_late_write_at_finish(
 /// decision back: a write the sidecar tracks is waited for and held in the
 /// reply of the click that caused it; an untracked one would be decided
 /// after that reply, as the page's own. The server receives none. Each
-/// frame says it is ready, with its listener in place, before it is asked to
-/// post: on a slow runner the post otherwise reached a frame still loading
-/// and no write happened at all. The post crosses a `postMessage` hop, so on
-/// a loaded runner the frame can also start its write after the click has
-/// answered; that write is the page's own by design, held in the background.
-/// Like `click_asked`, the click is then tried again, three times in all: an
-/// untracked frame fails every try. Linux only, like `guard_busy_renderer`:
+/// frame says it is ready, and its button is listed, before it is clicked.
+/// The write is that button's own: started through a parent's `postMessage`,
+/// it left after the click had answered on CI, the page's own write by
+/// design. Linux only, like `guard_busy_renderer`:
 /// 127.0.0.2 is the other site.
 fn guard_frame_renavigation(
     script: &Path,
@@ -3853,9 +3850,9 @@ fn guard_frame_renavigation(
     if !cfg!(target_os = "linux") {
         return Ok(());
     }
-    const FRAME: &str = "<p>FRAME</p><script>addEventListener('message', (event) => { \
-        if (event.data === 'post') fetch('/api/frame-save', {method: 'POST', body: 'qty=1'}).catch(() => {}); }); \
-        parent.postMessage('ready', '*');</script>";
+    const FRAME: &str = "<p>FRAME</p><button onclick=\"fetch('/api/frame-save', \
+        {method: 'POST', body: 'qty=1'}).catch(() => {})\">Frame save</button> \
+        <script>parent.postMessage('ready', '*');</script>";
     let frame_routes = || {
         vec![
             ("/frame", Reply::Html(FRAME.to_string())),
@@ -3867,7 +3864,6 @@ fn guard_frame_renavigation(
         r#"<p>FLIP</p><p id="state">frame loading</p><iframe id="f" src="{cross}/frame"></iframe>
 <button onclick="go('{cross}/frame')">Frame cross-site</button>
 <button onclick="go('/frame')">Frame same-site</button>
-<button onclick="document.getElementById('f').contentWindow.postMessage('post', '*')">Frame post</button>
 <script>
 const state = document.getElementById('state');
 function go(url) {{ state.textContent = 'frame loading'; document.getElementById('f').src = url; }}
@@ -3918,8 +3914,16 @@ addEventListener('message', (event) => {{ if (event.data === 'ready') state.text
             shown = click(&mut sidecar, lines, &shown, flip)?;
         }
         let ready = format!("frame ready at {site}");
+        let listed = |shown: &Value| {
+            shown["text"].as_str().unwrap_or("").contains(&ready)
+                && shown["elements"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|el| el["name"] == "Frame save")
+        };
         let waited = Instant::now();
-        while !shown["text"].as_str().unwrap_or("").contains(&ready) {
+        while !listed(&shown) {
             if waited.elapsed() >= Duration::from_secs(10) {
                 return Err(format!("the {step} frame did not load within 10 s: {shown}"));
             }
@@ -3927,27 +3931,17 @@ addEventListener('message', (event) => {{ if (event.data === 'ready') state.text
             shown = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?.0;
         }
         let write = json!([format!("POST {site}/api/frame-save")]);
-        for attempt in 1..=3 {
-            shown = click(&mut sidecar, lines, &shown, "Frame post")?;
-            if shown["held"] == write && shown["held_background"] == json!([]) {
-                break;
-            }
-            // Untracked, or started after the click answered, the write is
-            // decided after the reply, as the page's own; absent, never.
+        shown = click(&mut sidecar, lines, &shown, "Frame save")?;
+        if shown["held"] != write || shown["held_background"] != json!([]) {
+            // Untracked, the write is decided after the reply, as the page's
+            // own; absent, never.
             thread::sleep(Duration::from_secs(5));
             let (after, _) = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?;
-            let late = shown["held"] == json!([]) && after["held"] == json!([]) && after["held_background"] == write;
-            if !late || attempt == 3 {
-                return Err(format!(
-                    "a {step} frame's write was not tracked and held in the reply of the click that caused it \
-                     (try {attempt}): {shown}; 5 s later held {} and held_background {}",
-                    after["held"], after["held_background"]
-                ));
-            }
-            lines.push(format!(
-                "try {attempt}: the {step} frame's write left after the click answered; clicking again"
+            return Err(format!(
+                "a {step} frame's write was not tracked and held in the reply of the click that caused it: \
+                 {shown}; 5 s later held {} and held_background {}",
+                after["held"], after["held_background"]
             ));
-            shown = after;
         }
         lines.push(format!("{step} frame POST -> tracked, held in its click's reply"));
     }
