@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "description": "Pinned Playwright sidecar. The harness prepares it. A session never installs or downloads a browser.",
   "dependencies": {
-    "playwright": "1.65.1"
+    "playwright": "1.65.2"
   }
 }
