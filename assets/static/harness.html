@@ -2943,7 +2943,7 @@ function renderHelp(topic = '', compact = false) {
     }
     if (!q && compact) { renderFamilies(content); return; }
     if (!q) {
-      const start=document.createElement('p'); start.textContent='Everyday commands (click to insert, then send), or choose a topic above:'; content.appendChild(start);
+      const start=document.createElement('p'); start.textContent='Choose a topic above, or start with an everyday command (click to insert, then send):'; content.appendChild(start);
       EVERYDAY.forEach(c=>content.appendChild(commandButton(c)));
       const more=document.createElement('details'); const moreHead=document.createElement('summary');
       moreHead.textContent='More: all ' + COMMANDS.length + ' commands by family'; more.appendChild(moreHead);

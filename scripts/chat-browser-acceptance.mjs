@@ -594,6 +594,9 @@ try {
  await evaluate('document.getElementById("input").value=""');
  await send('/help');
  assert.ok(await evaluate('document.querySelector("#stream .msg:last-child").textContent.includes("Choose a topic")'),'default help must be an overview, not the complete table');
+  assert.equal(await evaluate('document.querySelectorAll("#stream .msg:last-child .cmd-row").length'),0,'the full catalog stays folded until More is opened');
+  await evaluate('(()=>{const more=document.querySelector("#stream .msg:last-child details:last-of-type");more.open=true;more.dispatchEvent(new Event("toggle"));})()');
+  assert.ok(await evaluate('document.querySelectorAll("#stream .msg:last-child .cmd-row").length')>=menu.length,'opening More shows every command by family');
  await send('/help all');
  assert.deepEqual(await evaluate('[...document.querySelectorAll("#stream .msg:last-child .c")].map(node=>node.textContent)'),menu,'help all and the sidebar must expose the same catalog');
  await evaluate('(()=>{const search=document.querySelector("#stream .msg:last-child input[type=search]");search.value="--group";search.dispatchEvent(new Event("input"));})()');
