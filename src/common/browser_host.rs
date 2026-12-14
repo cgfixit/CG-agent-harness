@@ -464,6 +464,19 @@ pub trait Driver {
     fn call(&mut self, op: Value) -> Result<Value, String>;
 }
 
+/// Fixture controls a sidecar session can start with. Only test-support
+/// fixtures set any; `Sidecar::start_with` drops them in any other build.
+#[derive(Clone, Copy, Default)]
+struct FixtureSeams {
+    /// Release an approved request with a body other than the one the
+    /// operator was shown, to prove the network gate refuses it (#1123).
+    rewrite_approved_body: bool,
+    /// How long each write's Fetch pause waits before it is decided, after
+    /// Network has reported the write: lands that decision after the
+    /// late-submit window, or after the action that caused it returned (#1247).
+    write_gate_delay: Duration,
+}
+
 /// The Node sidecar for one session. Dropping it closes stdin, so the sidecar
 /// closes Chrome and exits. A sidecar that lingers is killed.
 struct Sidecar {
@@ -580,15 +593,21 @@ impl Sidecar {
         allow_private: bool,
         policy: RequestPolicy,
     ) -> Result<Self, String> {
-        Self::start_with(script, session, headless, allow_private, policy, None, false)
+        Self::start_with(
+            script,
+            session,
+            headless,
+            allow_private,
+            policy,
+            None,
+            FixtureSeams::default(),
+        )
     }
 
     /// `start`, with takeover when `takeover` is given: a request held as the
     /// operator's step stays paused for its verdict instead of failing at once.
-    /// `rewrite_approved_body` makes the sidecar release an approved request
-    /// with a body other than the one the operator was shown; only the
-    /// takeover fixture passes true, and it reaches the sidecar only in a
-    /// test-support build, to prove the network gate refuses it (#1123).
+    /// `seams` reach the sidecar only in a test-support build; everything else
+    /// passes the default, which turns them all off.
     fn start_with(
         script: &Path,
         session: &Session,
@@ -596,7 +615,7 @@ impl Sidecar {
         allow_private: bool,
         policy: RequestPolicy,
         takeover: Option<Takeover>,
-        rewrite_approved_body: bool,
+        seams: FixtureSeams,
     ) -> Result<Self, String> {
         let playwright_root = playwright_for(script, &Home::resolve(None).root)?;
         let child = Command::new("node")
@@ -623,7 +642,12 @@ impl Sidecar {
             "grants": session.grant_strings(),
             "headless": headless,
             "allow_private": allow_private,
-            "rewrite_approved_body": rewrite_approved_body && cfg!(feature = "test-support"),
+            "rewrite_approved_body": seams.rewrite_approved_body && cfg!(feature = "test-support"),
+            "write_gate_delay_ms": if cfg!(feature = "test-support") {
+                seams.write_gate_delay.as_millis() as u64
+            } else {
+                0
+            },
             "takeover_wait_ms": wait.as_millis() as u64,
             // This host reads `withdrawn` lines; one that does not never asks for them.
             "report_withdrawn": true,
@@ -1165,7 +1189,15 @@ pub fn run_task(
     };
     // Only a job started with a wait has someone to ask (#995).
     let takeover = JOB_TAKEOVER.get().cloned();
-    let mut sidecar = Sidecar::start_with(script, &session, headless, allow_private, policy, takeover, false)?;
+    let mut sidecar = Sidecar::start_with(
+        script,
+        &session,
+        headless,
+        allow_private,
+        policy,
+        takeover,
+        FixtureSeams::default(),
+    )?;
     sidecar.deadline = deadline;
     let tools = browser_tools();
     let mut chat = |messages: &[Value]| {
@@ -2856,7 +2888,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         private,
         policy(),
         Some(takeover(Duration::from_secs(20))),
-        false,
+        FixtureSeams::default(),
     )?;
 
     // Approved once: sent once, and the page gets the server's answer.
@@ -3328,7 +3360,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         private,
         policy(),
         Some(takeover(Duration::from_secs(1))),
-        false,
+        FixtureSeams::default(),
     )?;
     let page = click_asked(&mut sidecar, &mut lines, "Save", 1, &|| {
         vec![Verdict::AllowAfter(Duration::from_secs(3))]
@@ -3358,7 +3390,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         private,
         policy(),
         Some(takeover(Duration::from_secs(6))),
-        false,
+        FixtureSeams::default(),
     )?;
     let slow_yes = Duration::from_secs(4);
     // Counted and timed from the try that was asked about.
@@ -3411,7 +3443,10 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         private,
         policy(),
         Some(takeover(Duration::from_secs(20))),
-        true,
+        FixtureSeams {
+            rewrite_approved_body: true,
+            ..FixtureSeams::default()
+        },
     )?;
     let (asked_before, saves_before) = (operator.asked().len(), count("POST /api/save"));
     let page = click_asked(&mut sidecar, &mut lines, "Save", 1, &|| vec![Verdict::Allow])?;
@@ -3619,6 +3654,8 @@ fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Resu
     lines.push(format!("fixture server received: {:?}", received(&seen)));
     drop(sidecar);
     guard_busy_renderer(script, headless, policy_file, &mut lines)?;
+    guard_late_write_at_finish(script, headless, policy_file, &mut lines)?;
+    guard_frame_renavigation(script, headless, policy_file, &mut lines)?;
     Ok(lines.join("\n"))
 }
 
@@ -3687,6 +3724,210 @@ fn guard_busy_renderer(
     sidecar.call(json!({"op":"follow_link","target":{"ref": link}}))?;
     sidecar.call(json!({"op":"observe"}))?;
     lines.push("follow_link Busy tab -> answered, and the next op too".to_string());
+    Ok(())
+}
+
+/// A finish right after a click whose late form reaches the network gate
+/// only after the late-submit window lapsed (#1247 A4). Network reports the
+/// form inside the window; the fixture seam holds its Fetch-side decision
+/// until after it. The model is scripted, the sidecar real: the host's
+/// `drain` waits for that tracked write, so the finish ends the task with
+/// the form held exactly once, the server never sees it, and the next
+/// observation does not list it again. Its own session: the seam delays
+/// every write.
+fn guard_late_write_at_finish(
+    script: &Path,
+    headless: bool,
+    policy_file: &Path,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    // Submitted 4 s after the click, inside the 5 s window its return opens;
+    // decided 4 s after that, once the window has lapsed.
+    const PAGE: &str = r#"<p>SOON</p>
+<form method="post" action="/api/order"><input name="item" value="tea"></form>
+<button onclick="setTimeout(() => document.forms[0].submit(), 4000)">Order soon</button>"#;
+    let (origin, port, seen) = serve_recording(vec![
+        ("/soon", Reply::Html(PAGE.to_string())),
+        ("/api/order", Reply::Html("<p>ORDERED</p>".to_string())),
+    ])?;
+    let base = format!("http://127.0.0.1:{port}");
+    let order = format!("POST {base}/api/order");
+    let origins = [origin];
+    let mut session = Session::general(&origins).map_err(|err| format!("{err:?}"))?;
+    let policy = RequestPolicy::from(PolicySource::File(policy_file.to_path_buf(), 64));
+    let seams = FixtureSeams {
+        write_gate_delay: Duration::from_secs(4),
+        ..FixtureSeams::default()
+    };
+    let mut sidecar = Sidecar::start_with(
+        script,
+        &session,
+        headless,
+        cfg!(feature = "test-support"),
+        policy,
+        None,
+        seams,
+    )?;
+    let mut turn = 0;
+    let mut chat = |messages: &[Value]| {
+        turn += 1;
+        let call = match turn {
+            1 => json!({"name": "navigate", "arguments": {"url": format!("{base}/soon")}}),
+            2 => {
+                let seen: Value = messages
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "tool")
+                    .and_then(|m| serde_json::from_str(m["content"].as_str()?).ok())
+                    .unwrap_or_default();
+                let button = seen["elements"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|el| el["name"] == "Order soon")
+                    .map(|el| el["ref_id"].clone())
+                    .ok_or_else(|| format!("Order soon was not listed: {seen}"))?;
+                json!({"name": "click", "arguments": {"ref_id": button}})
+            }
+            _ => json!({"name": "finish", "arguments": {"answer": "SOON-TASK-DONE"}}),
+        };
+        Ok(json!({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": call}]}}))
+    };
+    let task = format!("Open {base}/soon, click Order soon, then finish.");
+    let report = model_loop(&mut session, &mut sidecar, &mut chat, &|_| None, &task, &origins, 6)?;
+    // The click's own reply held nothing: the form came after it, and only
+    // the drain at finish found it.
+    let drained = report["transcript"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|line| line.starts_with("drain ") && line.contains("held_for_operator"));
+    if !drained
+        || report["finished"] != false
+        || !report["stopped"]
+            .as_str()
+            .is_some_and(|why| why.contains("needs the operator"))
+        || report["for_operator"] != json!([{"held": order}])
+    {
+        return Err(format!(
+            "a late form decided after the window was not held exactly once at finish: {report}"
+        ));
+    }
+    let (page, _) = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?;
+    let posted = seen
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .any(|row| row.starts_with("POST "));
+    if posted || page["held"] != json!([]) || page["held_background"] != json!([]) {
+        return Err(format!(
+            "the late form reached the server, or the next observation listed it again: {page}"
+        ));
+    }
+    lines.push("late form decided after the window -> finish waited, held it once, not sent, not listed again".into());
+    Ok(())
+}
+
+/// A cross-site frame that goes to its parent's site and back (#1247 A3).
+/// Each target swap closes the frame's CDP session, and a fresh one attaches
+/// once the frame is cross-site again, so the sidecar still sees the frame's
+/// writes on Network. The fixture seam holds each write's Fetch-side
+/// decision back: a write the sidecar tracks is waited for and held in the
+/// reply of the click that caused it; an untracked one would be decided
+/// after that reply, as the page's own. The server receives none. Linux
+/// only, like `guard_busy_renderer`: 127.0.0.2 is the other site.
+fn guard_frame_renavigation(
+    script: &Path,
+    headless: bool,
+    policy_file: &Path,
+    lines: &mut Vec<String>,
+) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    const FRAME: &str = "<p>FRAME</p><script>addEventListener('message', (event) => { \
+        if (event.data === 'post') fetch('/api/frame-save', {method: 'POST', body: 'qty=1'}).catch(() => {}); });</script>";
+    let frame_routes = || {
+        vec![
+            ("/frame", Reply::Html(FRAME.to_string())),
+            ("/api/frame-save", Reply::Html(String::new())),
+        ]
+    };
+    let (cross, _, cross_seen) = serve_recording_on("127.0.0.2", frame_routes())?;
+    let page = format!(
+        r#"<p>FLIP</p><iframe id="f" src="{cross}/frame"></iframe>
+<button onclick="go('{cross}/frame')">Frame cross-site</button>
+<button onclick="go('/frame')">Frame same-site</button>
+<button onclick="document.getElementById('f').contentWindow.postMessage('post', '*')">Frame post</button>
+<script>function go(url) {{ document.getElementById('f').src = url; }}</script>"#
+    );
+    let mut routes = frame_routes();
+    routes.push(("/flip", Reply::Html(page)));
+    let (origin, port, seen) = serve_recording(routes)?;
+    let base = format!("http://127.0.0.1:{port}");
+    let session = Session::general([&origin, &cross]).map_err(|err| format!("{err:?}"))?;
+    let policy = RequestPolicy::from(PolicySource::File(policy_file.to_path_buf(), 64));
+    let seams = FixtureSeams {
+        write_gate_delay: Duration::from_secs(4),
+        ..FixtureSeams::default()
+    };
+    let mut sidecar = Sidecar::start_with(
+        script,
+        &session,
+        headless,
+        cfg!(feature = "test-support"),
+        policy,
+        None,
+        seams,
+    )?;
+    let (mut shown, _) = guard_call(
+        &mut sidecar,
+        lines,
+        json!({"op":"navigate","url": format!("{base}/flip")}),
+    )?;
+    let click = |sidecar: &mut Sidecar, lines: &mut Vec<String>, shown: &Value, name: &str| {
+        let target = shown["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|el| el["name"] == name)
+            .and_then(|el| el["ref"].as_str())
+            .ok_or_else(|| format!("{name} was not listed: {shown}"))?
+            .to_string();
+        Ok::<Value, String>(guard_call(sidecar, lines, json!({"op":"click","target":{"ref": target}}))?.0)
+    };
+    for (step, flip, site) in [
+        ("cross-site", None, cross.as_str()),
+        ("same-site", Some("Frame same-site"), base.as_str()),
+        ("cross-site again", Some("Frame cross-site"), cross.as_str()),
+    ] {
+        if let Some(flip) = flip {
+            shown = click(&mut sidecar, lines, &shown, flip)?;
+        }
+        shown = click(&mut sidecar, lines, &shown, "Frame post")?;
+        if shown["held"] != json!([format!("POST {site}/api/frame-save")]) || shown["held_background"] != json!([]) {
+            return Err(format!(
+                "a {step} frame's write was not tracked and held in the reply of the click that caused it: {shown}"
+            ));
+        }
+        lines.push(format!("{step} frame POST -> tracked, held in its click's reply"));
+    }
+    let (later, _) = guard_call(&mut sidecar, lines, json!({"op":"observe"}))?;
+    let received = |seen: &Received| seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let (here, there) = (received(&seen), received(&cross_seen));
+    let loads = |rows: &[String]| rows.iter().filter(|row| *row == "GET /frame").count();
+    if later["held"] != json!([])
+        || later["held_background"] != json!([])
+        || here.iter().chain(&there).any(|row| row.starts_with("POST "))
+        || (loads(&here), loads(&there)) != (1, 2)
+    {
+        return Err(format!(
+            "the frame did not flip cross-site, same-site, cross-site, or a write was sent or listed twice: \
+             {later} {here:?} {there:?}"
+        ));
+    }
+    lines.push("frame cross-site -> same-site -> cross-site -> every write held once, none sent".into());
     Ok(())
 }
 

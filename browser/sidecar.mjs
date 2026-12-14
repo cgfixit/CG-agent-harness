@@ -52,6 +52,11 @@ let allowPrivate = false;
 // Only the test-support takeover fixture changes the bytes that would leave
 // the gate after approval (#1123).
 let rewriteApproved = false;
+// Only test-support fixtures set this: each write's Fetch pause waits this
+// long before it is decided, after Network has already reported the write,
+// so a fixture can land that decision after the late-submit window (#1247).
+let writeGateDelayMs = 0;
+const MAX_WRITE_GATE_DELAY_MS = 10000;
 // Requests only the operator may send: a page load, or one the model's own
 // action caused. Reported with the next observation, or by `drain` when the
 // model finishes instead; they end the task.
@@ -768,7 +773,7 @@ async function watchNetwork(owner) {
         let registered;
         const gated = new Promise((resolve) => { registered = resolve; });
         actions.set(requestId, {
-          frameId, acting, gated, registered,
+          frameId, acting, gated, registered, at: performance.now(),
           method: request.method, url: request.url, document: type === "Document",
         });
         if (acting) actionWrites += 1;
@@ -956,6 +961,7 @@ async function gate(cdp, event) {
     return cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
+    if (writeGateDelayMs) await new Promise((resolve) => setTimeout(resolve, writeGateDelayMs));
     return gateWrite(cdp, event, local);
   }
   // Last, and for every hop: a redirect's target pauses here as a new request,
@@ -1020,6 +1026,7 @@ async function start(message) {
   grants = new Set(message.grants || []);
   allowPrivate = message.allow_private === true;
   rewriteApproved = message.rewrite_approved_body === true;
+  writeGateDelayMs = Math.max(0, Math.min(MAX_WRITE_GATE_DELAY_MS, Math.trunc(Number(message.write_gate_delay_ms) || 0)));
   takeoverWaitMs = Math.max(0, Math.min(MAX_TAKEOVER_WAIT_MS, Math.trunc(Number(message.takeover_wait_ms) || 0)));
   reportWithdrawn = message.report_withdrawn === true;
   const proxyPort = await startProxy();
@@ -1375,20 +1382,36 @@ async function handle(message) {
 // What the last action left for the operator, without observing the page. A
 // finish can follow a click whose request is still asked about, or whose
 // late form is still to come, so it waits for the open question, and for
-// the late-submit window to lapse and any question that raised. That is at
-// most LATE_SUBMIT_MS plus one takeover wait, inside the parent's call
-// timeout. Nothing is reported twice: the lists are spliced.
+// the late-submit window to lapse and any question that raised. A form sent
+// inside the window can reach the network gate after it (#1247): Network
+// reports the write first, so drain then waits for the writes the page
+// started before that point, within OP_TIMEOUT_MS, and their rows are in
+// the lists. Writes the page starts later are its own, after the finish,
+// and are not waited for, so a page that keeps posting cannot hold it. A
+// wait that runs out fails the drain: the host refuses the finish rather
+// than report nothing. That is at most LATE_SUBMIT_MS, one takeover wait and
+// one OP_TIMEOUT_MS, inside the parent's call timeout. Nothing is reported
+// twice: the lists are spliced once.
 async function drain() {
+  let since;
   for (;;) {
     if (pendingApproval) {
       await pendingApproval;
       continue;
     }
     const left = lateSubmitUntil - performance.now();
-    if (left <= 0) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(left, 100)));
+    if (left > 0) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(left, 100)));
+      continue;
+    }
+    lateSubmitUntil = 0;
+    since ??= performance.now();
+    // Not only the action's own writes, as `observe` waits for: a late form
+    // is tracked after its click returned, so it was not acting.
+    const writes = [...(networks.get(page)?.actions.values() ?? [])].filter(({ at }) => at <= since);
+    if (!writes.length) break;
+    await bounded(Promise.all(writes.map(({ gated }) => gated)), "page's tracked writes");
   }
-  lateSubmitUntil = 0;
   return {
     held: held.splice(0),
     held_background: heldBackground.splice(0),
