@@ -35,7 +35,7 @@
         {
           "id": "decode-error",
           "kind": "plain",
-          "quote": "exception  tomllib. TOMLDecodeError ¶  \nSubclass of ValueError ."
+          "quote": "A TOMLDecodeError will be raised on an invalid TOML document. \n  \nThe following exceptions are available:"
         }
       ]
     },
