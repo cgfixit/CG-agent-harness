@@ -120,14 +120,7 @@ pub fn retrieve_many(
             .map_err(failed)?;
     }
     writer.commit().map_err(failed)?;
-    // Two passages per page spread hits across pages. With one page there is
-    // nothing to spread across: it may fill the limit (an exact `web_fetch`
-    // asks for three and got two).
-    let per_source = if evidence.iter().map(|p| p.url.as_str()).collect::<BTreeSet<_>>().len() <= 1 {
-        limit
-    } else {
-        2
-    };
+    let per_source = per_source(&evidence, limit);
     let reader = index.reader().map_err(failed)?;
     let searcher = reader.searcher();
     let mut parser = QueryParser::for_index(&index, vec![title, heading, body]);
@@ -175,6 +168,35 @@ pub fn retrieve_many(
             ))
         })
         .collect()
+}
+
+/// Two passages per page spread hits across pages. With one page there is
+/// nothing to spread across: it may fill the limit (an exact `web_fetch`
+/// asks for three and got two).
+fn per_source(evidence: &[Passage], limit: usize) -> usize {
+    if evidence.iter().map(|p| p.url.as_str()).collect::<BTreeSet<_>>().len() <= 1 {
+        limit
+    } else {
+        2
+    }
+}
+
+/// #875 evaluation only (`examples/evidence_selection_eval.rs`): `pool`
+/// ranked by each passage's `score`, higher first, through the same
+/// near-duplicate and per-page rules as [`retrieve`]. The caller scores the
+/// whole pool first, so suppression runs after scoring. Release builds never
+/// compile it.
+#[cfg(feature = "test-support")]
+pub fn select_by_score(pool: Vec<Passage>, limit: usize) -> Vec<Passage> {
+    let per_source = per_source(&pool, limit);
+    let candidates = pool
+        .into_iter()
+        .map(|p| {
+            let (score, tie_key, diversity_key) = (p.score, p.id.clone(), p.url.clone());
+            RankedCandidate::new(p, score, tie_key, diversity_key)
+        })
+        .collect();
+    crate::server::retrieval_ranking::select_diverse(candidates, limit, per_source, |p| &p.text)
 }
 
 #[derive(Debug, Default, Serialize)]
