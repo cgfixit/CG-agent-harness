@@ -105,13 +105,18 @@
         },
         {
           "id": "unavailable-4xx",
-          "kind": "number",
-          "quote": "such status codes are in the 400-499 range."
+          "kind": "exception",
+          "quote": "If a server status code indicates that the robots.txt file is unavailable to the crawler, then the\ncrawler MAY access any resources on the server."
         },
         {
           "id": "unreachable-disallow",
           "kind": "plain",
           "quote": "this means the robots.txt file\nis undefined and the crawler MUST assume complete disallow."
+        },
+        {
+          "id": "unreachable-5xx",
+          "kind": "number",
+          "quote": "server errors are identified by status codes in the 500-599 range."
         },
         {
           "id": "cache-24-hours",
