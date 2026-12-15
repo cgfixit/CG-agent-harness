@@ -1722,7 +1722,7 @@ mod tests {
 
     /// #1323: a console chat turn recorded with `web.capture.enabled`, then
     /// converted, matches what `capture` writes for the same world (listing
-    /// rows and page body) and replays with no miss.
+    /// rows and page body) and replays with no miss under `baseline` and `A`.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_console_web_capture_converts_to_a_capture_that_replays() {
@@ -1806,14 +1806,17 @@ mod tests {
                 "{field}"
             );
         }
-        let output = tempfile::tempdir().unwrap();
-        let mut options = replay_options(output.path(), "baseline");
-        options.captures = converted.path().into();
-        let summary = run(&options, &fixtures()).await.unwrap();
-        assert_eq!(summary["misses"], 0, "{summary}");
-        let record = run_record(output.path(), "baseline");
-        assert_eq!(record["replay"]["pages_served"], 1, "{record}");
-        assert_eq!(record["web_tools"][1]["ok"], true, "{record}");
+        // #1323 step 4 replays under the reference candidate A.
+        for profile in ["baseline", "A"] {
+            let output = tempfile::tempdir().unwrap();
+            let mut options = replay_options(output.path(), profile);
+            options.captures = converted.path().into();
+            let summary = run(&options, &fixtures()).await.unwrap();
+            assert_eq!(summary["misses"], 0, "{profile}: {summary}");
+            let record = run_record(output.path(), profile);
+            assert_eq!(record["replay"]["pages_served"], 1, "{profile}: {record}");
+            assert_eq!(record["web_tools"][1]["ok"], true, "{profile}: {record}");
+        }
     }
 
     /// A listed URL the capture could not read is kept as a failed read; its
