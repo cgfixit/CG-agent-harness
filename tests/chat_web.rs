@@ -3477,11 +3477,30 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
             .collect();
         let expected = captured_inputs.lock().unwrap();
         assert_eq!(rows.len(), expected.len());
-        for (row, (_, _, channel, text)) in rows.iter().zip(expected.iter()) {
+        let mut turns = std::collections::BTreeMap::new();
+        for (row, (later_turn, _, channel, text)) in rows.iter().zip(expected.iter()) {
             assert!(row["text"] == *text, "capture must match the model request");
             assert_eq!(row["channel"], *channel);
             assert_eq!(row["text_sha256"], cgagentharness::common::sha256_hex(text));
             assert_eq!(row["original_sha256"], original_sha256);
+            // #1323: schema 2 stamps the chat session and turn on each record,
+            // and a read keeps the whole extracted page it was selected from.
+            assert_eq!(row["schema_version"], 2);
+            assert_eq!(row["run"]["session_id"], sid);
+            let turn = row["run"]["turn_id"].as_str().unwrap();
+            assert_eq!(turns.entry(*later_turn).or_insert(turn), &turn, "one turn id per turn");
+            let page = &row["page"];
+            if *channel == "restored-passages" {
+                assert!(page.is_null(), "a restored passage has no page read");
+            } else {
+                assert_eq!(page["url"], "http://docs.example/docs/item"); // DevSkim: ignore DS137138 because docs.example resolves only to the test listener.
+                let page_text = page["text"].as_str().unwrap();
+                assert!(page_text.contains("RECOVERY_ANCHOR requires two replicas."));
+                assert_eq!(page["content_hash"], cgagentharness::common::sha256_hex(page_text));
+            }
+        }
+        if turns.len() == 2 {
+            assert_ne!(turns[&false], turns[&true], "each loop turn has its own id");
         }
     }
     fixture.abort();

@@ -1,10 +1,19 @@
 //! Opt-in evaluation capture. Raw tool text stays outside the content-free audit.
-use super::state::AppState;
+//!
+//! Schema 2 (#1323) stamps each record with the chat session and web turn that
+//! produced it, and keeps the whole extracted page a fetch selected its
+//! passages from, so `examples/research_replay.rs convert` can rebuild one
+//! question's replay input without the web cache.
+use super::{state::AppState, web_search::Page};
 use crate::common::{random_hex, sha256_hex};
 use serde_json::json;
 use std::path::Path;
 
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+const SCHEMA_VERSION: u64 = 2;
+/// A fetched page keeps its extracted text up to this size. A longer one keeps
+/// its metadata and says `text_omitted`, so the record still fits a line.
+const MAX_PAGE_TEXT_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(unix)]
 const MAX_CAPTURE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -12,14 +21,48 @@ pub(super) struct Pending {
     pub channel: &'static str,
     pub text: String,
     pub original_sha256: Option<String>,
+    /// The whole page a fetch selected `text` from; `None` for other channels.
+    pub page: Option<Page>,
+}
+
+/// Which chat session and web turn a record came from. One turn's records
+/// share `turn_id`; it means nothing outside this file.
+#[derive(Clone)]
+pub(super) struct Run {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+impl Run {
+    pub fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            turn_id: random_hex(16),
+        }
+    }
+}
+
+fn page_record(page: &Page) -> serde_json::Value {
+    let mut record = json!({
+        "url": page.url, "title": page.title, "status": page.status,
+        "content_type": page.content_type, "fetched_at": page.fetched_at,
+        "content_hash": page.content_hash,
+    });
+    if page.text.len() <= MAX_PAGE_TEXT_BYTES {
+        record["text"] = json!(page.text);
+    } else {
+        record["text_omitted"] = json!("over_cap");
+    }
+    record
 }
 
 /// Called only after the model call succeeds, with the exact tool strings it received.
 /// A capture failure changes no admission or model response; its audit row names no text.
-pub(super) async fn delivered(state: &AppState, pending: Vec<Pending>) {
+pub(super) async fn delivered(state: &AppState, run: &Run, pending: Vec<Pending>) {
     if pending.is_empty() {
         return;
     }
+    let run = run.clone();
     let directory = state.home.data_dir().join("web-capture");
     let rows = tokio::task::spawn_blocking(move || {
         pending
@@ -33,13 +76,17 @@ pub(super) async fn delivered(state: &AppState, pending: Vec<Pending>) {
                     _ => ("agent-document", "tool-result.json", "harness-tool-json"),
                 };
                 let mut record = json!({
-                    "schema_version": 1, "source_id": source_id, "channel": item.channel,
+                    "schema_version": SCHEMA_VERSION, "source_id": source_id, "channel": item.channel,
+                    "run": {"session_id": run.session_id, "turn_id": run.turn_id},
                     "name": name, "policy": policy, "text": item.text,
                     "text_sha256": digest, "extractor": extractor,
                     "extractor_version": env!("CARGO_PKG_VERSION"), "actual_decision": "admitted"
                 });
                 if let Some(original) = item.original_sha256 {
                     record["original_sha256"] = json!(original);
+                }
+                if let Some(page) = &item.page {
+                    record["page"] = page_record(page);
                 }
                 let written = serde_json::to_vec(&record)
                     .ok()
@@ -169,5 +216,39 @@ mod tests {
         let linked_directory = home.path().join("linked-directory");
         symlink(&directory, &linked_directory).unwrap();
         assert!(append(&linked_directory, line).is_err());
+    }
+
+    #[test]
+    fn a_page_keeps_its_text_up_to_the_cap_and_never_its_links() {
+        let page = |text: String| Page {
+            url: "https://docs.invalid/a".into(),
+            title: "A".into(),
+            content_hash: sha256_hex(&text),
+            original_sha256: Some("b".repeat(64)),
+            chars: text.len(),
+            text,
+            links: vec!["https://docs.invalid/private-link".into()],
+            status: 200,
+            content_type: "text/plain".into(),
+            bytes: 0,
+            transfer_bytes: 0,
+            fetched_at: 1.0,
+            extraction_version: 1,
+            policy_revision: "a".repeat(64),
+            etag: Some("etag".into()),
+            last_modified: None,
+            via: None,
+        };
+        let at_cap = "x".repeat(MAX_PAGE_TEXT_BYTES);
+        assert_eq!(
+            page_record(&page(at_cap.clone())),
+            json!({"url":"https://docs.invalid/a","title":"A","status":200,"content_type":"text/plain",
+                "fetched_at":1.0,"content_hash":sha256_hex(&at_cap),"text":at_cap})
+        );
+        let over = "x".repeat(MAX_PAGE_TEXT_BYTES + 1);
+        let record = page_record(&page(over.clone()));
+        assert!(record.get("text").is_none());
+        assert_eq!(record["text_omitted"], "over_cap");
+        assert_eq!(record["content_hash"], sha256_hex(&over));
     }
 }

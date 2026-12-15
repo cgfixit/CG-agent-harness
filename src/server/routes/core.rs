@@ -1975,6 +1975,7 @@ pub(crate) async fn chat_inner(
             req.loop_turn,
             &session.goal,
             &req.message,
+            &session.session_id,
             active_loop.as_ref().map(|run| run.run_id.as_str()),
             output,
             &local_usage,

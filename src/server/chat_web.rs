@@ -838,6 +838,7 @@ pub async fn run_stream(
     loop_turn: bool,
     goal: &str,
     user_message: &str,
+    session_id: &str,
     run_id: Option<&str>,
     output: Option<&tokio::sync::mpsc::Sender<Value>>,
     usage_snapshot: &std::sync::Mutex<UsageSnapshot>,
@@ -850,7 +851,7 @@ pub async fn run_stream(
         _ = lease.token.cancelled() => Err(error("WEB_CANCELLED", "chat web turn cancelled")),
         // A turn of several tool rounds gets more than one call's deadline; each
         // model call keeps its own (`ChatClient::timeout_for`).
-        result = tokio::time::timeout(Duration::from_secs_f64(state.web_turn_deadline_sec(model, &web.limits).max(1.0)), run_inner(state, web, owner, sign_in, system, history, model, cap, temperature, token_ratio, web_mode, result_reads, sized_tuned, loop_turn, goal, user_message, run_id, output, &mut usage, &mut known_completion_tokens, usage_snapshot)) =>
+        result = tokio::time::timeout(Duration::from_secs_f64(state.web_turn_deadline_sec(model, &web.limits).max(1.0)), run_inner(state, web, owner, sign_in, system, history, model, cap, temperature, token_ratio, web_mode, result_reads, sized_tuned, loop_turn, goal, user_message, session_id, run_id, output, &mut usage, &mut known_completion_tokens, usage_snapshot)) =>
             result.unwrap_or_else(|_| Err(error("WEB_TIMEOUT", "chat web turn deadline exceeded"))),
     };
     result.map_err(|failure| {
@@ -894,6 +895,7 @@ async fn run_inner(
     loop_turn: bool,
     goal: &str,
     user_message: &str,
+    session_id: &str,
     run_id: Option<&str>,
     output: Option<&tokio::sync::mpsc::Sender<Value>>,
     usage: &mut Option<crate::llm::spend::UsageTokens>,
@@ -906,6 +908,7 @@ async fn run_inner(
         .collect();
     let mut events = Vec::new();
     let capture_enabled = state.cfg.flag_is_true("web.capture.enabled");
+    let capture_run = super::web_capture::Run::new(session_id);
     let mut captures = Vec::new();
     let mut sources = Vec::new();
     let authorized = Authorized::default();
@@ -1135,6 +1138,7 @@ async fn run_inner(
                         channel: "restored-passages",
                         text: shown.to_string(),
                         original_sha256: passage.original_sha256.clone(),
+                        page: None,
                     });
                 }
             }
@@ -1454,7 +1458,7 @@ async fn run_inner(
                 return Err(err);
             }
         };
-        super::web_capture::delivered(state, std::mem::take(&mut captures)).await;
+        super::web_capture::delivered(state, &capture_run, std::mem::take(&mut captures)).await;
         let totals = usage.get_or_insert_with(|| crate::llm::spend::UsageTokens {
             input_tokens: Some(0),
             output_tokens: Some(0),
@@ -1792,7 +1796,7 @@ async fn run_inner(
             let target = argv.first().cloned().unwrap_or_default();
             let mut call_args = tool_args_record(name, args);
             let mut selected = Vec::new();
-            let mut original_sha256 = None;
+            let mut fetched_page = None;
             if selected_outcome.is_none() {
                 assert_allowed(name, &argv, &callable_names, &state.audit)
                     .map_err(|e| error("WEB_TOOL_DENIED", &e.message))?;
@@ -1944,9 +1948,9 @@ async fn run_inner(
                                                 "status":failure.details["status"],"loop_turn":loop_turn}));
                                     }
                                 })
-                                .map(|(mut result, found, original)| {
+                                .map(|(mut result, found, page)| {
                                     selected = found;
-                                    original_sha256 = original;
+                                    fetched_page = capture_enabled.then_some(page);
                                     if refresh {
                                         refreshed.extend(canonical);
                                     }
@@ -2110,7 +2114,11 @@ async fn run_inner(
                             .as_str()
                             .expect("tool_message serializes content")
                             .to_owned(),
-                        original_sha256,
+                        original_sha256: fetched_page
+                            .as_ref()
+                            .and_then(|page: &super::web_search::Page| page.source_sha256())
+                            .map(str::to_owned),
+                        page: fetched_page,
                     });
                 }
             }

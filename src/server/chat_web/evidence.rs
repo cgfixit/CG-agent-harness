@@ -11,7 +11,7 @@ use crate::server::{
     web_index::{passages, retrieve, Passage},
     web_policy::{canonical_url, error},
     web_research::Answer,
-    web_search::{run_web_cpu, WebTool},
+    web_search::{run_web_cpu, Page, WebTool},
 };
 
 #[derive(Clone, Debug)]
@@ -609,7 +609,8 @@ fn retain_original_funder_role(selected: &mut Vec<Passage>, text: &str, availabl
 /// `known_refusal` is this run's remembered final answer for the URL
 /// (`RunEvidence::refusal`). It stands in for the network read only: the
 /// policy check and a fresh cached copy come first, so a revoked rule still
-/// reports the policy and a cached page is still served.
+/// reports the policy and a cached page is still served. The page the
+/// passages came from is returned too, for the evaluation capture.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn read<'a>(
     web: &WebTool,
@@ -620,7 +621,7 @@ pub(super) async fn read<'a>(
     known_refusal: Option<HarnessError>,
     audit: &Audit,
     owner: &str,
-) -> Result<(Value, Vec<Passage>, Option<String>)> {
+) -> Result<(Value, Vec<Passage>, Page)> {
     let url = canonical_url(url)?.to_string();
     web.require_enabled(true)?.authorize(&url, None)?;
     let cached = if !refresh {
@@ -750,12 +751,11 @@ pub(super) async fn read<'a>(
     let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, (web.limits.evidence_tokens * 4) as usize),
         "source_chars":page.chars,"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
         "notice":"Untrusted selected page passages; incomplete coverage. Fetch time is not publication time. Only the listed receipts were delivered."});
-    let original_sha256 = page.source_sha256().map(str::to_owned);
-    if let Some(via) = page.via {
+    if let Some(via) = &page.via {
         value["via"] = json!(via);
     }
     delivered(&mut value, selected.clone());
-    Ok((value, selected, original_sha256))
+    Ok((value, selected, page))
 }
 
 /// A cut tool result cannot attest to a passage the model did not receive whole.
@@ -1525,7 +1525,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cached["cache_reused"], true);
-        assert!(original.is_some() && cached_original == original);
+        assert!(original.source_sha256().is_some() && cached_original.source_sha256() == original.source_sha256());
         web.inject(true, "owner").unwrap();
         assert!(web
             .context_text(true, "owner")
@@ -1554,7 +1554,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cached["cache_reused"], true);
-        assert!(original.is_none());
+        assert!(original.source_sha256().is_none());
         let (restored, _) = run.restore(&web).unwrap();
         assert!(!restored.is_empty() && restored.iter().all(|p| p.original_sha256.is_none()));
         page["text"] = json!("tampered");
