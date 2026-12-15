@@ -1,7 +1,22 @@
 {
   "issue": 875,
   "phase": 2,
-  "status": "draft: the gold spans, questions and follow-up queries await the operator's review sitting. Freeze them, and the phase 3 thresholds, before any candidate is scored against this corpus.",
+  "status": "frozen at the operator's review sitting on 2026-12-15 (#875): the gold spans, their kinds, the questions and follow-up queries, and the phase 3 verdict below are final. Change any of them only by a new operator decision recorded under `review`, before any candidate is scored against this corpus.",
+  "thresholds": "Phase 3, frozen unchanged from the operator's 2026-12-08 decision: a candidate passes when it covers at least as many spans as `lexical` and loses none of the negation, exception or number spans `lexical` covers. Zero margin.",
+  "review": {
+    "date": "2026-12-15",
+    "questions": "Replaced at the operator's request with user-level wording that names no clause. The drafted follow-up queries listed the spans' own terms and were dropped. Caveat: Claude wrote the new ones after drafting the spans, as it did the drafts.",
+    "spans": [
+      "python-tomllib decode-error: the heading fragment 'TOMLDecodeError ¶ Subclass of ValueError .' became the rule 'A TOMLDecodeError will be raised on an invalid TOML document.', extended by the next line because the sentence alone occurs twice.",
+      "sqlite-conflict fail-scope: added (exception), FAIL works only for uniqueness, NOT NULL and CHECK constraints; a foreign key violation aborts.",
+      "rfc9309 unavailable-4xx: the bare '400-499 range' became the rule it qualifies (an unavailable robots.txt lets the crawler access any resource), relabeled number to exception.",
+      "rfc9309 unreachable-5xx: added (number), the 500-599 server-error range.",
+      "rfc9309 unreachable-disallow: relabeled plain to exception, as the fallback when robots.txt is unreachable.",
+      "All other spans kept as drafted."
+    ],
+    "spacing": "python-tomllib parse-float-return ('a list , else') and sqlite-conflict not-check-fk ('constraints .') keep the extractor's spacing and are scored on selection, as the pilot's scoring-limitation note allows.",
+    "count": "29 spans (tomllib 6, SQLite 8, RFC 9309 8, RFC 8785 7) against the pilot rubric's 26 (6, 7, 6, 7): SQLite adds fail-scope; RFC 9309 adds unreachable-5xx and one drafted span beyond the pilot's six. Kept: the verdict compares candidates with each other, not with the pilot."
+  },
   "capture": "Each source was downloaded once with curl (no compression requested) through this session's HTTPS proxy, then extracted offline with `cargo run --locked --example evidence_selection_eval -- --extract FILE --content-type TYPE --url URL --pdf-worker BIN`, BIN being `cgagentharness` built from main 2c0fd61 with no features. The proxy re-signs TLS, so `status`, the headers and the bytes are as it relayed them.",
   "drafting": "Propositions are the clauses the 2026-11-14 pilot (docs/learning/pdf-web-evidence-pilot.txt) names for each source, written from the RFC Editor's .txt renderings and the HTML pages as published, never from selection output. Each quote is then the matching run of the extracted text, so it can be scored byte for byte; a run differs from the rendering only in whitespace, line breaks, and the spaces inline markup leaves at punctuation.",
   "kinds": {

@@ -13,7 +13,7 @@ Deterministic test inputs; no live-provider credentials required.
   [`../structured_memory_suggestions.rs`](../structured_memory_suggestions.rs).
 - [`web-research/`](web-research/): an offline virtual-site page and query
   corpus for [examples/web_research_benchmark.rs](../../examples/web_research_benchmark.rs).
-- [`evidence-selection/`](evidence-selection/): #875's draft pilot corpus with provenance, for [examples/evidence_selection_eval.rs](../../examples/evidence_selection_eval.rs).
+- [`evidence-selection/`](evidence-selection/): #875's frozen pilot corpus with provenance, for [examples/evidence_selection_eval.rs](../../examples/evidence_selection_eval.rs).
 - [`research-baseline/`](research-baseline/) holds the approved 12-question corpus, manifest, candidate overlays, replay captures and provenance matrix for [#772](https://github.com/cgfixit/CG-agent-harness/issues/772), checked by [`research_baseline_corpus.rs`](../research_baseline_corpus.rs).
 
 Run the [reference](../../examples/research_replay.rs) with `cargo run --locked --example research_replay -- replay OUTPUT --profile A --captures CAPTURE_DIR`.
