@@ -2,6 +2,15 @@
 //!
 //! `cargo run --locked --example evidence_selection_eval -- --synthetic`
 //! `cargo run --locked --example evidence_selection_eval -- --corpus FILE [--embed-model all-minilm [--embed-url URL]]`
+//! `cargo run --locked --example evidence_selection_eval -- --extract FILE --content-type TYPE --url URL [--pdf-worker BIN]`
+//!
+//! `--extract` (#875 phase 2) reads one downloaded source as an exact
+//! `web_fetch` of URL would: the shipped size caps and type list, then
+//! production `web_search::extract` for HTML or text, or `pdf_text::extract`
+//! for a PDF in the `BIN pdf-text-worker` child (BIN is `cgagentharness` from
+//! this checkout; a PDF needs it). It fetches nothing and prints the raw and
+//! extracted SHA-256 with the text. `tests/fixtures/evidence-selection/`
+//! holds the four pilot sources extracted this way.
 //!
 //! Three candidates pick passages from one page under the same budget
 //! (three passages, 3,600 characters):
@@ -26,11 +35,11 @@
 //! the negation, exception or number spans `lexical` covers.
 use anyhow::{bail, ensure, Context};
 use cgagentharness::{
-    common::sha256_hex,
+    common::{config::AppConfig, pdf_text, sha256_bytes_hex, sha256_hex},
     server::{
         web_index::{passages, retrieve, select_by_score, Passage},
         web_policy::{Policy, Rule},
-        web_search::Page,
+        web_search::{self, Limits, Page},
     },
 };
 use serde::Deserialize;
@@ -540,8 +549,77 @@ fn synthetic() -> Corpus {
     }
 }
 
+/// One downloaded source as production extraction reads it; see the header.
+fn extract_source(file: &str, content_type: &str, url: &str, worker: Option<String>) -> anyhow::Result<Value> {
+    let config = AppConfig::from_str(AppConfig::embedded_default(), std::path::Path::new("config.yaml"))?;
+    let limits = Limits::load(&config)?;
+    // As the fetch reads `Content-Type`: no parameters, lower case.
+    let kind = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let pdf = kind == pdf_text::MIME;
+    ensure!(
+        pdf || matches!(
+            kind.as_str(),
+            "text/plain" | "text/html" | "application/xhtml+xml" | "text/markdown"
+        ),
+        "--content-type is not a type a fetch reads"
+    );
+    let base = reqwest::Url::parse(url).context("--url is not a URL")?;
+    let data = std::fs::read(file).context("--extract is unreadable")?;
+    let limit = if pdf {
+        limits.pdf_response_bytes
+    } else {
+        limits.response_bytes
+    };
+    ensure!(
+        data.len() <= limit,
+        "the file is over the shipped response cap of {limit} bytes"
+    );
+    let raw_sha256 = sha256_bytes_hex(&data);
+    let raw_bytes = data.len();
+    let text = if pdf {
+        let worker = worker.context("a PDF needs --pdf-worker BIN, so it is parsed in the production worker")?;
+        pdf_text::set_test_worker_exe(worker.into());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(limits.request_seconds);
+        pdf_text::extract(&data, deadline)
+            .map_err(|e| anyhow::anyhow!("PDF text could not be extracted: {}", e.code))?
+            .to_string()
+    } else {
+        let body =
+            String::from_utf8(data).unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
+        web_search::extract(&body, &kind, &base, limits.html_parser_handles, || Ok(()))
+            .map_err(|e| anyhow::anyhow!("the page could not be extracted: {}", e.code))?
+            .1
+    };
+    let extracted_sha256 = sha256_hex(&text);
+    let report = json!({"url": url, "content_type": kind, "raw_bytes": raw_bytes, "raw_sha256": raw_sha256,
+        "extracted_sha256": extracted_sha256, "text": text});
+    Ok(report)
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--extract") {
+        let (mut file, mut kind, mut url, mut worker) = (None, None, None, None);
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            let value = it.next().cloned().with_context(|| format!("{arg} needs a value"));
+            match arg.as_str() {
+                "--extract" => file = Some(value?),
+                "--content-type" => kind = Some(value?),
+                "--url" => url = Some(value?),
+                "--pdf-worker" => worker = Some(value?),
+                other => bail!("unknown argument {other:?}; see the header of examples/evidence_selection_eval.rs"),
+            }
+        }
+        let (Some(file), Some(kind), Some(url)) = (file, kind, url) else {
+            bail!("--extract needs FILE, --content-type TYPE and --url URL");
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&extract_source(&file, &kind, &url, worker)?)?
+        );
+        return Ok(());
+    }
     let mut corpus = None;
     let mut use_synthetic = false;
     let mut model = None;
@@ -670,6 +748,34 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(status(&case.text, &case.gold[0].quote, &both), Status::Covered);
+    }
+
+    /// #875 phase 2: each committed case is its source's recorded production
+    /// extraction. This checks the frozen inputs only; it scores no candidate.
+    #[test]
+    fn the_committed_corpus_is_the_recorded_extraction_of_its_sources() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evidence-selection");
+        let corpus: Corpus = serde_json::from_slice(&std::fs::read(dir.join("corpus.json")).unwrap()).unwrap();
+        check(&corpus).unwrap();
+        let manifest: Value = serde_json::from_slice(&std::fs::read(dir.join("sources.json")).unwrap()).unwrap();
+        let sources = manifest["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), corpus.cases.len(), "one source per case");
+        for case in &corpus.cases {
+            let source = sources.iter().find(|s| s["id"] == case.id.as_str()).unwrap();
+            assert_eq!(
+                source["extracted_sha256"],
+                sha256_hex(&case.text),
+                "{}: text is not the recorded extraction",
+                case.id
+            );
+            for key in ["url", "fetched_utc", "content_type", "raw_sha256", "license"] {
+                assert!(
+                    source[key].as_str().is_some_and(|v| !v.is_empty()),
+                    "{}: {key} is missing",
+                    case.id
+                );
+            }
+        }
     }
 
     #[test]

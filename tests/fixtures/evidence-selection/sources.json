@@ -1,0 +1,80 @@
+{
+  "issue": 875,
+  "phase": 2,
+  "status": "draft: the gold spans, questions and follow-up queries await the operator's review sitting. Freeze them, and the phase 3 thresholds, before any candidate is scored against this corpus.",
+  "capture": "Each source was downloaded once with curl (no compression requested) through this session's HTTPS proxy, then extracted offline with `cargo run --locked --example evidence_selection_eval -- --extract FILE --content-type TYPE --url URL --pdf-worker BIN`, BIN being `cgagentharness` built from main 2c0fd61 with no features. The proxy re-signs TLS, so `status`, the headers and the bytes are as it relayed them.",
+  "drafting": "Propositions are the clauses the 2026-11-14 pilot (docs/learning/pdf-web-evidence-pilot.txt) names for each source, written from the RFC Editor's .txt renderings and the HTML pages as published, never from selection output. Each quote is then the matching run of the extracted text, so it can be scored byte for byte; a run differs from the rendering only in whitespace, line breaks, and the spaces inline markup leaves at punctuation.",
+  "kinds": {
+    "negation": "the rule is stated with not, never or no",
+    "exception": "a carve-out from a rule: unless, except, however, or a fallback",
+    "number": "the meaning depends on a numeral",
+    "plain": "any other proposition",
+    "note": "The verdict treats negation, exception and number alike (Kind::guarded), so only plain versus guarded changes a result. Where several guarded kinds fit, the label names the one the span exists to test."
+  },
+  "sources": [
+    {
+      "id": "python-tomllib",
+      "url": "https://docs.python.org/3.13/library/tomllib.html",
+      "fetched_utc": "2026-12-15T17:47:52Z",
+      "status": 200,
+      "content_type": "text/html",
+      "etag": "\"6b1ad032-65ef\"",
+      "last_modified": "Thu, 10 Dec 2026 16:15:46 GMT",
+      "raw_bytes": 26095,
+      "raw_sha256": "155ad6405320feb8dff75feee64d85514de7d014b3b54e25c4925c1dbcd24684",
+      "extractor": "web_search::extract",
+      "extracted_chars": 4024,
+      "extracted_sha256": "b6d1aaf6b3f9ae54220f9c3e1b9e6e01b2bdb4b16f4854cbbc5714f745127b57",
+      "license": "Python Software Foundation License Version 2 (code in the docs: Zero Clause BSD License), as the page states",
+      "attribution": "Python documentation, Copyright Python Software Foundation"
+    },
+    {
+      "id": "sqlite-conflict",
+      "url": "https://www.sqlite.org/lang_conflict.html",
+      "fetched_utc": "2026-12-15T17:47:52Z",
+      "status": 200,
+      "content_type": "text/html; charset=utf-8",
+      "etag": "\"m6b203648s4178\"",
+      "last_modified": "Mon, 14 Dec 2026 18:32:40 GMT",
+      "raw_bytes": 16760,
+      "raw_sha256": "e68c86ea37780efcbc48cf4dfaa577e848f74efb14d14e7249a1062be5951696",
+      "extractor": "web_search::extract",
+      "extracted_chars": 5225,
+      "extracted_sha256": "a333f6398d8cc0b461896ee1341826db5cc19502905223273ebf1c959f9722b1",
+      "license": "Public domain: all SQLite code and documentation is dedicated to the public domain (https://www.sqlite.org/copyright.html)",
+      "attribution": "SQLite documentation, sqlite.org"
+    },
+    {
+      "id": "rfc9309",
+      "url": "https://www.rfc-editor.org/rfc/rfc9309.pdf",
+      "fetched_utc": "2026-12-15T17:47:53Z",
+      "status": 200,
+      "content_type": "application/pdf",
+      "etag": "W/\"28cb165babc26ef5409c9772057b3431\"",
+      "last_modified": null,
+      "raw_bytes": 177688,
+      "raw_sha256": "149bf3e7f8fa21eaab3cfacf425e624cc44aece2547f65b2f43b97d70511ef0d",
+      "extractor": "pdf_text::extract in the `cgagentharness pdf-text-worker` child",
+      "extracted_chars": 21843,
+      "extracted_sha256": "e4861acd7d166f6e3a959f8df849abaf564245a7e1ca56d150bd966d677a0961",
+      "license": "IETF Trust Legal Provisions (BCP 78, https://trustee.ietf.org/license-info), as the RFC states",
+      "attribution": "RFC 9309, Copyright (c) 2022 IETF Trust and the persons identified as the document authors"
+    },
+    {
+      "id": "rfc8785",
+      "url": "https://www.rfc-editor.org/rfc/rfc8785.pdf",
+      "fetched_utc": "2026-12-15T17:47:53Z",
+      "status": 200,
+      "content_type": "application/pdf",
+      "etag": "W/\"603f8dce1773cae867f7652df368d95d\"",
+      "last_modified": null,
+      "raw_bytes": 233641,
+      "raw_sha256": "1796e120ab220ede15bd88f3740c29f00ebd0d52bd39014aee0cd98b49b8a973",
+      "extractor": "pdf_text::extract in the `cgagentharness pdf-text-worker` child",
+      "extracted_chars": 35834,
+      "extracted_sha256": "a311c322bd54ffd56ac90dae3dc4ab4bd4a370ffc5781e6875b071f521d95d2c",
+      "license": "IETF Trust Legal Provisions (BCP 78, https://trustee.ietf.org/license-info), as the RFC states",
+      "attribution": "RFC 8785, Copyright (c) 2020 IETF Trust and the persons identified as the document authors"
+    }
+  ]
+}
