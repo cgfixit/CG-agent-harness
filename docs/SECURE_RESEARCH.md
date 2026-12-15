@@ -112,13 +112,15 @@ private-address checks apply. `web_search` waits at most
 
 ### Chat capture for offline evaluation
 
-Restart a disposable single-account macOS or Linux home with
-`web.capture.enabled: true` (ships false). The private mode-0600
-`data/web-capture/capture.jsonl` (128 MiB cap) holds fitted chat tool
-strings and restored goal passages after successful model calls.
-`original_sha256` hashes the downloaded bytes when known; `text_sha256`
-hashes the replay input. Audit keeps IDs, digests, channels and write status.
-See [offline replay](https://github.com/cgfixit/yara-gate/issues/294).
+Restart a disposable single-account macOS/Linux home with
+`web.capture.enabled: true` (ships false). After successful model calls,
+private mode-0600 `data/web-capture/` (128 MiB cap) keeps fitted tool strings,
+restored goal passages, in yara-gate's `capture.jsonl`;
+`pages.jsonl` adds session, turn, read pages' text (4 MiB). Hashes:
+`text_sha256` replay input, `original_sha256` downloaded bytes. Audit: IDs,
+digests, channels, write status. Replay:
+[`convert`](../examples/research_replay/convert.rs),
+[yara-gate#294](https://github.com/cgfixit/yara-gate/issues/294).
 
 ### Google search
 

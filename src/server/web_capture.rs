@@ -1,10 +1,27 @@
 //! Opt-in evaluation capture. Raw tool text stays outside the content-free audit.
-use super::state::AppState;
+//!
+//! `capture.jsonl` is yara-gate's replay input (`yara-gate replay
+//! capture.jsonl`), so it keeps that schema 1 and only its keys: yara-gate
+//! refuses an unknown key or version. Each record also gets one line in
+//! `pages.jsonl` with the same `source_id` (#1323): the chat session and web
+//! turn that produced it, and for a read the whole extracted page its passages
+//! came from, so `examples/research_replay.rs convert` can rebuild one
+//! question's replay input without the web cache. Both lines are appended
+//! under one lease, or neither is.
+use super::{state::AppState, web_search::Page};
 use crate::common::{random_hex, sha256_hex};
 use serde_json::json;
 use std::path::Path;
 
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// yara-gate's capture schema; `capture.jsonl` never carries another.
+const SCHEMA_VERSION: u64 = 1;
+/// `pages.jsonl`, read only by this repository's converter.
+const PAGES_SCHEMA_VERSION: u64 = 1;
+/// A fetched page keeps its extracted text up to this size. A longer one keeps
+/// its metadata and says `text_omitted`, so the record still fits a line.
+const MAX_PAGE_TEXT_BYTES: usize = 4 * 1024 * 1024;
+/// Both files together.
 #[cfg(unix)]
 const MAX_CAPTURE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -12,14 +29,48 @@ pub(super) struct Pending {
     pub channel: &'static str,
     pub text: String,
     pub original_sha256: Option<String>,
+    /// The whole page a fetch selected `text` from; `None` for other channels.
+    pub page: Option<Page>,
+}
+
+/// Which chat session and web turn a record came from. One turn's records
+/// share `turn_id`; it means nothing outside this file.
+#[derive(Clone)]
+pub(super) struct Run {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+impl Run {
+    pub fn new(session_id: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            turn_id: random_hex(16),
+        }
+    }
+}
+
+fn page_record(page: &Page) -> serde_json::Value {
+    let mut record = json!({
+        "url": page.url, "title": page.title, "status": page.status,
+        "content_type": page.content_type, "fetched_at": page.fetched_at,
+        "content_hash": page.content_hash,
+    });
+    if page.text.len() <= MAX_PAGE_TEXT_BYTES {
+        record["text"] = json!(page.text);
+    } else {
+        record["text_omitted"] = json!("over_cap");
+    }
+    record
 }
 
 /// Called only after the model call succeeds, with the exact tool strings it received.
 /// A capture failure changes no admission or model response; its audit row names no text.
-pub(super) async fn delivered(state: &AppState, pending: Vec<Pending>) {
+pub(super) async fn delivered(state: &AppState, run: &Run, pending: Vec<Pending>) {
     if pending.is_empty() {
         return;
     }
+    let run = run.clone();
     let directory = state.home.data_dir().join("web-capture");
     let rows = tokio::task::spawn_blocking(move || {
         pending
@@ -33,7 +84,7 @@ pub(super) async fn delivered(state: &AppState, pending: Vec<Pending>) {
                     _ => ("agent-document", "tool-result.json", "harness-tool-json"),
                 };
                 let mut record = json!({
-                    "schema_version": 1, "source_id": source_id, "channel": item.channel,
+                    "schema_version": SCHEMA_VERSION, "source_id": source_id, "channel": item.channel,
                     "name": name, "policy": policy, "text": item.text,
                     "text_sha256": digest, "extractor": extractor,
                     "extractor_version": env!("CARGO_PKG_VERSION"), "actual_decision": "admitted"
@@ -41,10 +92,21 @@ pub(super) async fn delivered(state: &AppState, pending: Vec<Pending>) {
                 if let Some(original) = item.original_sha256 {
                     record["original_sha256"] = json!(original);
                 }
-                let written = serde_json::to_vec(&record)
-                    .ok()
-                    .filter(|line| line.len() < MAX_LINE_BYTES)
-                    .is_some_and(|line| append(&directory, &line).is_ok());
+                let mut sidecar = json!({
+                    "schema_version": PAGES_SCHEMA_VERSION, "source_id": source_id,
+                    "run": {"session_id": run.session_id, "turn_id": run.turn_id},
+                });
+                if let Some(page) = &item.page {
+                    sidecar["page"] = page_record(page);
+                }
+                let line = |value: &serde_json::Value| {
+                    serde_json::to_vec(value)
+                        .ok()
+                        .filter(|line| line.len() < MAX_LINE_BYTES)
+                };
+                let written = line(&record)
+                    .zip(line(&sidecar))
+                    .is_some_and(|(line, sidecar)| append(&directory, &line, &sidecar).is_ok());
                 json!({"event":"web_capture", "source_id":source_id, "channel":item.channel,
                     "text_sha256":digest, "written":written})
             })
@@ -64,10 +126,15 @@ pub(super) async fn delivered(state: &AppState, pending: Vec<Pending>) {
 }
 
 #[cfg(unix)]
-fn append(directory: &Path, line: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-    let refused = || std::io::Error::other("private capture storage unavailable");
+fn refused() -> std::io::Error {
+    std::io::Error::other("private capture storage unavailable")
+}
+
+/// Appends `line` to `capture.jsonl` and `sidecar` to `pages.jsonl`: both, or
+/// neither when a check or a write fails.
+#[cfg(unix)]
+fn append(directory: &Path, line: &[u8], sidecar: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let mut builder = std::fs::DirBuilder::new();
     builder.mode(0o700);
     let created = match builder.create(directory) {
@@ -97,19 +164,41 @@ fn append(directory: &Path, line: &[u8]) -> std::io::Result<()> {
     #[cfg(not(target_os = "macos"))]
     let _ = created;
     let _lease = crate::common::file_lease::FileLease::acquire(&directory.join("capture.lock"), true)?;
-    let mut file = std::fs::OpenOptions::new()
+    // Both files pass every check before either is written.
+    let (mut capture, capture_len) = open_private(&directory.join("capture.jsonl"), uid)?;
+    let (mut pages, pages_len) = open_private(&directory.join("pages.jsonl"), uid)?;
+    let added = (line.len() + sidecar.len() + 2) as u64;
+    if capture_len.saturating_add(pages_len).saturating_add(added) > MAX_CAPTURE_BYTES {
+        return Err(refused());
+    }
+    if let Err(error) = write_line(&mut capture, line).and_then(|()| write_line(&mut pages, sidecar)) {
+        // A short append must not turn the next receipt into a malformed JSONL
+        // row, nor leave one file ahead of the other. The lease covers both.
+        capture.set_len(capture_len).and(pages.set_len(pages_len))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_line(file: &mut std::fs::File, line: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    file.write_all(line).and_then(|()| file.write_all(b"\n"))
+}
+
+/// Opens one capture file for append, refusing anything but a private regular
+/// file this user owns; returns it with its length.
+#[cfg(unix)]
+fn open_private(path: &Path, uid: u32) -> std::io::Result<(std::fs::File, u64)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(directory.join("capture.jsonl"))?;
+        .open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file()
-        || meta.uid() != uid
-        || meta.mode() & 0o077 != 0
-        || meta.nlink() != 1
-        || meta.len().saturating_add(line.len() as u64 + 1) > MAX_CAPTURE_BYTES
-    {
+    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
         return Err(refused());
     }
     #[cfg(target_os = "macos")]
@@ -123,13 +212,7 @@ fn append(directory: &Path, line: &[u8]) -> std::io::Result<()> {
             return Err(refused());
         }
     }
-    if let Err(error) = file.write_all(line).and_then(|()| file.write_all(b"\n")) {
-        // A short append must not turn the next receipt into a malformed JSONL row.
-        // The sink lease covers the append and any rollback.
-        file.set_len(meta.len())?;
-        return Err(error);
-    }
-    Ok(())
+    Ok((file, meta.len()))
 }
 
 #[cfg(all(test, unix))]
@@ -138,36 +221,100 @@ mod tests {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
-    fn capture_preserves_bytes_and_refuses_unsafe_or_full_storage() {
+    fn capture_and_pages_append_together_or_not_at_all() {
+        use std::os::unix::fs::OpenOptionsExt;
         let home = tempfile::tempdir().unwrap();
         let directory = home.path().join("capture");
         let line = br#"{"text":"quoted \\" example"}"#;
-        append(&directory, line).unwrap();
-        let path = directory.join("capture.jsonl");
-        assert_eq!(std::fs::read(&path).unwrap(), [line.as_slice(), b"\n"].concat());
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(append(&directory, line).is_err());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let linked = home.path().join("linked");
-        std::fs::hard_link(&path, &linked).unwrap();
-        assert!(append(&directory, line).is_err());
-        std::fs::remove_file(linked).unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(MAX_CAPTURE_BYTES)
-            .unwrap();
-        assert!(append(&directory, line).is_err());
-        std::fs::remove_file(&path).unwrap();
-        let target = home.path().join("target");
-        std::fs::write(&target, b"unchanged").unwrap();
-        symlink(&target, &path).unwrap();
-        assert!(append(&directory, line).is_err());
-        assert_eq!(std::fs::read(target).unwrap(), b"unchanged");
+        let sidecar = br#"{"source_id":"a"}"#;
+        append(&directory, line, sidecar).unwrap();
+        let capture = directory.join("capture.jsonl");
+        let pages = directory.join("pages.jsonl");
+        let both = || (std::fs::read(&capture).unwrap(), std::fs::read(&pages).unwrap());
+        let once = ([line.as_slice(), b"\n"].concat(), [sidecar.as_slice(), b"\n"].concat());
+        assert_eq!(both(), once);
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let restore = |path: &Path, bytes: &[u8]| {
+            let _ = std::fs::remove_file(path);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        use std::io::Write;
+        for (path, kept) in [(&capture, &once.0), (&pages, &once.1)] {
+            assert_eq!(mode(path), 0o600);
+            // Every refusal of either file leaves both as they were.
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(append(&directory, line, sidecar).is_err());
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(both(), once);
+            let linked = home.path().join("linked");
+            std::fs::hard_link(path, &linked).unwrap();
+            assert!(append(&directory, line, sidecar).is_err());
+            std::fs::remove_file(linked).unwrap();
+            assert_eq!(both(), once);
+            let target = home.path().join("target");
+            std::fs::write(&target, b"unchanged").unwrap();
+            std::fs::remove_file(path).unwrap();
+            symlink(&target, path).unwrap();
+            assert!(append(&directory, line, sidecar).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+            restore(path, kept);
+            assert_eq!(both(), once);
+        }
+        // The cap counts both files together.
+        let room = MAX_CAPTURE_BYTES - (once.0.len() + once.1.len()) as u64;
+        let pages_file = std::fs::OpenOptions::new().write(true).open(&pages).unwrap();
+        pages_file.set_len(once.1.len() as u64 + room - 1).unwrap();
+        assert!(append(&directory, line, sidecar).is_err());
+        pages_file.set_len(once.1.len() as u64).unwrap();
+        assert_eq!(both(), once);
+        append(&directory, line, sidecar).unwrap();
+        assert_eq!(
+            std::fs::read(&pages).unwrap(),
+            [once.1.clone(), once.1.clone()].concat()
+        );
         let linked_directory = home.path().join("linked-directory");
         symlink(&directory, &linked_directory).unwrap();
-        assert!(append(&linked_directory, line).is_err());
+        assert!(append(&linked_directory, line, sidecar).is_err());
+    }
+
+    #[test]
+    fn a_page_keeps_its_text_up_to_the_cap_and_never_its_links() {
+        let page = |text: String| Page {
+            url: "https://docs.invalid/a".into(),
+            title: "A".into(),
+            content_hash: sha256_hex(&text),
+            original_sha256: Some("b".repeat(64)),
+            chars: text.len(),
+            text,
+            links: vec!["https://docs.invalid/private-link".into()],
+            status: 200,
+            content_type: "text/plain".into(),
+            bytes: 0,
+            transfer_bytes: 0,
+            fetched_at: 1.0,
+            extraction_version: 1,
+            policy_revision: "a".repeat(64),
+            etag: Some("etag".into()),
+            last_modified: None,
+            via: None,
+        };
+        let at_cap = "x".repeat(MAX_PAGE_TEXT_BYTES);
+        assert_eq!(
+            page_record(&page(at_cap.clone())),
+            json!({"url":"https://docs.invalid/a","title":"A","status":200,"content_type":"text/plain",
+                "fetched_at":1.0,"content_hash":sha256_hex(&at_cap),"text":at_cap})
+        );
+        let over = "x".repeat(MAX_PAGE_TEXT_BYTES + 1);
+        let record = page_record(&page(over.clone()));
+        assert!(record.get("text").is_none());
+        assert_eq!(record["text_omitted"], "over_cap");
+        assert_eq!(record["content_hash"], sha256_hex(&over));
     }
 }

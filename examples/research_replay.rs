@@ -10,6 +10,11 @@
 //! it into `tests/fixtures/research-baseline/replay/`. Questions whose corpus
 //! entry needs a hand-made fixture are skipped.
 //!
+//! `cargo run --locked --example research_replay -- convert CAPTURE_DIR OUTPUT_DIR --question ID [--session SESSION_ID]`
+//! turns one chat session of a console web capture (#1323,
+//! `web.capture.enabled`; CAPTURE_DIR is the home's `data/web-capture`) into
+//! the same replay form; see `research_replay/convert.rs`.
+//!
 //! `cargo run --locked --example research_replay -- replay OUTPUT_DIR [--profile baseline|A|B]
 //!  [--entry loop|chat] [--loop-turns N] [--repetitions N] [--question ID]... [--captures DIR] [--live]
 //!  [--corpus FILE] [--git-sha SHA] [--include-synthetic]`
@@ -39,6 +44,8 @@
 //! full commit as `--git-sha`. A mismatch fails before any trials start.
 //! The profile summary remains in `<profile>/manifest.json`.
 //! Use a fresh profile output directory for each invocation.
+#[path = "research_replay/convert.rs"]
+mod convert;
 #[path = "research_replay/identity.rs"]
 mod identity;
 
@@ -856,11 +863,7 @@ fn read_captures(dir: &Path, include_synthetic: bool) -> anyhow::Result<BTreeMap
         }
         let id = capture["question"].as_str().unwrap_or("").to_string();
         anyhow::ensure!(
-            !id.is_empty()
-                && id.len() <= 64
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_'),
+            valid_question_id(&id),
             "invalid replay question ID in {}",
             path.display()
         );
@@ -870,6 +873,16 @@ fn read_captures(dir: &Path, include_synthetic: bool) -> anyhow::Result<BTreeMap
         );
     }
     Ok(captures)
+}
+
+/// A replay question ID: 1-64 of `A-Z`, `0-9`, `-` or `_`, so it is also a
+/// safe file name.
+fn valid_question_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 fn verify_build_commit(built: Option<&str>, requested: &str) -> anyhow::Result<()> {
@@ -1192,7 +1205,10 @@ fn filled_manifest(
 // ---------------------------------------------------------------------- CLI
 
 fn usage() -> anyhow::Error {
-    anyhow::anyhow!("usage: research_replay capture OUTPUT_DIR [options] | research_replay replay OUTPUT_DIR [options]")
+    anyhow::anyhow!(
+        "usage: research_replay capture OUTPUT_DIR [options] | research_replay replay OUTPUT_DIR [options] \
+         | research_replay convert CAPTURE_DIR OUTPUT_DIR --question ID [--session SESSION_ID]"
+    )
 }
 
 /// Flags after the output directory, as (name, value) pairs; switches get "".
@@ -1293,6 +1309,22 @@ async fn main() -> anyhow::Result<()> {
     let summary = match args.first().map(String::as_str) {
         Some("capture") => capture(&parse_capture(&args[1..], &fixtures)?).await?,
         Some("replay") => run(&parse_replay(&args[1..], &fixtures)?, &fixtures).await?,
+        Some("convert") => {
+            let (capture_dir, output) = match &args[1..] {
+                [capture_dir, output, ..] => (PathBuf::from(capture_dir), PathBuf::from(output)),
+                _ => return Err(usage()),
+            };
+            let (mut question, mut session) = (None, None);
+            for (flag, value) in flags(&args[3..], &[])? {
+                match flag.as_str() {
+                    "--question" => question = Some(value),
+                    "--session" => session = Some(value),
+                    other => anyhow::bail!("unknown convert argument {other}"),
+                }
+            }
+            let question = question.ok_or_else(|| anyhow::anyhow!("convert needs --question ID"))?;
+            convert::convert(&capture_dir, &output, &question, session.as_deref())?
+        }
         _ => return Err(usage()),
     };
     eprintln!("{summary}");
@@ -1687,6 +1719,105 @@ mod tests {
         let record = run_record(output.path(), "baseline");
         assert_eq!(record["replay"]["pages_served"], 1, "{record}");
         assert_eq!(record["web_tools"][1]["ok"], true, "{record}");
+    }
+
+    /// #1323: a console chat turn recorded with `web.capture.enabled`, then
+    /// converted, matches what `capture` writes for the same world (listing
+    /// rows and page body) and replays with no miss under `baseline` and `A`.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_console_web_capture_converts_to_a_capture_that_replays() {
+        if keys_set() {
+            return;
+        }
+        let world = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            fixtures().join("replay/synthetic-example.json"),
+            world.path().join("synthetic-example.json"),
+        )
+        .unwrap();
+        let captures: Vec<Value> = read_captures(world.path(), true)
+            .unwrap()
+            .into_values()
+            .map(|(v, _)| v)
+            .collect();
+        let replay = Replay::merged(&captures, world.path()).unwrap();
+        let hosts = replay.hosts.clone();
+        let (_, address, world_task) = serve_world(replay).await.unwrap();
+        let booted = boot(
+            vec![("web.capture.enabled".into(), json!(true))],
+            Some((address, hosts)),
+            Some(Script::new("synthetic capture format", None)),
+        )
+        .await
+        .unwrap();
+        let mut sessions = Vec::new();
+        for title in ["console", "other"] {
+            let session: Value = booted
+                .post("/api/sessions", json!({"title": title}))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let id = session["session_id"].as_str().unwrap().to_string();
+            let response = booted
+                .post(
+                    "/api/chat",
+                    json!({"message": "What does the SYNTHETIC replay capture say?", "session_id": id}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            sessions.push(id);
+        }
+        let capture_dir = booted.home.root.join("data/web-capture");
+        let converted = tempfile::tempdir().unwrap();
+        let summary = convert::convert(&capture_dir, converted.path(), "SYNTHETIC", Some(&sessions[0])).unwrap();
+        drop(booted);
+        drop(world_task);
+        assert_eq!(
+            summary,
+            json!({"question":"SYNTHETIC","listings":1,"documents":1,"turns":1,
+                "skipped":{"other_sessions":2,"restored_passages":0,"unstamped":0}})
+        );
+        let captured = tempfile::tempdir().unwrap();
+        capture(&CaptureOptions {
+            output: captured.path().into(),
+            questions: vec![("SYNTHETIC".into(), "What does the SYNTHETIC replay capture say?".into())],
+            git_sha: "test".into(),
+            world: Some(world.path().into()),
+            script: Some(Script::new("synthetic capture format", None)),
+            synthetic: true,
+        })
+        .await
+        .unwrap();
+        let read = |dir: &Path| -> Value {
+            serde_json::from_slice(&std::fs::read(dir.join("SYNTHETIC.json")).unwrap()).unwrap()
+        };
+        let (by_convert, by_capture) = (read(converted.path()), read(captured.path()));
+        assert_eq!(by_convert["listings"][0]["query"], by_capture["listings"][0]["query"]);
+        assert_eq!(
+            by_convert["listings"][0]["results"],
+            by_capture["listings"][0]["results"]
+        );
+        for field in ["url", "status", "content_type", "source_content_type", "body"] {
+            assert_eq!(
+                by_convert["documents"][0][field], by_capture["documents"][0][field],
+                "{field}"
+            );
+        }
+        // #1323 step 4 replays under the reference candidate A.
+        for profile in ["baseline", "A"] {
+            let output = tempfile::tempdir().unwrap();
+            let mut options = replay_options(output.path(), profile);
+            options.captures = converted.path().into();
+            let summary = run(&options, &fixtures()).await.unwrap();
+            assert_eq!(summary["misses"], 0, "{profile}: {summary}");
+            let record = run_record(output.path(), profile);
+            assert_eq!(record["replay"]["pages_served"], 1, "{profile}: {record}");
+            assert_eq!(record["web_tools"][1]["ok"], true, "{profile}: {record}");
+        }
     }
 
     /// A listed URL the capture could not read is kept as a failed read; its

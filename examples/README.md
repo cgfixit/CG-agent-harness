@@ -12,7 +12,8 @@ disposable fixture state, not the operator's home; no cloud LLM is called.
   on loopback fixtures. Fixture configuration disables account/TLS gates.
 - [`research_replay.rs`](research_replay.rs): #772 `capture` records live
   listings and pages once; `replay` runs each profile as server-run `/loop`s,
-  each question on only its own `research-baseline/replay/` capture.
+  each question on only its own `research-baseline/replay/` capture; #1323
+  `convert` builds one from console web capture.
 - [`web_retrieval_benchmark.rs`](web_retrieval_benchmark.rs): offline retrieval
   timing on synthetic cached pages; no network, model or persistent index.
 - [`evidence_selection_eval.rs`](evidence_selection_eval.rs): #875 passage
