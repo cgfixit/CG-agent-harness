@@ -13,8 +13,9 @@
 //! reads another listed URL records a miss. Failed reads are not captured, so
 //! one that failed live is a miss too, not a captured failure. Records with no
 //! `pages.jsonl` line (written before #1323) cannot be placed in a session and
-//! are skipped.
-use super::{page_html, valid_question_id};
+//! are skipped. Replay serves one listing per normalized query and one page
+//! per URL, so a repeat is kept once and a repeat that differs is refused.
+use super::{normalized, page_html, valid_question_id};
 use cgagentharness::common::sha256_hex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,6 +96,8 @@ pub fn convert(capture_dir: &Path, output: &Path, question: &str, session: Optio
     };
     let mut listings = Vec::new();
     let mut documents = Vec::new();
+    // Normalized query → rows already kept for it, as replay keys listings.
+    let mut queries: BTreeMap<String, Value> = BTreeMap::new();
     // URL → extracted sha256 of the page already kept for it.
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
     let mut turns = BTreeSet::new();
@@ -118,7 +121,11 @@ pub fn convert(capture_dir: &Path, output: &Path, question: &str, session: Optio
         );
         turns.insert(sidecar["run"]["turn_id"].as_str().unwrap_or_default());
         match record["channel"].as_str() {
-            Some("search-listing") => listings.push(listing(*line, tool_text)?),
+            Some("search-listing") => {
+                if let Some(listing) = kept_listing(*line, listing(*line, tool_text)?, &mut queries)? {
+                    listings.push(listing);
+                }
+            }
             Some("fetched-passages" | "cached-passages") => {
                 if let Some(document) = document(*at, sidecar, record, &mut pages)? {
                     documents.push(document);
@@ -151,20 +158,36 @@ pub fn convert(capture_dir: &Path, output: &Path, question: &str, session: Optio
     }))
 }
 
-/// The converted pages came from a private capture: the output is created new,
-/// owner-only on Unix, and never replaces a file.
+/// The converted pages came from a private capture: the output is staged
+/// owner-only (0600 on Unix; on macOS an inherited ACL is cleared before any
+/// byte is written, failing closed) and is never written over an earlier one.
 fn write_private(target: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(target).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => anyhow::anyhow!("OUTPUT_DIR already holds a capture for --question"),
-        _ => anyhow::anyhow!("OUTPUT_DIR is unwritable: {e}"),
-    })?;
-    file.write_all(bytes)?;
-    Ok(())
+    // why: `write_atomic` publishes by rename, which would replace a file;
+    // refuse one that is there, link or not, first. A file planted between
+    // this check and the rename is replaced, never written through or read.
+    anyhow::ensure!(
+        std::fs::symlink_metadata(target).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        "OUTPUT_DIR already holds a capture for --question"
+    );
+    cgagentharness::common::atomic::write_atomic(target, bytes, Some(0o600))
+        .map_err(|e| anyhow::anyhow!("OUTPUT_DIR is unwritable: {e}"))
+}
+
+/// `listing` unless its query, normalized as replay keys it, was kept earlier:
+/// `None` for the same rows again, refused for different ones, because replay
+/// serves one listing per query and the last would silently win.
+fn kept_listing(at: usize, listing: Value, queries: &mut BTreeMap<String, Value>) -> anyhow::Result<Option<Value>> {
+    let key = normalized(listing["query"].as_str().unwrap_or_default());
+    match queries.get(&key) {
+        Some(rows) if *rows == listing["results"] => Ok(None),
+        Some(_) => anyhow::bail!(
+            "capture.jsonl line {at}: search-listing query was listed earlier with different rows; replay serves one listing per query"
+        ),
+        None => {
+            queries.insert(key, listing["results"].clone());
+            Ok(Some(listing))
+        }
+    }
 }
 
 /// A delivered `web_search` result as a replay listing, rows as `capture` keeps them.
@@ -276,6 +299,13 @@ mod tests {
 
     fn search(id: &str, session: &str) -> Item {
         item(id, "search-listing", session, "t1", &listing_text(), None)
+    }
+
+    /// A listing for `query` whose one row has `snippet`.
+    fn search_for(id: &str, query: &str, snippet: &str) -> Item {
+        let text = json!({"provider":"tavily","query":query,"results":[
+            {"url":"https://docs.invalid/a","title":"A","snippet":snippet}]});
+        item(id, "search-listing", SESSION, "t1", &text.to_string(), None)
     }
 
     fn fetched(id: &str, url: &str, text: &str) -> Item {
@@ -438,6 +468,13 @@ mod tests {
                 vec![item("r", "restored-passages", SESSION, "t1", "{}", None)],
                 "--session matched no search or fetch record",
             ),
+            (
+                vec![
+                    search_for("s1", "Capture  Format", "first"),
+                    search_for("s2", "capture format", "fewer rows fitted"),
+                ],
+                "capture.jsonl line 2: search-listing query was listed earlier with different rows; replay serves one listing per query",
+            ),
         ];
         for (items, expected) in cases {
             let out = tempfile::tempdir().unwrap();
@@ -460,12 +497,41 @@ mod tests {
     }
 
     #[test]
+    fn a_query_searched_again_with_the_same_rows_is_kept_once() {
+        let dir = write(&[
+            search_for("s1", "Capture  Format", "first"),
+            search_for("s2", " capture format ", "first"),
+            search_for("s3", "another query", "first"),
+        ]);
+        let out = tempfile::tempdir().unwrap();
+        let summary = convert(dir.path(), out.path(), "Q", None).unwrap();
+        assert_eq!(summary["listings"], 2);
+        let written: Value = serde_json::from_slice(&std::fs::read(out.path().join("Q.json")).unwrap()).unwrap();
+        assert_eq!(
+            written["listings"][0]["query"], "Capture  Format",
+            "the first listing is the one kept"
+        );
+        assert_eq!(written["listings"][1]["query"], "another query");
+    }
+
+    #[test]
     fn the_output_is_never_overwritten_and_the_id_is_checked() {
         let out = tempfile::tempdir().unwrap();
         let dir = write(&[fetched("a", "https://docs.invalid/a", "A")]);
         convert(dir.path(), out.path(), "Q", None).unwrap();
         let error = convert(dir.path(), out.path(), "Q", None).unwrap_err().to_string();
         assert_eq!(error, "OUTPUT_DIR already holds a capture for --question");
+        let target = out.path().join("LINK.json");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(out.path().join("missing"), &target).unwrap();
+            let error = write_private(&target, b"{}").unwrap_err().to_string();
+            assert_eq!(error, "OUTPUT_DIR already holds a capture for --question");
+            assert!(
+                !out.path().join("missing").exists(),
+                "a dangling link is not written through"
+            );
+        }
         for bad in ["q", "../Q", "", &"Q".repeat(65)] {
             assert!(convert(dir.path(), out.path(), bad, None).is_err(), "{bad}");
         }
