@@ -66,6 +66,11 @@
           "quote": "then the first 99 row changes are preserved but changes to rows 100 and beyond never occur."
         },
         {
+          "id": "fail-scope",
+          "kind": "exception",
+          "quote": "The FAIL behavior only works for uniqueness, NOT NULL, and CHECK constraints. A foreign key constraint violation causes an ABORT."
+        },
+        {
           "id": "ignore-skips-row",
           "kind": "plain",
           "quote": "the IGNORE resolution algorithm skips the one row that contains the constraint violation and continues processing subsequent rows of the SQL statement as if nothing went wrong."
