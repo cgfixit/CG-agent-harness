@@ -231,14 +231,13 @@ windows; other `chat.compact_*` keys set the trigger, kept messages and tail.
 Briefs copy the summarized user turns verbatim, newest first within
 `2 × summary_max_tokens` bytes, and retain bounded assistant quotations as untrusted history. Spare room can preserve
 a preceding source paragraph when the quotation refers to its passages and the URL
-matches the pinned request. Quotation qualifications reach later prompts;
-restating them isn't guaranteed.
-`compaction.summary_max_tokens` ships 1500, also
+matches the pinned request. `compaction.summary_max_tokens` ships 1500, also
 when absent. Summary failures preserve history and calibration.
 Within-budget uncompacted fallback reports `compaction_skipped`.
 
-A **Historical source note** shows earlier assistant wording; removing its
-ledger entry or blocking its URL hides it. Viewing grants no read authority.
+A **Historical source note** shows earlier assistant wording, or qualifications a
+citing answer dropped, barring quote-only or format requests. Removing its
+ledger entry or blocking its URL hides it; viewing grants no read authority.
 
 The hard limit reserves one reply for resolved Ollama with explicit
 `reasoning_effort: none`, two otherwise, and counts dynamic turn context
