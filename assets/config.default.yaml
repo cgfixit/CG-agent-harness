@@ -165,9 +165,10 @@ loop:
 # https://www.google.com/* (public Google search); /web deny removes it.
 # Missing values in existing homes use these defaults; invalid values fail boot.
 web:
-  # Evaluation only: raw search/fetch tool strings from successful model calls,
-  # each stamped with its chat session and turn; a read also keeps its extracted
-  # page text (4 MiB cap). Restart-only, Unix only. Use a disposable single-account home.
+  # Evaluation only: raw search/fetch tool strings from successful model calls, in
+  # yara-gate's capture.jsonl schema; pages.jsonl names each record's chat session and
+  # turn and keeps a read's extracted page text (4 MiB cap). Restart-only, Unix only.
+  # Use a disposable single-account home.
   # Search listings use agent-ingest; fetched and restored passages use agent-document.
   # /browse and direct research/digest calls are outside this slice.
   # A failed write leaves the chat reply intact.

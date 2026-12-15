@@ -10,9 +10,10 @@
 //! it into `tests/fixtures/research-baseline/replay/`. Questions whose corpus
 //! entry needs a hand-made fixture are skipped.
 //!
-//! `cargo run --locked --example research_replay -- convert CAPTURE_JSONL OUTPUT_DIR --question ID [--session SESSION_ID]`
+//! `cargo run --locked --example research_replay -- convert CAPTURE_DIR OUTPUT_DIR --question ID [--session SESSION_ID]`
 //! turns one chat session of a console web capture (#1323,
-//! `web.capture.enabled`) into the same replay form; see `research_replay/convert.rs`.
+//! `web.capture.enabled`; CAPTURE_DIR is the home's `data/web-capture`) into
+//! the same replay form; see `research_replay/convert.rs`.
 //!
 //! `cargo run --locked --example research_replay -- replay OUTPUT_DIR [--profile baseline|A|B]
 //!  [--entry loop|chat] [--loop-turns N] [--repetitions N] [--question ID]... [--captures DIR] [--live]
@@ -1206,7 +1207,7 @@ fn filled_manifest(
 fn usage() -> anyhow::Error {
     anyhow::anyhow!(
         "usage: research_replay capture OUTPUT_DIR [options] | research_replay replay OUTPUT_DIR [options] \
-         | research_replay convert CAPTURE_JSONL OUTPUT_DIR --question ID [--session SESSION_ID]"
+         | research_replay convert CAPTURE_DIR OUTPUT_DIR --question ID [--session SESSION_ID]"
     )
 }
 
@@ -1309,8 +1310,8 @@ async fn main() -> anyhow::Result<()> {
         Some("capture") => capture(&parse_capture(&args[1..], &fixtures)?).await?,
         Some("replay") => run(&parse_replay(&args[1..], &fixtures)?, &fixtures).await?,
         Some("convert") => {
-            let (capture, output) = match &args[1..] {
-                [capture, output, ..] => (PathBuf::from(capture), PathBuf::from(output)),
+            let (capture_dir, output) = match &args[1..] {
+                [capture_dir, output, ..] => (PathBuf::from(capture_dir), PathBuf::from(output)),
                 _ => return Err(usage()),
             };
             let (mut question, mut session) = (None, None);
@@ -1322,7 +1323,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             let question = question.ok_or_else(|| anyhow::anyhow!("convert needs --question ID"))?;
-            convert::convert(&capture, &output, &question, session.as_deref())?
+            convert::convert(&capture_dir, &output, &question, session.as_deref())?
         }
         _ => return Err(usage()),
     };
@@ -1770,15 +1771,15 @@ mod tests {
             assert_eq!(response.status(), 200);
             sessions.push(id);
         }
-        let jsonl = booted.home.root.join("data/web-capture/capture.jsonl");
+        let capture_dir = booted.home.root.join("data/web-capture");
         let converted = tempfile::tempdir().unwrap();
-        let summary = convert::convert(&jsonl, converted.path(), "SYNTHETIC", Some(&sessions[0])).unwrap();
+        let summary = convert::convert(&capture_dir, converted.path(), "SYNTHETIC", Some(&sessions[0])).unwrap();
         drop(booted);
         drop(world_task);
         assert_eq!(
             summary,
             json!({"question":"SYNTHETIC","listings":1,"documents":1,"turns":1,
-                "skipped":{"other_sessions":2,"restored_passages":0,"schema_1":0}})
+                "skipped":{"other_sessions":2,"restored_passages":0,"unstamped":0}})
         );
         let captured = tempfile::tempdir().unwrap();
         capture(&CaptureOptions {

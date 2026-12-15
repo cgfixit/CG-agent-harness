@@ -114,11 +114,12 @@ private-address checks apply. `web_search` waits at most
 
 Restart a disposable single-account macOS/Linux home with
 `web.capture.enabled: true` (ships false). After successful model calls,
-private mode-0600 `data/web-capture/capture.jsonl` (128 MiB cap) keeps
-fitted chat tool strings, restored goal passages and read pages' text
-(4 MiB cap), session- and turn-stamped. Hashes: `text_sha256` replay input,
-`original_sha256` downloaded bytes. Audit keeps IDs, digests, channels, write
-status. Replay: [`convert`](../examples/research_replay/convert.rs),
+private mode-0600 `data/web-capture/` (128 MiB cap) keeps fitted tool strings,
+restored goal passages, in yara-gate's `capture.jsonl`;
+`pages.jsonl` adds session, turn, read pages' text (4 MiB). Hashes:
+`text_sha256` replay input, `original_sha256` downloaded bytes. Audit: IDs,
+digests, channels, write status. Replay:
+[`convert`](../examples/research_replay/convert.rs),
 [yara-gate#294](https://github.com/cgfixit/yara-gate/issues/294).
 
 ### Google search

@@ -1,60 +1,95 @@
 //! #1323: one chat session's console web capture as replay input.
 //!
-//! `research_replay convert CAPTURE_JSONL OUTPUT_DIR --question ID [--session SESSION_ID]`
-//! reads `data/web-capture/capture.jsonl` (schema 2, `web.capture.enabled`)
-//! and writes `OUTPUT_DIR/<ID>.json` in the form `capture` writes: each search
-//! listing the session's turns received, and each page they read as the text
-//! the harness extracted, served back as HTML. It reads only the file and
-//! dispatches nothing.
+//! `research_replay convert CAPTURE_DIR OUTPUT_DIR --question ID [--session SESSION_ID]`
+//! reads the console's `data/web-capture/` (`web.capture.enabled`):
+//! `capture.jsonl`, yara-gate's schema 1 replay input, and `pages.jsonl`, which
+//! names each record's chat session and turn and keeps the page a read
+//! extracted, joined on `source_id`. It writes `OUTPUT_DIR/<ID>.json` in the
+//! form `capture` writes: each search listing the session's turns received,
+//! and each page they read as the text the harness extracted, served back as
+//! HTML. It reads only those two files and dispatches nothing.
 //!
 //! Limits: only pages the live turns read are documents, so a replay that
 //! reads another listed URL records a miss. Failed reads are not captured, so
-//! one that failed live is a miss too, not a captured failure.
+//! one that failed live is a miss too, not a captured failure. Records with no
+//! `pages.jsonl` line (written before #1323) cannot be placed in a session and
+//! are skipped.
 use super::{page_html, valid_question_id};
 use cgagentharness::common::sha256_hex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-const SCHEMA: u64 = 2;
+/// yara-gate's capture schema, which `capture.jsonl` keeps.
+const CAPTURE_SCHEMA: u64 = 1;
+/// `pages.jsonl`'s own schema.
+const PAGES_SCHEMA: u64 = 1;
 
-/// Records of `session` in `capture`, as replay input for `question`.
-/// Refuses, naming the line and field, any record it cannot vouch for.
-pub fn convert(capture: &Path, output: &Path, question: &str, session: Option<&str>) -> anyhow::Result<Value> {
+/// One file's JSON lines, numbered from 1.
+fn lines(directory: &Path, name: &str) -> anyhow::Result<(String, Vec<(usize, Value)>)> {
+    let bytes = std::fs::read(directory.join(name)).map_err(|e| anyhow::anyhow!("{name} is unreadable: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("{name} is not UTF-8"))?;
+    let mut records = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let at = index + 1;
+        let record: Value =
+            serde_json::from_str(line).map_err(|_| anyhow::anyhow!("{name} line {at} is not a JSON record"))?;
+        records.push((at, record));
+    }
+    Ok((text, records))
+}
+
+/// `source_id` of a line, refusing a missing, repeated or wrong-schema one.
+fn keyed<'a>(
+    name: &str,
+    schema: u64,
+    records: &'a [(usize, Value)],
+) -> anyhow::Result<BTreeMap<&'a str, (usize, &'a Value)>> {
+    let mut by_id = BTreeMap::new();
+    for (at, record) in records {
+        anyhow::ensure!(
+            record["schema_version"].as_u64() == Some(schema),
+            "{name} line {at}: schema_version is not {schema}"
+        );
+        let id = record["source_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("{name} line {at}: source_id is missing"))?;
+        anyhow::ensure!(
+            by_id.insert(id, (*at, record)).is_none(),
+            "{name} line {at}: source_id repeats"
+        );
+    }
+    Ok(by_id)
+}
+
+/// Records of `session` in `capture_dir`, as replay input for `question`.
+/// Refuses, naming the file, line and field, any record it cannot vouch for.
+pub fn convert(capture_dir: &Path, output: &Path, question: &str, session: Option<&str>) -> anyhow::Result<Value> {
     anyhow::ensure!(
         valid_question_id(question),
         "--question must be 1-64 of A-Z, 0-9, '-' or '_'"
     );
     let target = output.join(format!("{question}.json"));
     anyhow::ensure!(!target.exists(), "OUTPUT_DIR already holds a capture for --question");
-    let bytes = std::fs::read(capture).map_err(|e| anyhow::anyhow!("CAPTURE_JSONL is unreadable: {e}"))?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| anyhow::anyhow!("CAPTURE_JSONL is not UTF-8"))?;
-    let mut records = Vec::new();
-    let mut schema_1 = 0;
-    for (index, line) in text.lines().enumerate() {
-        let at = index + 1;
-        let record: Value =
-            serde_json::from_str(line).map_err(|_| anyhow::anyhow!("line {at} is not a JSON record"))?;
-        match record["schema_version"].as_u64() {
-            Some(1) => schema_1 += 1,
-            Some(SCHEMA) => {
-                anyhow::ensure!(
-                    record["run"]["session_id"].as_str().is_some_and(|s| !s.is_empty())
-                        && record["run"]["turn_id"].as_str().is_some_and(|s| !s.is_empty()),
-                    "line {at}: run.session_id or run.turn_id is missing"
-                );
-                records.push((at, record));
-            }
-            _ => anyhow::bail!("line {at}: schema_version is not 1 or 2"),
-        }
+    let (capture_text, capture_lines) = lines(capture_dir, "capture.jsonl")?;
+    let (pages_text, pages_lines) = lines(capture_dir, "pages.jsonl")?;
+    let captured = keyed("capture.jsonl", CAPTURE_SCHEMA, &capture_lines)?;
+    let stamped = keyed("pages.jsonl", PAGES_SCHEMA, &pages_lines)?;
+    for (at, sidecar) in stamped.values() {
+        anyhow::ensure!(
+            sidecar["run"]["session_id"].as_str().is_some_and(|s| !s.is_empty())
+                && sidecar["run"]["turn_id"].as_str().is_some_and(|s| !s.is_empty()),
+            "pages.jsonl line {at}: run.session_id or run.turn_id is missing"
+        );
     }
-    let sessions: BTreeSet<&str> = records
-        .iter()
-        .filter_map(|(_, r)| r["run"]["session_id"].as_str())
+    let sessions: BTreeSet<&str> = stamped
+        .values()
+        .filter_map(|(_, s)| s["run"]["session_id"].as_str())
         .collect();
     let session = match session {
         Some(wanted) => wanted.to_string(),
-        None if sessions.is_empty() => anyhow::bail!("the capture holds no schema 2 record"),
+        None if sessions.is_empty() => anyhow::bail!("pages.jsonl holds no record"),
         None if sessions.len() == 1 => sessions.first().copied().unwrap_or_default().to_string(),
         None => anyhow::bail!("the capture holds {} sessions; pass --session", sessions.len()),
     };
@@ -64,39 +99,45 @@ pub fn convert(capture: &Path, output: &Path, question: &str, session: Option<&s
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
     let mut turns = BTreeSet::new();
     let (mut other_sessions, mut restored) = (0, 0);
-    for (at, record) in &records {
-        if record["run"]["session_id"] != session.as_str() {
+    // In append order: both files take one line per record, in step.
+    for (at, sidecar) in &pages_lines {
+        if sidecar["run"]["session_id"] != session.as_str() {
             other_sessions += 1;
             continue;
         }
+        let id = sidecar["source_id"].as_str().unwrap_or_default();
+        let (line, record) = captured
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("pages.jsonl line {at}: source_id has no capture.jsonl record"))?;
         let tool_text = record["text"]
             .as_str()
-            .ok_or_else(|| anyhow::anyhow!("line {at}: text is missing"))?;
+            .ok_or_else(|| anyhow::anyhow!("capture.jsonl line {line}: text is missing"))?;
         anyhow::ensure!(
             record["text_sha256"].as_str() == Some(sha256_hex(tool_text).as_str()),
-            "line {at}: text does not match text_sha256"
+            "capture.jsonl line {line}: text does not match text_sha256"
         );
-        turns.insert(record["run"]["turn_id"].as_str().unwrap_or_default());
+        turns.insert(sidecar["run"]["turn_id"].as_str().unwrap_or_default());
         match record["channel"].as_str() {
-            Some("search-listing") => listings.push(listing(*at, tool_text)?),
+            Some("search-listing") => listings.push(listing(*line, tool_text)?),
             Some("fetched-passages" | "cached-passages") => {
-                if let Some(document) = document(*at, record, &mut pages)? {
+                if let Some(document) = document(*at, sidecar, record, &mut pages)? {
                     documents.push(document);
                 }
             }
             Some("restored-passages") => restored += 1,
-            _ => anyhow::bail!("line {at}: channel is not one this converter knows"),
+            _ => anyhow::bail!("capture.jsonl line {line}: channel is not one this converter knows"),
         }
     }
     anyhow::ensure!(
         !listings.is_empty() || !documents.is_empty(),
         "--session matched no search or fetch record"
     );
+    let unstamped = captured.keys().filter(|id| !stamped.contains_key(*id)).count();
     let converted = json!({
         "issue": 1323, "question": question,
         "note": "Converted from a console web capture for one chat session. Listings are the rows its turns were handed after sizing. Each document is a page those turns read, as the text the harness extracted, served back as HTML. Pages the turns did not read, and reads that failed, are absent and replay as misses.",
-        "capture_run": {"source": "console web capture", "schema_version": SCHEMA,
-            "source_sha256": sha256_hex(text), "turns": turns.len()},
+        "capture_run": {"source": "console web capture", "capture_sha256": sha256_hex(&capture_text),
+            "pages_sha256": sha256_hex(&pages_text), "turns": turns.len()},
         "listings": listings, "documents": documents, "failed_reads": [],
     });
     std::fs::create_dir_all(output)?;
@@ -106,7 +147,7 @@ pub fn convert(capture: &Path, output: &Path, question: &str, session: Option<&s
         "listings": converted["listings"].as_array().map_or(0, Vec::len),
         "documents": converted["documents"].as_array().map_or(0, Vec::len),
         "turns": turns.len(),
-        "skipped": {"other_sessions": other_sessions, "restored_passages": restored, "schema_1": schema_1},
+        "skipped": {"other_sessions": other_sessions, "restored_passages": restored, "unstamped": unstamped},
     }))
 }
 
@@ -129,10 +170,10 @@ fn write_private(target: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 /// A delivered `web_search` result as a replay listing, rows as `capture` keeps them.
 fn listing(at: usize, tool_text: &str) -> anyhow::Result<Value> {
     let result: Value = serde_json::from_str(tool_text)
-        .map_err(|_| anyhow::anyhow!("line {at}: search-listing text is not a listing"))?;
+        .map_err(|_| anyhow::anyhow!("capture.jsonl line {at}: search-listing text is not a listing"))?;
     let query = result["query"]
         .as_str()
-        .ok_or_else(|| anyhow::anyhow!("line {at}: search-listing has no query"))?;
+        .ok_or_else(|| anyhow::anyhow!("capture.jsonl line {at}: search-listing has no query"))?;
     let rows: Vec<Value> = result["results"]
         .as_array()
         .into_iter()
@@ -148,30 +189,35 @@ fn listing(at: usize, tool_text: &str) -> anyhow::Result<Value> {
     Ok(json!({"provider": result["provider"], "query": query, "results": rows}))
 }
 
-/// The page a fetch record kept, as a replay document; `None` when the same
-/// page was already kept for its URL.
-fn document(at: usize, record: &Value, pages: &mut BTreeMap<String, String>) -> anyhow::Result<Option<Value>> {
-    let page = &record["page"];
-    anyhow::ensure!(page.is_object(), "line {at}: fetch record has no page");
+/// The page a read's `pages.jsonl` line kept, as a replay document; `None`
+/// when the same page was already kept for its URL.
+fn document(
+    at: usize,
+    sidecar: &Value,
+    record: &Value,
+    pages: &mut BTreeMap<String, String>,
+) -> anyhow::Result<Option<Value>> {
+    let page = &sidecar["page"];
+    anyhow::ensure!(page.is_object(), "pages.jsonl line {at}: a fetch record has no page");
     anyhow::ensure!(
         page.get("text_omitted").is_none(),
-        "line {at}: page.text was over the capture cap, so this session cannot be replayed whole"
+        "pages.jsonl line {at}: page.text was over the capture cap, so this session cannot be replayed whole"
     );
     let (Some(url), Some(text), Some(hash)) = (
         page["url"].as_str(),
         page["text"].as_str(),
         page["content_hash"].as_str(),
     ) else {
-        anyhow::bail!("line {at}: page.url, page.text or page.content_hash is missing");
+        anyhow::bail!("pages.jsonl line {at}: page.url, page.text or page.content_hash is missing");
     };
     anyhow::ensure!(
         sha256_hex(text) == hash,
-        "line {at}: page.text does not match page.content_hash"
+        "pages.jsonl line {at}: page.text does not match page.content_hash"
     );
     match pages.get(url) {
         Some(kept) if kept == hash => return Ok(None),
         Some(_) => anyhow::bail!(
-            "line {at}: page.url was captured earlier with different text; replay serves one page per URL"
+            "pages.jsonl line {at}: page.url was captured earlier with different text; replay serves one page per URL"
         ),
         None => {
             pages.insert(url.to_string(), hash.to_string());
@@ -195,14 +241,25 @@ mod tests {
 
     const SESSION: &str = "session-a";
 
-    fn record(channel: &str, session: &str, turn: &str, text: &str, page: Option<Value>) -> Value {
-        let mut record = json!({"schema_version": 2, "source_id": "x", "channel": channel,
-            "run": {"session_id": session, "turn_id": turn},
+    /// One captured item: its `capture.jsonl` record and, unless `None`, its
+    /// `pages.jsonl` line.
+    struct Item {
+        capture: Value,
+        sidecar: Option<Value>,
+    }
+
+    fn item(id: &str, channel: &str, session: &str, turn: &str, text: &str, page: Option<Value>) -> Item {
+        let capture = json!({"schema_version": 1, "source_id": id, "channel": channel,
             "text": text, "text_sha256": sha256_hex(text)});
+        let mut sidecar = json!({"schema_version": 1, "source_id": id,
+            "run": {"session_id": session, "turn_id": turn}});
         if let Some(page) = page {
-            record["page"] = page;
+            sidecar["page"] = page;
         }
-        record
+        Item {
+            capture,
+            sidecar: Some(sidecar),
+        }
     }
 
     fn page(url: &str, text: &str) -> Value {
@@ -217,15 +274,13 @@ mod tests {
         .to_string()
     }
 
-    fn write(lines: &[Value]) -> tempfile::NamedTempFile {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        std::fs::write(file.path(), body).unwrap();
-        file
+    fn search(id: &str, session: &str) -> Item {
+        item(id, "search-listing", session, "t1", &listing_text(), None)
     }
 
-    fn fetched(url: &str, text: &str) -> Value {
-        record(
+    fn fetched(id: &str, url: &str, text: &str) -> Item {
+        item(
+            id,
             "fetched-passages",
             SESSION,
             "t1",
@@ -234,28 +289,44 @@ mod tests {
         )
     }
 
+    fn write(items: &[Item]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let capture: String = items.iter().map(|i| format!("{}\n", i.capture)).collect();
+        let pages: String = items
+            .iter()
+            .filter_map(|i| i.sidecar.as_ref())
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(dir.path().join("capture.jsonl"), capture).unwrap();
+        std::fs::write(dir.path().join("pages.jsonl"), pages).unwrap();
+        dir
+    }
+
     #[test]
     fn one_session_becomes_one_replay_capture() {
-        let file = write(&[
-            json!({"schema_version": 1, "channel": "search-listing", "text": "old"}),
-            record("search-listing", "session-b", "t9", &listing_text(), None),
-            record("search-listing", SESSION, "t1", &listing_text(), None),
-            fetched("https://docs.invalid/a", "Page A <b>text</b>."),
-            record(
+        let mut unstamped = search("old", SESSION);
+        unstamped.sidecar = None;
+        let dir = write(&[
+            unstamped,
+            search("b1", "session-b"),
+            search("a1", SESSION),
+            fetched("a2", "https://docs.invalid/a", "Page A <b>text</b>."),
+            item(
+                "a3",
                 "cached-passages",
                 SESSION,
                 "t2",
                 "{}",
                 Some(page("https://docs.invalid/a", "Page A <b>text</b>.")),
             ),
-            record("restored-passages", SESSION, "t2", "{}", None),
+            item("a4", "restored-passages", SESSION, "t2", "{}", None),
         ]);
         let out = tempfile::tempdir().unwrap();
-        let summary = convert(file.path(), out.path(), "Q-1", Some(SESSION)).unwrap();
+        let summary = convert(dir.path(), out.path(), "Q-1", Some(SESSION)).unwrap();
         assert_eq!(
             summary,
             json!({"question":"Q-1","listings":1,"documents":1,"turns":2,
-                "skipped":{"other_sessions":1,"restored_passages":1,"schema_1":1}})
+                "skipped":{"other_sessions":1,"restored_passages":1,"unstamped":1}})
         );
         let written: Value = serde_json::from_slice(&std::fs::read(out.path().join("Q-1.json")).unwrap()).unwrap();
         assert_eq!(written["question"], "Q-1");
@@ -286,87 +357,117 @@ mod tests {
     #[test]
     fn a_lone_session_needs_no_flag_and_two_do() {
         let out = tempfile::tempdir().unwrap();
-        let one = write(&[fetched("https://docs.invalid/a", "A")]);
+        let one = write(&[fetched("a", "https://docs.invalid/a", "A")]);
         assert_eq!(convert(one.path(), out.path(), "ONE", None).unwrap()["documents"], 1);
-        let two = write(&[
-            fetched("https://docs.invalid/a", "A"),
-            record("search-listing", "session-b", "t9", &listing_text(), None),
-        ]);
+        let two = write(&[fetched("a", "https://docs.invalid/a", "A"), search("b", "session-b")]);
         let error = convert(two.path(), out.path(), "TWO", None).unwrap_err().to_string();
         assert_eq!(error, "the capture holds 2 sessions; pass --session");
-        let old = write(&[json!({"schema_version": 1, "channel": "search-listing", "text": "old"})]);
-        let error = convert(old.path(), out.path(), "OLD", None).unwrap_err().to_string();
-        assert_eq!(error, "the capture holds no schema 2 record");
+        let mut old = search("old", SESSION);
+        old.sidecar = None;
+        let none = write(&[old]);
+        let error = convert(none.path(), out.path(), "OLD", None).unwrap_err().to_string();
+        assert_eq!(error, "pages.jsonl holds no record");
+    }
+
+    fn sidecar(item: &mut Item) -> &mut Value {
+        item.sidecar.as_mut().unwrap()
     }
 
     #[test]
-    fn records_it_cannot_vouch_for_are_refused_by_line_and_field() {
-        let mut tampered = fetched("https://docs.invalid/a", "A");
-        tampered["text_sha256"] = json!(sha256_hex("other"));
-        let mut changed = fetched("https://docs.invalid/a", "A");
-        changed["page"]["text"] = json!("B");
-        let mut over = fetched("https://docs.invalid/a", "A");
-        over["page"].as_object_mut().unwrap().remove("text");
-        over["page"]["text_omitted"] = json!("over_cap");
-        let mut no_run = fetched("https://docs.invalid/a", "A");
-        no_run.as_object_mut().unwrap().remove("run");
+    fn records_it_cannot_vouch_for_are_refused_by_file_line_and_field() {
+        let a = || fetched("a", "https://docs.invalid/a", "A");
+        let edit = |f: &dyn Fn(&mut Item)| {
+            let mut item = a();
+            f(&mut item);
+            item
+        };
         let cases = [
-            (vec![tampered], "line 1: text does not match text_sha256"),
-            (vec![changed], "line 1: page.text does not match page.content_hash"),
             (
-                vec![over],
-                "line 1: page.text was over the capture cap, so this session cannot be replayed whole",
+                vec![edit(&|i| i.capture["text_sha256"] = json!(sha256_hex("other")))],
+                "capture.jsonl line 1: text does not match text_sha256",
             ),
             (
-                vec![record("fetched-passages", SESSION, "t1", "{}", None)],
-                "line 1: fetch record has no page",
+                vec![edit(&|i| sidecar(i)["page"]["text"] = json!("B"))],
+                "pages.jsonl line 1: page.text does not match page.content_hash",
             ),
             (
-                vec![record("browser", SESSION, "t1", "{}", None)],
-                "line 1: channel is not one this converter knows",
+                vec![edit(&|i| {
+                    let page = sidecar(i)["page"].as_object_mut().unwrap();
+                    page.remove("text");
+                    page.insert("text_omitted".into(), json!("over_cap"));
+                })],
+                "pages.jsonl line 1: page.text was over the capture cap, so this session cannot be replayed whole",
             ),
             (
-                vec![
-                    fetched("https://docs.invalid/a", "A"),
-                    fetched("https://docs.invalid/a", "B"),
-                ],
-                "line 2: page.url was captured earlier with different text; replay serves one page per URL",
-            ),
-            (vec![no_run], "line 1: run.session_id or run.turn_id is missing"),
-            (
-                vec![json!({"schema_version": 3})],
-                "line 1: schema_version is not 1 or 2",
+                vec![edit(&|i| {
+                    sidecar(i).as_object_mut().unwrap().remove("page");
+                })],
+                "pages.jsonl line 1: a fetch record has no page",
             ),
             (
-                vec![record("restored-passages", SESSION, "t1", "{}", None)],
+                vec![edit(&|i| i.capture["channel"] = json!("browser"))],
+                "capture.jsonl line 1: channel is not one this converter knows",
+            ),
+            (
+                vec![a(), fetched("b", "https://docs.invalid/a", "B")],
+                "pages.jsonl line 2: page.url was captured earlier with different text; replay serves one page per URL",
+            ),
+            (
+                vec![edit(&|i| {
+                    sidecar(i).as_object_mut().unwrap().remove("run");
+                })],
+                "pages.jsonl line 1: run.session_id or run.turn_id is missing",
+            ),
+            (
+                vec![edit(&|i| i.capture["schema_version"] = json!(2))],
+                "capture.jsonl line 1: schema_version is not 1",
+            ),
+            (
+                vec![edit(&|i| sidecar(i)["schema_version"] = json!(3))],
+                "pages.jsonl line 1: schema_version is not 1",
+            ),
+            (
+                vec![edit(&|i| sidecar(i)["source_id"] = json!("elsewhere"))],
+                "pages.jsonl line 1: source_id has no capture.jsonl record",
+            ),
+            (
+                vec![a(), fetched("a", "https://docs.invalid/b", "B")],
+                "capture.jsonl line 2: source_id repeats",
+            ),
+            (
+                vec![item("r", "restored-passages", SESSION, "t1", "{}", None)],
                 "--session matched no search or fetch record",
             ),
         ];
-        for (lines, expected) in cases {
+        for (items, expected) in cases {
             let out = tempfile::tempdir().unwrap();
-            let file = write(&lines);
-            let error = convert(file.path(), out.path(), "Q", Some(SESSION))
+            let dir = write(&items);
+            let error = convert(dir.path(), out.path(), "Q", Some(SESSION))
                 .unwrap_err()
                 .to_string();
             assert_eq!(error, expected);
             assert!(!out.path().join("Q.json").exists(), "{expected}: nothing written");
         }
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), "{not json\n").unwrap();
+        let dir = write(&[a()]);
+        std::fs::write(dir.path().join("capture.jsonl"), "{not json\n").unwrap();
         let out = tempfile::tempdir().unwrap();
-        let error = convert(file.path(), out.path(), "Q", None).unwrap_err().to_string();
-        assert_eq!(error, "line 1 is not a JSON record");
+        let error = convert(dir.path(), out.path(), "Q", None).unwrap_err().to_string();
+        assert_eq!(error, "capture.jsonl line 1 is not a JSON record");
+        std::fs::remove_file(dir.path().join("pages.jsonl")).unwrap();
+        std::fs::write(dir.path().join("capture.jsonl"), format!("{}\n", a().capture)).unwrap();
+        let error = convert(dir.path(), out.path(), "Q", None).unwrap_err().to_string();
+        assert!(error.starts_with("pages.jsonl is unreadable: "), "{error}");
     }
 
     #[test]
     fn the_output_is_never_overwritten_and_the_id_is_checked() {
         let out = tempfile::tempdir().unwrap();
-        let file = write(&[fetched("https://docs.invalid/a", "A")]);
-        convert(file.path(), out.path(), "Q", None).unwrap();
-        let error = convert(file.path(), out.path(), "Q", None).unwrap_err().to_string();
+        let dir = write(&[fetched("a", "https://docs.invalid/a", "A")]);
+        convert(dir.path(), out.path(), "Q", None).unwrap();
+        let error = convert(dir.path(), out.path(), "Q", None).unwrap_err().to_string();
         assert_eq!(error, "OUTPUT_DIR already holds a capture for --question");
         for bad in ["q", "../Q", "", &"Q".repeat(65)] {
-            assert!(convert(file.path(), out.path(), bad, None).is_err(), "{bad}");
+            assert!(convert(dir.path(), out.path(), bad, None).is_err(), "{bad}");
         }
     }
 }

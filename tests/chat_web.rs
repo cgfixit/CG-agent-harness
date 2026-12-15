@@ -3468,28 +3468,56 @@ async fn check_goal_evidence_reuse(reread: bool, refresh: Option<bool>, valid_di
         1,
         "unchanged evidence needs no new digest inference"
     );
-    let capture = s.home.join("data/web-capture/capture.jsonl");
-    {
-        let contents = std::fs::read_to_string(capture).unwrap();
-        let rows: Vec<Value> = contents
+    let read_rows = |name: &str| -> Vec<Value> {
+        std::fs::read_to_string(s.home.join("data/web-capture").join(name))
+            .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+            .collect()
+    };
+    {
+        let rows = read_rows("capture.jsonl");
+        let pages = read_rows("pages.jsonl");
         let expected = captured_inputs.lock().unwrap();
         assert_eq!(rows.len(), expected.len());
+        assert_eq!(pages.len(), rows.len(), "one pages.jsonl line per capture record");
+        // `yara-gate replay capture.jsonl` refuses any other key or schema
+        // version (yara-gate `src/yara_gate/replay.py` `_KEYS`), so #1323's
+        // additions live in pages.jsonl.
+        let yara_gate_keys = [
+            "schema_version",
+            "source_id",
+            "channel",
+            "text",
+            "text_base64",
+            "text_sha256",
+            "name",
+            "policy",
+            "label",
+            "actual_decision",
+            "original_sha256",
+            "extractor",
+            "extractor_version",
+            "classifier",
+        ];
         let mut turns = std::collections::BTreeMap::new();
-        for (row, (later_turn, _, channel, text)) in rows.iter().zip(expected.iter()) {
+        for ((row, sidecar), (later_turn, _, channel, text)) in rows.iter().zip(&pages).zip(expected.iter()) {
             assert!(row["text"] == *text, "capture must match the model request");
             assert_eq!(row["channel"], *channel);
             assert_eq!(row["text_sha256"], cgagentharness::common::sha256_hex(text));
             assert_eq!(row["original_sha256"], original_sha256);
-            // #1323: schema 2 stamps the chat session and turn on each record,
-            // and a read keeps the whole extracted page it was selected from.
-            assert_eq!(row["schema_version"], 2);
-            assert_eq!(row["run"]["session_id"], sid);
-            let turn = row["run"]["turn_id"].as_str().unwrap();
+            assert_eq!(row["schema_version"], 1);
+            for key in row.as_object().unwrap().keys() {
+                assert!(yara_gate_keys.contains(&key.as_str()), "yara-gate refuses {key}");
+            }
+            // #1323: the same source_id names the chat session and turn, and a
+            // read keeps the whole extracted page it was selected from.
+            assert_eq!(sidecar["schema_version"], 1);
+            assert_eq!(sidecar["source_id"], row["source_id"]);
+            assert_eq!(sidecar["run"]["session_id"], sid);
+            let turn = sidecar["run"]["turn_id"].as_str().unwrap();
             assert_eq!(turns.entry(*later_turn).or_insert(turn), &turn, "one turn id per turn");
-            let page = &row["page"];
+            let page = &sidecar["page"];
             if *channel == "restored-passages" {
                 assert!(page.is_null(), "a restored passage has no page read");
             } else {
