@@ -11,7 +11,9 @@
 //! - `minilm`: lexical rank (production's 16 returns) fused by reciprocal rank
 //!   with MiniLM cosine over every passage in the pool, then production's
 //!   near-duplicate rules. Needs `--embed-model`; Ollama on loopback only.
-//!   Harness never pulls or enables the model.
+//!   Harness never pulls or enables the model. Inputs are sent with
+//!   `truncate: false`, so a passage longer than the embedder's context fails
+//!   the run instead of being scored on its first part.
 //!
 //! Corpus: `{version: 1, cases: [{id, text, question, follow_up, gold: [{id,
 //! kind, quote}]}]}`, where `kind` is `negation`, `exception`, `number` or
@@ -146,7 +148,7 @@ impl Embed for Ollama {
         let reply: Reply = self
             .client
             .post(&self.url)
-            .json(&json!({"model": self.model, "input": texts}))
+            .json(&json!({"model": self.model, "input": texts, "truncate": false}))
             .send()?
             .error_for_status()?
             .json()
