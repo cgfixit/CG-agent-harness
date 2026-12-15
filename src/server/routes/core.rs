@@ -2289,7 +2289,7 @@ pub(crate) async fn chat_inner(
                     }
                     let historical_source_note = if owner_live {
                         crate::server::compaction::historical_note::HistoricalNote::from_session(&updated, &owner, || state.web.policy().ok())
-                            .and_then(|note| note.for_reply(&user_text, &assistant_text, &updated.goal).map(str::to_owned))
+                            .and_then(|note| note.for_reply(&user_text, &assistant_text, &updated.goal))
                     } else {
                         None
                     };
