@@ -46,8 +46,14 @@ jobs:
           # so it cannot take an inline suppression: any byte change re-opens
           # the approval. DS117838's pattern (secret|license|key|pass).*[a-f0-9]{30,}
           # matches the word "passage" followed by a public World Bank document
-          # ID (hex digits only), not a credential. Only that one file is skipped.
-          ignore-globs: "**/.git/**,**/bin/**,**/tests/fixtures/research-baseline/corpus.json"
+          # ID (hex digits only), not a credential.
+          # #875's evidence-selection fixtures are skipped for the same reason
+          # (operator decision, 2026-12-15). sources.json records public
+          # SHA-256s of public pages, which DS173237 reads as tokens, and JSON
+          # takes no inline suppression. corpus.json is extracted text pinned
+          # by those hashes; its one http:// URL is RFC 8785's own reference
+          # list. Only these three files are skipped.
+          ignore-globs: "**/.git/**,**/bin/**,**/tests/fixtures/research-baseline/corpus.json,**/tests/fixtures/evidence-selection/sources.json,**/tests/fixtures/evidence-selection/corpus.json"
 
       - name: Save DevSkim SARIF
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
