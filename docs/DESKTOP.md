@@ -5,8 +5,8 @@
 Quit any running copy before installing the complete universal
 **CG Agent Harness.app**. It is ad-hoc signed and unnotarized, targeting
 macOS 12 or newer. Verify source and checksums before any per-app
-Gatekeeper approval. From Finder, the shell opens WKWebView and runs its
-bundled backend. Fresh admin setup: [first run](INSTALL.md#6-first-run).
+Gatekeeper approval (macOS behaviour). From Finder, the shell opens
+WKWebView and runs its bundled backend. Fresh admin setup: [first run](INSTALL.md#6-first-run).
 
 ## Home and credentials
 
@@ -55,7 +55,8 @@ preparer with fixed arguments. Supply Python, pinned Cargo/Rust, SDK,
 Window close keeps the backend alive; Dock reopen and second launch focus
 the same home. Cmd-Q during work offers **Keep running** or **Cancel work
 and quit**. Parent pipe EOF also requests shutdown. Backend failures
-return to Setup with retry; a stalled startup may be a macOS file-access prompt.
+return to Setup with retry; a stalled startup may be a
+macOS file-access prompt (macOS behaviour).
 
 After a restart, see [retained jobs](INSTALL.md#retained-jobs-and-runs).
 Use `/agent runs` and `/agent status <id>` before discarding work. Jobs and
