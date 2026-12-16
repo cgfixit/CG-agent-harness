@@ -325,6 +325,8 @@ jobs:
                     cargo test --test agentic_foundations sandbox_runs_checks_kills_on_timeout_and_scrubs_env --locked -- --nocapture
                     cargo test --test real_repo_loop real_repo_run_smoke_end_to_end --locked -- --nocapture
                     cargo test --test real_repo_loop a_failure_after_acceptance_settles_the_run_record --locked -- --nocapture
+                    cargo test --test real_repo_loop a_pre_branch_git_failure_keeps_the_run_pending --locked -- --nocapture
+                    cargo test --test shim_and_agent_routes cli_surface_hides_agentic_and_refuses_unknown_subcommands --locked -- --nocapture
                     cargo test --test process_lifecycle mcp_stdio_child_leads_its_own_session --locked -- --nocapture'
 
   linux-mcp-lifecycle:

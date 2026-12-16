@@ -1295,6 +1295,69 @@ fn deny_lists_ban_the_same_telemetry_crates() {
     );
 }
 
+/// A test that reads `CGAH_REQUIRE_CHECK_SANDBOX` skips green where no hard
+/// sandbox exists. CI sets it for the full run only on macOS; on Linux only the
+/// `linux-bwrap` job sets it, and that job runs tests by name. So each such test
+/// must be named there, or a Linux runner that loses its sandbox skips it and
+/// nothing goes red.
+#[test]
+fn every_sandbox_gated_test_is_required_in_linux_bwrap() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ci = std::fs::read_to_string(repo.join(".github/workflows/ci.yml")).unwrap();
+    let start = ci.find("\n  linux-bwrap:\n").expect("ci.yml has a linux-bwrap job");
+    let rest = &ci[start + 1..];
+    let job = regex::Regex::new(r"\n  [A-Za-z0-9_-]+:\n")
+        .unwrap()
+        .find(rest)
+        .map_or(rest, |next| &rest[..next.start()]);
+    assert!(
+        job.contains("--env CGAH_REQUIRE_CHECK_SANDBOX=1"),
+        "linux-bwrap must set CGAH_REQUIRE_CHECK_SANDBOX so its tests cannot skip"
+    );
+    let reads = regex::Regex::new(r#"var_os\("CGAH_REQUIRE_CHECK_SANDBOX"\)"#).unwrap();
+    let function = regex::Regex::new(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([a-z0-9_]+)").unwrap();
+    // Only integration tests can be named as `--test <file> <name>` below.
+    for (path, text) in read_tree_raw(&repo.join("src")) {
+        assert!(
+            !reads.is_match(&text),
+            "{path} reads CGAH_REQUIRE_CHECK_SANDBOX: gate integration tests only, or extend this guard"
+        );
+    }
+    let mut gated = Vec::new();
+    for entry in std::fs::read_dir(repo.join("tests")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            continue;
+        }
+        let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+        let mut current = None;
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            if let Some(cap) = function.captures(line) {
+                current = Some(cap[1].to_string());
+            }
+            if reads.is_match(line) {
+                let name = current
+                    .clone()
+                    .unwrap_or_else(|| panic!("tests/{stem}.rs reads the variable outside a function"));
+                gated.push((stem.clone(), name));
+            }
+        }
+    }
+    gated.sort();
+    gated.dedup();
+    assert!(!gated.is_empty(), "found no sandbox-gated tests; the scan is broken");
+    let missing: Vec<String> = gated
+        .iter()
+        .filter(|(file, name)| !job.contains(&format!("cargo test --test {file} {name} ")))
+        .map(|(file, name)| format!("cargo test --test {file} {name} --locked -- --nocapture"))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add these to the linux-bwrap job in .github/workflows/ci.yml:\n{}",
+        missing.join("\n")
+    );
+}
+
 /// `desktop-check.yml` compiles the desktop crate on a pull request only when
 /// its classify regex matches a changed path. The crate also reads files outside
 /// `desktop/` at compile time (`#[path]` includes and `include_bytes!` /
