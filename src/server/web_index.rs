@@ -755,7 +755,7 @@ impl WebTool {
             }
         }
         self.check_enabled()?;
-        let policy = self.policy()?;
+        let policy = self.policy_off_worker().await?;
         for page in &pages {
             page.validate(&policy, group)?;
         }
