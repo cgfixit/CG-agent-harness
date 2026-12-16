@@ -237,9 +237,9 @@ when absent. Summary failures preserve history and calibration.
 Within-budget uncompacted fallback reports `compaction_skipped`.
 
 A **Historical source note** shows earlier assistant wording. When an answer
-cites that source and repeats a quoted line but drops background or coverage
-paragraphs, the note shows just those; quote-only, verbatim and format requests
-get none. Removing its ledger entry or blocking its URL hides it; viewing grants
+cites that source and repeats a quoted line but drops the tie to the fetched
+passages, background or coverage paragraphs, the note shows just those (a tie
+with its quotes); quote-only, verbatim and format requests get none. Removing its ledger entry or blocking its URL hides it; viewing grants
 no read authority.
 
 The hard limit reserves one reply for resolved Ollama with explicit

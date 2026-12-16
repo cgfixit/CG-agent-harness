@@ -85,7 +85,8 @@ impl<'a> HistoricalNote<'a> {
     /// The note for one reply, display-only. A recall request or a loop
     /// continuation gets the whole excerpt. Any other answer that continues the
     /// same source discussion (it cites the source and repeats a retained quoted
-    /// line) gets only the later qualification paragraphs it left out (#1315).
+    /// line) gets only the paragraphs it left out: the tie between the quoted
+    /// lines and the delivered passages, and the later qualifications (#1315).
     /// Quote-only, exact and format requests, and a question naming another
     /// source, get nothing.
     pub(in crate::server) fn for_reply(&self, question: &str, answer: &str, goal: &str) -> Option<String> {
@@ -137,22 +138,34 @@ impl<'a> HistoricalNote<'a> {
         (!missing.is_empty()).then(|| missing.join("\n\n"))
     }
 
-    /// The excerpt's paragraphs after its first quoted one, other than further
-    /// quotations, that the answer does not repeat (whitespace-insensitive).
-    /// These are where the earlier reply recorded background examples and
-    /// coverage limits. A paraphrase counts as missing, so the note can repeat a
-    /// limit the answer already stated in other words.
+    /// The excerpt's paragraphs the answer does not repeat (whitespace-insensitive),
+    /// other than quotations. A paragraph before the first quotation ties the
+    /// quoted lines to what the fetch delivered; restoring one also restores
+    /// that first quotation, so the tie never reads as covering the
+    /// qualifications that follow. Later paragraphs are where the earlier reply
+    /// recorded background examples and coverage limits. A paraphrase counts as
+    /// missing, so the note can repeat a statement the answer made in other words.
     fn missing_qualifications(&self, answer: &str) -> Vec<&str> {
         let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         let answer = squash(answer);
         let is_quote = |p: &str| p.lines().any(|l| l.trim_start().starts_with("> "));
-        self.excerpt
-            .split("\n\n")
-            .skip_while(|p| !is_quote(p))
-            .skip(1)
-            .map(str::trim)
-            .filter(|p| !p.is_empty() && !is_quote(p) && !answer.contains(&squash(p)))
-            .collect()
+        let missing = |p: &&str| !p.is_empty() && !answer.contains(&squash(p));
+        let paragraphs: Vec<&str> = self.excerpt.split("\n\n").map(str::trim).collect();
+        let Some(first) = paragraphs.iter().position(|p| is_quote(p)) else {
+            return Vec::new();
+        };
+        let mut note: Vec<&str> = paragraphs[..first].iter().copied().filter(missing).collect();
+        if !note.is_empty() {
+            note.push(paragraphs[first]);
+        }
+        note.extend(
+            paragraphs[first + 1..]
+                .iter()
+                .copied()
+                .filter(|p| !is_quote(p))
+                .filter(missing),
+        );
+        note
     }
 }
 
@@ -162,37 +175,52 @@ mod tests {
     use serde_json::json;
 
     /// #1315 post-check: a follow-up answer that continues the source
-    /// discussion but drops the recorded background or coverage limit gets
-    /// those paragraphs back as a labeled, display-only note.
+    /// discussion but drops the recorded tie to the delivered passages, a
+    /// background example or a coverage limit gets those paragraphs back as a
+    /// labeled, display-only note.
     #[test]
     fn a_follow_up_that_drops_a_recorded_limit_gets_it_back() {
         let source = "https://archive.example/report";
         let background = "Background examples, not returned text: `Gate: South` is my own illustration.";
         let opening = "The page opening was unavailable, so these quotations do not cover the whole page.";
-        let excerpt = format!(
-            "The tool returned selected passages from {source}.\n\nQuoted from those returned passages:\n\n\
-> Gate: North\n> Bay: Seven\n\n{background}\n\n> Gate: West\n\n{opening}"
-        );
+        let tie = format!("The tool returned selected passages from {source}.\n\nQuoted from those returned passages:");
+        let quoted = "> Gate: North\n> Bay: Seven";
+        let excerpt = format!("{tie}\n\n{quoted}\n\n{background}\n\n> Gate: West\n\n{opening}");
         let note = HistoricalNote {
             source,
             excerpt: excerpt.clone(),
         };
         let ask = "Which lines did that page give, and what was missing?";
         let reply = |extra: &str| format!("{source} gave Gate: North and Bay: Seven.{extra}");
-        // Both qualifications dropped: both come back, in order; quotations are not repeated.
+        // Everything dropped: the tie comes back with the quotation it covers,
+        // then both qualifications, in order; later quotations are not repeated.
         assert_eq!(
             note.for_reply(ask, &reply(""), "").as_deref(),
+            Some(format!("{tie}\n\n{quoted}\n\n{background}\n\n{opening}").as_str())
+        );
+        // The tie stated (whitespace-insensitive): only the qualifications come back.
+        let flat_tie = tie.replace("\n\n", " ").replace(' ', "  \n");
+        assert_eq!(
+            note.for_reply(ask, &reply(&format!(" {flat_tie}")), "").as_deref(),
             Some(format!("{background}\n\n{opening}").as_str())
         );
-        // One stated (whitespace-insensitive): only the other comes back.
+        // The tie and one qualification stated: only the other comes back.
         let spaced = background.replace(' ', "  \n");
         assert_eq!(
-            note.for_reply(ask, &reply(&format!(" {spaced}")), "").as_deref(),
+            note.for_reply(ask, &reply(&format!(" {flat_tie} {spaced}")), "")
+                .as_deref(),
             Some(opening)
         );
-        // Both stated: nothing to add.
+        // Half the tie stated: the other half returns with its quotation.
+        let first_half = format!("The tool returned selected passages from {source}.");
+        assert_eq!(
+            note.for_reply(ask, &reply(&format!(" {first_half} {background} {opening}")), "")
+                .as_deref(),
+            Some(format!("Quoted from those returned passages:\n\n{quoted}").as_str())
+        );
+        // All stated: nothing to add.
         assert!(note
-            .for_reply(ask, &reply(&format!(" {background} {opening}")), "")
+            .for_reply(ask, &reply(&format!(" {flat_tie} {background} {opening}")), "")
             .is_none());
         // A paraphrase counts as missing.
         let paraphrased = reply(" The opening of the page was not available.");
@@ -260,9 +288,14 @@ mod tests {
             assert!(note.for_reply(excluded, &answer, "").is_none());
         }
         // An answer that quotes and cites the source outside a recall request
-        // gets only the limit it left out.
+        // gets what it left out: here the tie, its quotation and the limit.
         assert_eq!(
             note.for_reply("How does wind form?", &answer, "").as_deref(),
+            Some(excerpt.as_str())
+        );
+        let tied = format!("Earlier selections from {source}. Recorded wind.");
+        assert_eq!(
+            note.for_reply("How does wind form?", &tied, "").as_deref(),
             Some("The opening was missing.")
         );
         assert!(note
