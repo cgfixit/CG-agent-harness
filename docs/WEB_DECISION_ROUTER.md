@@ -7,7 +7,7 @@ withhold search until outside sources are requested. Publication dates come from
 Standalone `/web research` (optional
 [provider discovery](SECURE_RESEARCH.md#fetch-discovery-and-research)) runs separately.
 
-Revision comparisons retain dates, issue metadata, probabilities and requested original funder roles.
+Revision comparisons retain dates plus requested issue dates, probabilities and original funder roles.
 Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context;
 dated revisions can continue split sentences.
 
