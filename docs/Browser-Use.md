@@ -13,9 +13,9 @@ The shim launches `cgagentharness browser run`, which starts the
 [sidecar](../browser/sidecar.mjs) with Playwright 1.65.2, installed Chrome
 and a temporary profile. A clone needs
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`;
-the app, its bundled `browser prepare` (into `<home>/browser`). The sidecar receives
-an allowlisted environment without provider or GitHub credentials.
-Task text travels in a private file and is hashed for audit.
+the app runs its built-in copy from `<home>/browser` after `browser prepare`. The
+sidecar's allowlisted environment holds no provider or GitHub credentials.
+Task text travels in a private file, hashed for audit.
 
 ARIA observations carry expiring refs, 40 elements and 4,000 characters.
 `observe` supports `page` and `find`. A tuned window too small for the task
