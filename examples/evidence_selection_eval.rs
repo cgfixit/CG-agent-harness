@@ -39,6 +39,14 @@
 //! the evidence": a candidate's miss below the ceiling is a ranking loss, a
 //! miss above it is the budget. It depends on no model and changes no verdict.
 //!
+//! `noise_control` (operator decision on #875, 2026-12-16) runs the `minilm`
+//! fusion with `Noise` vectors instead of a model's: 32 values per text from
+//! SHA-256 of `seed:text`, one run per seed in `NOISE_SEEDS`. It needs no
+//! model and always runs. Its bar is the most spans any seed covers. With a
+//! model, `summary.minilm.advances` is true only when the candidate passes,
+//! covers more spans than `lexical` (the zero-gain decision) and covers more
+//! than that bar. `verdict` is unchanged.
+//!
 //! A gold span is covered when the selected passages hold every byte of it.
 //! A span missing from the page text is an extraction miss, kept apart from
 //! selection misses. Verdict (operator decision, 2026-12-08): a candidate
@@ -224,6 +232,33 @@ impl Embed for Ollama {
         json!({"name": self.model, "digest": self.digest})
     }
 }
+
+/// The random-vector control: deterministic per (seed, text), no model.
+struct Noise(u64);
+
+impl Embed for Noise {
+    fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+        texts
+            .iter()
+            .map(|t| {
+                let hex = sha256_hex(&format!("{}:{t}", self.0));
+                (0..32)
+                    .map(|i| {
+                        let byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
+                        Ok(f32::from(byte) / 255.0 - 0.5)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn model(&self) -> Value {
+        json!({"name": format!("noise-{}", self.0), "digest": null})
+    }
+}
+
+/// Fixed before any real-model run; the control's bar is the max over these.
+const NOISE_SEEDS: [u64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
@@ -444,9 +479,21 @@ fn evaluate(corpus: &Corpus, embed: Option<&dyn Embed>) -> anyhow::Result<Value>
     let mut cases = Vec::new();
     let mut statuses = Statuses::new();
     let (mut ceiling_covered, mut ceiling_spans) = (0, 0);
+    let mut noise_covered = [0usize; NOISE_SEEDS.len()];
     for case in &corpus.cases {
         let pages = [page(case, &policy)];
         pages[0].validate(&policy, None)?;
+        let mut noise_row = Vec::with_capacity(NOISE_SEEDS.len());
+        for (slot, seed) in noise_covered.iter_mut().zip(NOISE_SEEDS) {
+            let selected = within_budget(minilm(&pages, &policy, case, &Noise(seed))?);
+            let covered = case
+                .gold
+                .iter()
+                .filter(|g| status(&case.text, &g.quote, &selected) == Status::Covered)
+                .count();
+            *slot += covered;
+            noise_row.push(covered);
+        }
         let mut row = Map::new();
         for name in CANDIDATES {
             let selected = match name {
@@ -482,7 +529,10 @@ fn evaluate(corpus: &Corpus, embed: Option<&dyn Embed>) -> anyhow::Result<Value>
         let (most, found) = ceiling(case, &passages(&pages[0], &policy));
         ceiling_covered += most;
         ceiling_spans += found;
-        cases.push(json!({"id": case.id, "candidates": row, "ceiling": {"covered": most, "spans": found}}));
+        cases.push(
+            json!({"id": case.id, "candidates": row, "ceiling": {"covered": most, "spans": found},
+            "noise_covered": noise_row}),
+        );
     }
     let embed_model = embed.map_or(Value::Null, |e| e.model());
     let mut summary = summarize(&statuses);
@@ -493,6 +543,12 @@ fn evaluate(corpus: &Corpus, embed: Option<&dyn Embed>) -> anyhow::Result<Value>
         "ceiling".into(),
         json!({"covered": ceiling_covered, "spans": ceiling_spans}),
     );
+    let noise_max = noise_covered.iter().copied().max().unwrap_or(0);
+    summary.insert(
+        "noise_control".into(),
+        json!({"seeds": NOISE_SEEDS, "covered": noise_covered, "max": noise_max}),
+    );
+    advancement(&mut summary, noise_max);
     Ok(json!({
         "budget": {"passages": PASSAGES, "chars": CHARS},
         "embed_model": embed_model,
@@ -547,6 +603,19 @@ fn summarize(statuses: &Statuses) -> Map<String, Value> {
         );
     }
     summary
+}
+
+/// The #875 advancement rule (2026-12-16): `pass`, more spans than `lexical`
+/// and more than the noise control's best seed. Only a scored `minilm` row
+/// gets the field.
+fn advancement(summary: &mut Map<String, Value>, noise_max: usize) {
+    let lexical = summary["lexical"]["covered"].as_u64().unwrap_or(0);
+    if let Some(Value::Object(row)) = summary.get_mut("minilm") {
+        if let Some(covered) = row.get("covered").and_then(Value::as_u64) {
+            let advances = row["verdict"] == "pass" && covered > lexical && covered > noise_max as u64;
+            row.insert("advances".into(), json!(advances));
+        }
+    }
 }
 
 /// Built-in fixtures, one per failure type the 2026-11-14 pilot targeted.
@@ -1055,6 +1124,60 @@ mod tests {
                 assert!(covered <= most, "{} {name}: {covered} > {most}", case["id"]);
             }
         }
+    }
+
+    #[test]
+    fn the_noise_control_is_deterministic_and_always_runs() {
+        let corpus = synthetic();
+        let first = evaluate(&corpus, None).unwrap();
+        let again = evaluate(&corpus, None).unwrap();
+        let control = &first["summary"]["noise_control"];
+        assert_eq!(control, &again["summary"]["noise_control"]);
+        assert_eq!(control["seeds"], json!(NOISE_SEEDS));
+        let per_seed: Vec<u64> = control["covered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        assert_eq!(per_seed.len(), NOISE_SEEDS.len());
+        assert_eq!(control["max"].as_u64().unwrap(), *per_seed.iter().max().unwrap());
+        let ceiling = first["summary"]["ceiling"]["covered"].as_u64().unwrap();
+        assert!(per_seed.iter().all(|c| *c <= ceiling));
+        let a = Noise(1).embed(&["x", "y"]).unwrap();
+        assert_eq!(a[0].len(), 32);
+        assert_ne!(a[0], a[1]);
+        assert_ne!(Noise(1).embed(&["x"]).unwrap(), Noise(2).embed(&["x"]).unwrap());
+        // No model: the minilm row stays skipped and gets no `advances`.
+        assert!(first["summary"]["minilm"].get("advances").is_none());
+    }
+
+    #[test]
+    fn advancing_needs_a_pass_a_gain_over_lexical_and_over_the_best_noise_seed() {
+        let row = |covered: u64, verdict: &str| {
+            let mut summary = Map::new();
+            summary.insert("lexical".into(), json!({"covered": 12}));
+            summary.insert("minilm".into(), json!({"covered": covered, "verdict": verdict}));
+            summary
+        };
+        for (covered, verdict, noise_max, advances) in [
+            (15, "pass", 14, true),
+            (14, "pass", 14, false),
+            (12, "pass", 0, false),
+            (20, "fail", 0, false),
+        ] {
+            let mut summary = row(covered, verdict);
+            advancement(&mut summary, noise_max);
+            assert_eq!(
+                summary["minilm"]["advances"], advances,
+                "{covered} {verdict} {noise_max}"
+            );
+        }
+        let mut skipped = Map::new();
+        skipped.insert("lexical".into(), json!({"covered": 12}));
+        skipped.insert("minilm".into(), json!({"skipped": "no --embed-model"}));
+        advancement(&mut skipped, 0);
+        assert!(skipped["minilm"].get("advances").is_none());
     }
 
     #[test]
