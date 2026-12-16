@@ -80,6 +80,8 @@ pub fn child_environment() -> std::collections::BTreeMap<String, String> {
 pub const DEFAULT_SIDECAR: &str = "browser/sidecar.mjs";
 /// Where `browser prepare` installs the app's Playwright, under the home.
 const PREPARED_DIR: &str = "browser";
+/// The name the app's sidecar runs under, in the bundle and in `<home>/browser`.
+const SIDECAR_FILE: &str = "sidecar.mjs";
 /// `package.json` and `package-lock.json` are a few KiB; refuse anything larger.
 const MAX_PACKAGE_FILE_BYTES: u64 = 1024 * 1024;
 /// Names the sidecar's Playwright home to a bundled sidecar (sidecar.mjs).
@@ -109,15 +111,21 @@ fn is_bundled_script(script: &Path) -> bool {
         && app.and_then(Path::extension).is_some_and(|ext| ext == "app")
 }
 
+/// This build's `/browse` files. The app runs and installs from these
+/// compiled-in bytes, never from what the bundle holds after a check.
+const SHIPPED_SIDECAR: &[u8] = include_bytes!("../../browser/sidecar.mjs");
+const SHIPPED_PACKAGE: &[u8] = include_bytes!("../../browser/package.json");
+const SHIPPED_LOCK: &[u8] = include_bytes!("../../browser/package-lock.json");
+
 /// What this build bundles in `Contents/Resources/browser`. macOS does not
 /// re-check an app's Resources against its ad-hoc signature at run time, so,
 /// as the desktop shell does for `prepare-cargo.py` and `start-web.sh`, the
-/// backend compares these bytes before it runs the sidecar or installs from
-/// the lockfile.
+/// backend compares these bytes before a session starts or `browser prepare`
+/// stages anything, and refuses a bundle that changed.
 const BUNDLED_BROWSER_FILES: [(&str, &[u8]); 3] = [
-    ("sidecar.mjs", include_bytes!("../../browser/sidecar.mjs")),
-    ("package.json", include_bytes!("../../browser/package.json")),
-    ("package-lock.json", include_bytes!("../../browser/package-lock.json")),
+    (SIDECAR_FILE, SHIPPED_SIDECAR),
+    ("package.json", SHIPPED_PACKAGE),
+    ("package-lock.json", SHIPPED_LOCK),
 ];
 
 /// Refuses a bundled browser directory unless each file is a regular file
@@ -165,9 +173,9 @@ fn read_small_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// The Playwright version a `package-lock.json` pins.
-fn locked_playwright(lock: &Path) -> Option<String> {
-    read_small_json(lock)?["packages"]["node_modules/playwright"]["version"]
+/// The Playwright version this build's lockfile pins.
+fn shipped_playwright() -> Option<String> {
+    serde_json::from_slice::<Value>(SHIPPED_LOCK).ok()?["packages"]["node_modules/playwright"]["version"]
         .as_str()
         .map(str::to_string)
 }
@@ -200,7 +208,7 @@ fn playwright_for(script: &Path, home: &Path) -> Result<Option<PathBuf>, String>
     let root = home.join(PREPARED_DIR);
     let exe = std::env::current_exe().map_or_else(|_| "cgagentharness".into(), |exe| exe.display().to_string());
     let prepare = format!("In Terminal, run '{exe}' browser prepare. A session does not install it.");
-    let want = locked_playwright(&bundle.join("package-lock.json"));
+    let want = shipped_playwright();
     match (installed_playwright(&root), want) {
         (_, None) => {
             Err("the app's bundled browser/package-lock.json names no Playwright version; reinstall the app".into())
@@ -217,29 +225,42 @@ fn playwright_for(script: &Path, home: &Path) -> Result<Option<PathBuf>, String>
     }
 }
 
-/// Copies one bundled package file into the prepared directory. A temporary
-/// name, then a rename: a symlink at either name is replaced, not followed.
-fn stage_package_file(from: &Path, dir: &Path, name: &str) -> Result<(), String> {
-    let source = from.join(name);
-    let bytes = std::fs::metadata(&source)
-        .ok()
-        .filter(|meta| meta.is_file() && meta.len() <= MAX_PACKAGE_FILE_BYTES)
-        .and_then(|_| std::fs::read(&source).ok())
-        .ok_or_else(|| format!("the app's bundled browser/{name} is missing or too large; reinstall the app"))?;
-    let temporary = dir.join(format!(".{name}.tmp"));
-    let _ = std::fs::remove_file(&temporary);
+/// Writes one of this build's files into `dir`. A temporary name unique to
+/// this call, then a rename: concurrent writers never share a temporary, and a
+/// symlink at the final name is replaced, not followed.
+fn stage_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let temporary = dir.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)
         .map_err(|err| format!("cannot write {}: {err}", temporary.display()))?;
-    file.write_all(&bytes)
+    file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .and_then(|()| std::fs::rename(&temporary, dir.join(name)))
         .map_err(|err| {
             let _ = std::fs::remove_file(&temporary);
             format!("cannot write {}: {err}", dir.join(name).display())
         })
+}
+
+/// The script `node` runs, and where it loads Playwright from. A clone runs
+/// its own sidecar. The app runs this build's compiled-in sidecar, written
+/// into `<home>/browser` beside the Playwright `browser prepare` installed:
+/// the bundle is checked, never run, so a change to it after the check
+/// cannot reach `node`.
+fn sidecar_to_run(script: &Path, home: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let Some(root) = playwright_for(script, home)? else {
+        return Ok((script.to_path_buf(), None));
+    };
+    if std::fs::symlink_metadata(&root).map_or(true, |meta| !meta.is_dir()) {
+        return Err(format!(
+            "{} is not a directory; remove it, then rerun browser prepare",
+            root.display()
+        ));
+    }
+    stage_file(&root, SIDECAR_FILE, SHIPPED_SIDECAR)?;
+    Ok((root.join(SIDECAR_FILE), Some(root)))
 }
 
 /// `cgagentharness browser prepare`: the operator installs the Playwright
@@ -257,7 +278,7 @@ fn prepare_browser(exe: &Path, home: &Path) -> u8 {
         eprintln!("cgagentharness: {err}");
         return 3;
     }
-    let Some(want) = locked_playwright(&bundle.join("package-lock.json")) else {
+    let Some(want) = shipped_playwright() else {
         eprintln!("cgagentharness: the app's bundled browser/package-lock.json names no Playwright version; reinstall the app");
         return 3;
     };
@@ -270,8 +291,8 @@ fn prepare_browser(exe: &Path, home: &Path) -> u8 {
         eprintln!("cgagentharness: cannot create {}: {err}", dir.display());
         return 3;
     }
-    for name in ["package.json", "package-lock.json"] {
-        if let Err(err) = stage_package_file(&bundle, &dir, name) {
+    for (name, bytes) in [("package.json", SHIPPED_PACKAGE), ("package-lock.json", SHIPPED_LOCK)] {
+        if let Err(err) = stage_file(&dir, name, bytes) {
             eprintln!("cgagentharness: {err}");
             return 3;
         }
@@ -654,9 +675,9 @@ impl Sidecar {
         takeover: Option<Takeover>,
         seams: FixtureSeams,
     ) -> Result<Self, String> {
-        let playwright_root = playwright_for(script, &Home::resolve(None).root)?;
+        let (script, playwright_root) = sidecar_to_run(script, &Home::resolve(None).root)?;
         let child = Command::new("node")
-            .arg(script)
+            .arg(&script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -4333,7 +4354,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_, browser) = fake_bundle(dir.path());
         let script = browser.join("sidecar.mjs");
-        let want = locked_playwright(&browser.join("package-lock.json")).unwrap();
+        let want = shipped_playwright().unwrap();
         let home = dir.path().join("home");
         let missing = playwright_for(&script, &home).unwrap_err();
         assert!(
@@ -4368,7 +4389,7 @@ mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let (exe, browser) = fake_bundle(dir.path());
                 let home = dir.path().join("home");
-                prepared(&home, &locked_playwright(&browser.join("package-lock.json")).unwrap());
+                prepared(&home, &shipped_playwright().unwrap());
                 let script = browser.join("sidecar.mjs");
                 assert!(
                     playwright_for(&script, &home).is_ok(),
@@ -4397,7 +4418,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_, browser) = fake_bundle(dir.path());
         let home = dir.path().join("home");
-        prepared(&home, &locked_playwright(&browser.join("package-lock.json")).unwrap());
+        prepared(&home, &shipped_playwright().unwrap());
         let elsewhere = dir.path().join("sidecar-elsewhere.mjs");
         std::fs::rename(browser.join("sidecar.mjs"), &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, browser.join("sidecar.mjs")).unwrap();
@@ -4406,6 +4427,79 @@ mod tests {
             refused.contains("browser/sidecar.mjs differs from this build"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn the_app_runs_its_compiled_in_sidecar_from_the_home_never_the_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, browser) = fake_bundle(dir.path());
+        let script = browser.join(SIDECAR_FILE);
+        let home = dir.path().join("home");
+        let root = home.join(PREPARED_DIR);
+        prepared(&home, &shipped_playwright().unwrap());
+        let installed = root.join(SIDECAR_FILE);
+        // Absent, stale, or already current: each start writes this build's bytes.
+        for before in [None, Some(&b"// stale\n"[..]), Some(SHIPPED_SIDECAR)] {
+            let _ = std::fs::remove_file(&installed);
+            if let Some(bytes) = before {
+                std::fs::write(&installed, bytes).unwrap();
+            }
+            let (run, playwright) = sidecar_to_run(&script, &home).unwrap();
+            assert_eq!(run, installed);
+            assert!(!run.starts_with(&browser), "node never runs the bundle's copy");
+            assert_eq!(playwright, Some(root.clone()));
+            assert_eq!(std::fs::read(&installed).unwrap(), SHIPPED_SIDECAR);
+        }
+        let mut names: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["node_modules", SIDECAR_FILE], "no temporary is left behind");
+        // A changed bundle is still refused before anything is written.
+        std::fs::remove_file(&installed).unwrap();
+        std::fs::write(&script, b"// changed\n").unwrap();
+        let refused = sidecar_to_run(&script, &home).unwrap_err();
+        assert!(refused.contains("differs from this build"), "{refused}");
+        assert!(!installed.exists());
+        // A clone runs its own script and writes nothing into the home.
+        let clone = dir.path().join("clone/browser");
+        std::fs::create_dir_all(clone.join("node_modules/playwright")).unwrap();
+        let own = clone.join(SIDECAR_FILE);
+        assert_eq!(sidecar_to_run(&own, &home).unwrap(), (own, None));
+        assert!(!installed.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_app_sidecar_replaces_a_link_in_the_home_and_refuses_a_linked_home_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, browser) = fake_bundle(dir.path());
+        let script = browser.join(SIDECAR_FILE);
+        let want = shipped_playwright().unwrap();
+        let home = dir.path().join("home");
+        prepared(&home, &want);
+        let installed = home.join(PREPARED_DIR).join(SIDECAR_FILE);
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, &installed).unwrap();
+        sidecar_to_run(&script, &home).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "keep",
+            "never written through"
+        );
+        assert!(!std::fs::symlink_metadata(&installed).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&installed).unwrap(), SHIPPED_SIDECAR);
+        // `<home>/browser` itself a link: refused, as `browser prepare` refuses it.
+        let linked = dir.path().join("linked-home");
+        let elsewhere = dir.path().join("elsewhere");
+        prepared(&elsewhere, &want);
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(PREPARED_DIR), linked.join(PREPARED_DIR)).unwrap();
+        let refused = sidecar_to_run(&script, &linked).unwrap_err();
+        assert!(refused.contains("is not a directory"), "{refused}");
+        assert!(!elsewhere.join(PREPARED_DIR).join(SIDECAR_FILE).exists());
     }
 
     #[test]
@@ -4441,9 +4535,9 @@ mod tests {
         let staged = dir.path().join("staged");
         std::fs::create_dir_all(&staged).unwrap();
         std::os::unix::fs::symlink(&target, staged.join("package-lock.json")).unwrap();
-        let bundle = exe.parent().unwrap().parent().unwrap().join("Resources/browser");
-        stage_package_file(&bundle, &staged, "package-lock.json").unwrap();
+        stage_file(&staged, "package-lock.json", SHIPPED_LOCK).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert_eq!(std::fs::read(staged.join("package-lock.json")).unwrap(), SHIPPED_LOCK);
         assert!(!std::fs::symlink_metadata(staged.join("package-lock.json"))
             .unwrap()
             .file_type()
