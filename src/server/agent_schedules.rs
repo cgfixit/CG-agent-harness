@@ -146,9 +146,9 @@ impl ScheduleStore {
     }
 
     pub fn open_at(path: &Path, now: f64, settings: Settings) -> Result<Self> {
-        prepare_schedule_dir(path)?;
+        prepare_store_dir(path, "schedule")?;
         let mut rows = BTreeMap::new();
-        if let Some(text) = read_schedule_text(path)? {
+        if let Some(text) = read_store_text(path, "schedule")? {
             let mut parsed: Vec<Schedule> = serde_json::from_str(&text)
                 .map_err(|_| HarnessError::harness_config("schedule file is invalid; preserve it for inspection"))?;
             // Only active schedules count against a lowered limit: `create_spec`
@@ -523,16 +523,20 @@ impl ScheduleStore {
     }
 }
 
-fn prepare_schedule_dir(path: &Path) -> Result<()> {
+/// Create the store's parent as a real, owner-only directory. `what` names the
+/// store in refusals; the console job file shares this rule (`agent_jobs`).
+pub(super) fn prepare_store_dir(path: &Path, what: &str) -> Result<()> {
     let Some(parent) = path.parent() else {
-        return Err(HarnessError::harness_config("schedule file must be a regular file"));
+        return Err(HarnessError::harness_config(format!(
+            "{what} file must be a regular file"
+        )));
     };
     std::fs::create_dir_all(parent)?;
     let metadata = std::fs::symlink_metadata(parent)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(HarnessError::harness_config(
-            "schedule directory must be a real directory",
-        ));
+        return Err(HarnessError::harness_config(format!(
+            "{what} directory must be a real directory"
+        )));
     }
     #[cfg(unix)]
     {
@@ -542,7 +546,9 @@ fn prepare_schedule_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn read_schedule_text(path: &Path) -> Result<Option<String>> {
+/// Bounded read of a regular, non-linked store file; a FIFO or device is
+/// refused rather than blocking startup. `None` when the file is absent.
+pub(super) fn read_store_text(path: &Path, what: &str) -> Result<Option<String>> {
     use std::io::Read;
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -550,9 +556,9 @@ fn read_schedule_text(path: &Path) -> Result<Option<String>> {
         Err(error) => return Err(error.into()),
     };
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(HarnessError::harness_config(
-            "schedule file must be a regular non-linked file",
-        ));
+        return Err(HarnessError::harness_config(format!(
+            "{what} file must be a regular non-linked file"
+        )));
     }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -563,9 +569,9 @@ fn read_schedule_text(path: &Path) -> Result<Option<String>> {
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(HarnessError::harness_config(
-            "schedule file must be a regular non-linked file",
-        ));
+        return Err(HarnessError::harness_config(format!(
+            "{what} file must be a regular non-linked file"
+        )));
     }
     #[cfg(unix)]
     {
@@ -575,7 +581,7 @@ fn read_schedule_text(path: &Path) -> Result<Option<String>> {
     let mut text = String::new();
     file.take(MAX_FILE_BYTES as u64 + 1).read_to_string(&mut text)?;
     if text.len() > MAX_FILE_BYTES {
-        return Err(HarnessError::harness_config("schedule file exceeds its bound"));
+        return Err(HarnessError::harness_config(format!("{what} file exceeds its bound")));
     }
     Ok(Some(text))
 }

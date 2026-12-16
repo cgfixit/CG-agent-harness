@@ -52,7 +52,7 @@ Contracts: [INVARIANTS.md](INVARIANTS.md), checked by [the guard](tests/invarian
 - **Process isolation (I6).** Coding runs only as an `agentic` child behind an allowlisted [shim](src/shim/mod.rs); browser children get no provider keys.
 - **Gated writes.** Gates ship false; approve, push and publish need a reason and confirmation; review tags expose a changed redacted value; checks run under Seatbelt or bubblewrap.
 - **Current permission.** Reads are DNS-pinned to public addresses; policy and sign-ins are rechecked after waits and before delivery. Replies render as text.
-- **Strict config.** Gates need literal YAML `true`; malformed numbers stop startup.
+- **Strict config.** Gates need literal YAML `true`; malformed numbers and non-regular job files stop startup.
 - **No secrets out.** Keys default to the OS credential store ([exceptions](docs/INSTALL.md#supported-managed-keys)), never in responses, logs or model context.
 - **No telemetry.** Both `deny.toml` files ban telemetry crates in CI.
 
