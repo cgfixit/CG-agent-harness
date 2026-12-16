@@ -28,6 +28,13 @@
 //! kind, quote}]}]}`, where `kind` is `negation`, `exception`, `number` or
 //! `plain`. `text` is the page as the production worker extracted it.
 //!
+//! `ceiling` (per case and in `summary`) is the most gold spans any passages
+//! of the production chunking can cover within the same budget, by exhaustive
+//! search over the passages that overlap a gold span (no other passage can
+//! cover one). It separates "the ranker misses" from "the budget cannot hold
+//! the evidence": a candidate's miss below the ceiling is a ranking loss, a
+//! miss above it is the budget. It depends on no model and changes no verdict.
+//!
 //! A gold span is covered when the selected passages hold every byte of it.
 //! A span missing from the page text is an extraction miss, kept apart from
 //! selection misses. Verdict (operator decision, 2026-12-08): a candidate
@@ -328,6 +335,56 @@ fn status(text: &str, quote: &str, selected: &[Passage]) -> Status {
     }
 }
 
+/// The most gold spans any budget-feasible set of `pool` passages covers, as
+/// (covered, spans found in the text). Only passages overlapping a span are
+/// tried: one that overlaps none cannot extend any span's coverage.
+fn ceiling(case: &Case, pool: &[Passage]) -> (usize, usize) {
+    let spans: Vec<(usize, usize)> = case
+        .gold
+        .iter()
+        .filter_map(|g| case.text.find(&g.quote).map(|s| (s, s + g.quote.len())))
+        .collect();
+    let useful: Vec<&Passage> = pool
+        .iter()
+        .filter(|p| spans.iter().any(|(s, e)| p.start < *e && p.end > *s))
+        .collect();
+    let chars: Vec<usize> = useful.iter().map(|p| p.text.chars().count()).collect();
+    let mut best = 0;
+    let mut chosen: Vec<usize> = Vec::with_capacity(PASSAGES);
+    // Depth-first over index-ascending subsets of at most PASSAGES within CHARS.
+    fn walk(
+        from: usize,
+        used: usize,
+        chosen: &mut Vec<usize>,
+        useful: &[&Passage],
+        chars: &[usize],
+        case: &Case,
+        best: &mut usize,
+    ) {
+        if !chosen.is_empty() {
+            let selected: Vec<Passage> = chosen.iter().map(|&i| useful[i].clone()).collect();
+            let covered = case
+                .gold
+                .iter()
+                .filter(|g| status(&case.text, &g.quote, &selected) == Status::Covered)
+                .count();
+            *best = (*best).max(covered);
+        }
+        if chosen.len() == PASSAGES {
+            return;
+        }
+        for i in from..useful.len() {
+            if used + chars[i] <= CHARS {
+                chosen.push(i);
+                walk(i + 1, used + chars[i], chosen, useful, chars, case, best);
+                chosen.pop();
+            }
+        }
+    }
+    walk(0, 0, &mut chosen, &useful, &chars, case, &mut best);
+    (best, spans.len())
+}
+
 const CANDIDATES: [&str; 3] = ["lexical", "follow_up", "minilm"];
 
 /// Per candidate, every scored span as (`case/span` id, kind, status).
@@ -338,6 +395,7 @@ fn evaluate(corpus: &Corpus, embed: Option<&dyn Embed>) -> anyhow::Result<Value>
     let policy = policy()?;
     let mut cases = Vec::new();
     let mut statuses = Statuses::new();
+    let (mut ceiling_covered, mut ceiling_spans) = (0, 0);
     for case in &corpus.cases {
         let pages = [page(case, &policy)];
         pages[0].validate(&policy, None)?;
@@ -373,12 +431,20 @@ fn evaluate(corpus: &Corpus, embed: Option<&dyn Embed>) -> anyhow::Result<Value>
                 }),
             );
         }
-        cases.push(json!({"id": case.id, "candidates": row}));
+        let (most, found) = ceiling(case, &passages(&pages[0], &policy));
+        ceiling_covered += most;
+        ceiling_spans += found;
+        cases.push(json!({"id": case.id, "candidates": row, "ceiling": {"covered": most, "spans": found}}));
     }
+    let mut summary = summarize(&statuses);
+    summary.insert(
+        "ceiling".into(),
+        json!({"covered": ceiling_covered, "spans": ceiling_spans}),
+    );
     Ok(json!({
         "budget": {"passages": PASSAGES, "chars": CHARS},
         "cases": cases,
-        "summary": summarize(&statuses),
+        "summary": summary,
         "scope": "selection only: no model answers, no network except an optional loopback embedder",
     }))
 }
@@ -880,6 +946,57 @@ mod tests {
             statuses.insert("lexical", rows(&[("a", kind, C)]));
             statuses.insert("minilm", rows(&[("a", kind, M)]));
             assert_eq!(summarize(&statuses)["minilm"]["lost_guarded_vs_lexical"], json!(["a"]));
+        }
+    }
+
+    #[test]
+    fn the_ceiling_is_the_most_spans_any_budget_feasible_passages_hold() {
+        // Four facts, each in its own passage-sized block: three fit the
+        // budget, so the ceiling is 3 of 4 whatever any ranker picks.
+        let facts = [
+            "Alpha limit is 11.",
+            "Beta limit is 22.",
+            "Gamma limit is 33.",
+            "Delta limit is 44.",
+        ];
+        let text: String = facts
+            .iter()
+            .map(|f| format!("{}{f}\n", block("Padding paragraph about nothing in particular. ")))
+            .collect();
+        let mut corpus = one_case(text, "limit", facts[0], Kind::Number);
+        corpus.cases[0].gold = facts
+            .iter()
+            .enumerate()
+            .map(|(i, f)| Gold {
+                id: format!("g{i}"),
+                kind: Kind::Number,
+                quote: (*f).into(),
+            })
+            .collect();
+        corpus.cases[0].gold.push(Gold {
+            id: "absent".into(),
+            kind: Kind::Plain,
+            quote: "not on the page".into(),
+        });
+        let report = evaluate(&corpus, None).unwrap();
+        assert_eq!(report["cases"][0]["ceiling"], json!({"covered": 3, "spans": 4}));
+        assert_eq!(report["summary"]["ceiling"], json!({"covered": 3, "spans": 4}));
+    }
+
+    #[test]
+    fn no_candidate_covers_more_than_the_ceiling() {
+        let report = evaluate(&synthetic(), Some(&Marker("never matches"))).unwrap();
+        for case in report["cases"].as_array().unwrap() {
+            let most = case["ceiling"]["covered"].as_u64().unwrap();
+            for (name, row) in case["candidates"].as_object().unwrap() {
+                let covered = row["spans"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|s| *s == "covered")
+                    .count() as u64;
+                assert!(covered <= most, "{} {name}: {covered} > {most}", case["id"]);
+            }
         }
     }
 
