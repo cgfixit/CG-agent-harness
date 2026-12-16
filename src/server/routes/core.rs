@@ -1106,9 +1106,10 @@ pub(crate) async fn chat_inner(
     let chat_policy = crate::common::authz::ChatPolicy::for_user(user.as_ref().map(|u| &u.0));
     refuse_restricted_chat_extras(&req, &state.current_model(), cloud_selected, &chat_policy)?;
     // A cloud turn's request-only refusals also run here, in the order the turn
-    // reports them (attachments sent with it, then consent): a refused turn
-    // creates no session, takes no chat lease and preempts no suggestion. The
-    // checks below still cover pinned files and consent withdrawn meanwhile.
+    // reports them (attachments sent with it, a staged /diag excerpt, then
+    // consent): a refused turn creates no session, takes no chat lease and
+    // preempts no suggestion. The checks below still cover pinned files and
+    // state changed meanwhile. A cloud surface never consumes the excerpt.
     if cloud_selected {
         crate::server::retrieval::refuse_forbidden_attachments(
             crate::server::retrieval::RetrievalSurface::CloudChat,
@@ -1116,6 +1117,13 @@ pub(crate) async fn chat_inner(
             &[],
         )
         .map_err(|e| attachments::upload_error(&e))?;
+        super::diag::excerpt_for_turn(
+            &state,
+            user.as_ref().map(|u| &u.0),
+            &owner,
+            req.session_id.as_deref().unwrap_or_default(),
+            crate::server::diag_reader::Surface::CloudChat,
+        )?;
         require_cloud_consent(&state, &owner, &model)?;
     }
     // Reading or creating the session file stays off the async worker.
