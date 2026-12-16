@@ -86,7 +86,27 @@ jobs:
           ANTHROPIC_API_KEY: ""
         run: python3 scripts/test-desktop-backend.py -v DesktopBoundary.test_a_cloud_model_answers_without_logging_the_key
 
-      - name: Drive the console in Chrome with the loopback model fixture
+      - name: Prepare the sidecar (Playwright only; Chrome is the Mac's own)
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci --prefix browser --ignore-scripts --no-audit --no-fund
+
+      # The same loop as ci.yml's browser-guards job, on macOS Chrome. guards
+      # holds the A3 frame re-navigation and A4 late-write cases (#1247), which
+      # depend on Chrome's CDP behaviour. Headed runs stay manual: this runner
+      # may have no GUI session. Its identity step already refused root, so
+      # Chrome's sandbox stays on.
+      - name: Sidecar guards and fixtures in macOS Chrome
+        env:
+          GROK_API_KEY: ""
+          ANTHROPIC_API_KEY: ""
+          DEEPAGENT_API_KEY: ""
         run: |
-          npm ci --prefix browser --ignore-scripts --no-audit --no-fund
-          node scripts/browse-console-acceptance.mjs target/debug/cgagentharness
+          set -euo pipefail
+          for mode in guards takeover enter reach; do
+            echo "== browser $mode"
+            target/debug/cgagentharness browser "$mode" --sidecar=browser/sidecar.mjs
+          done
+
+      - name: Drive the console in Chrome with the loopback model fixture
+        run: node scripts/browse-console-acceptance.mjs target/debug/cgagentharness
