@@ -1182,8 +1182,8 @@ const MODEL_TUNE_POLL_MS = 3000;
 const AGENT_CLI_TIMEOUT_MS = 130000;   /* 120s ops_runner._TIMEOUT_SEC + 10s margin */
 /* Run status renders the pending diff: shim::REAL_REPO_RUN_STATUS_SEC (180s) + 10s margin. */
 const AGENT_STATUS_TIMEOUT_MS = 190000;
-/* Decision, push and publish: shim::REAL_REPO_RUN_WRITE_SEC (1200s) + 10s margin. */
-const AGENT_WRITE_TIMEOUT_MS = 1210000;
+/* Decision, push and publish: shim::REAL_REPO_RUN_WRITE_SEC (1920s) + 10s margin. */
+const AGENT_WRITE_TIMEOUT_MS = 1930000;
 /* Outlasts the largest browser.timeout_sec (1800 s); the server enforces the configured one. */
 const BROWSE_WAIT_MS = 1830000;
 /* Starting a job answers once the model is loaded, which the server allows up
