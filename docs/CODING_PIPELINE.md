@@ -61,9 +61,8 @@ approval.
 ### 9.5 The kill switch
 
 Set `CGAGENTHARNESS_AGENTIC_WRITE_DISABLE` to `1`, `true`, `yes` or `on`
-before launch to refuse writes. Disk policy revocation is rechecked at later
-mutation and planner boundaries. Neither interrupts a Git command or check
-already running.
+before launch to refuse writes; revocation timing follows the
+[write-gate invariant](../INVARIANTS.md#every-write-to-a-repository-is-gated).
 
 ## Bounded edits
 
@@ -93,11 +92,9 @@ edit a live workspace concurrently.
 
 Literal `agentic.deepagent_github.retrieval.enabled` ships true. After
 explicit and model-requested reads, the local planner gets bounded Tantivy
-matches from tracked and nonignored untracked files, each re-read and
-hash-checked. Indexing applies the [clone jail](../INVARIANTS.md#the-clone-jail),
-denied basenames and content checks and skips unsafe paths, non-UTF-8 and
-scanner refusals; cloud planners receive no retrieval. An oversized path listing disables
-retrieval for that step. Run status records selected path, span, hash and
+matches; indexing, re-reads and exclusions follow the
+[clone jail](../INVARIANTS.md#the-clone-jail), and cloud planners receive none.
+An oversized path listing disables retrieval for that step. Run status records selected path, span, hash and
 limits; explicit windows cover lexical misses.
 
 ## Cloud planner data egress
@@ -128,11 +125,10 @@ new proposal.
 
 Cargo runs in owned scratch with isolated HOME/CARGO_HOME, pinned compiler
 inputs, `CARGO_NET_OFFLINE=true` and `--frozen` except fmt, under macOS
-Seatbelt or Linux bubblewrap. Candidate, Git metadata and vendors are
-read-only; tests write to scratch. A Linux network-namespace fallback
-requires explicit opt-in and cannot confine the filesystem
-([Cargo boundary](../INVARIANTS.md#native-macos-cargo-boundary),
-[process limits](PROCESS_LIFECYCLE.md)).
+Seatbelt or Linux bubblewrap. Read-only inputs and the opt-in Linux
+network-namespace fallback, which does not confine the filesystem, follow the
+[Cargo boundary](../INVARIANTS.md#native-macos-cargo-boundary)
+([process limits](PROCESS_LIFECYCLE.md)).
 
 ### Required native gate
 

@@ -3211,7 +3211,7 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-11 trim-and-refresh pass cut 605 words net of the post-#834 additions; measured 2943, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2950, within a few words of the file.
     // why: the 2026-12-08 doc-sync trim cut 60 words (1166 to 1106); the row drops by the same amount, rounded up to the next 10.
-    ("docs/CODING_PIPELINE.md", Guide, 1140),
+    ("docs/CODING_PIPELINE.md", Guide, 1070),
     // why: #246 folded CHAT_WORKFLOWS.md and CHAT_STREAMING.md in here.
     // why: read-only /net panel and slash row; 6605 words, rounded up to the next 100.
     // why: operator-approved +150 (2026-10-18), shared by the same four compaction follow-up PRs.
@@ -3337,7 +3337,7 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the operator approved (2026-12-07) raising this row by 30 words, from 1150 to 1180, for the #1311 block-precedence sentence (1179 words).
     // why: the operator approved (2026-12-08) raising this row by 20 words, from 1180 to 1200, for the #1231 Decision 7 sentence that the unit ceilings are local safety caps, not billing mirrors (1190 words).
     // why: the 2026-12-08 doc-sync trim cut 60 words (1190 to 1130); the row drops by the same amount, rounded up to the next 10.
-    ("docs/WEB_DECISION_ROUTER.md", Guide, 1140),
+    ("docs/WEB_DECISION_ROUTER.md", Guide, 1120),
     // why: operator netconnect user guide; 3293 words after the doc-sync trim and the diag tier, rounded up to the next 100.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.
