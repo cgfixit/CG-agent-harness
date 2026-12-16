@@ -221,14 +221,26 @@ async fn cloud_and_agent_refuse_attachments_but_local_loop_uses_them() {
         .await;
     assert_eq!(status, 200, "{local}");
     let sid = local["session_id"].as_str().unwrap();
+    let pinned_turn = model.last_request();
     let (status, body) = s
         .post_json(
             "/api/chat",
             json!({"message": "cloud please", "model": "grok", "session_id": sid}),
         )
         .await;
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(code(&body), "ATTACHMENT_SURFACE_FORBIDDEN");
+    // Without consent the turn is refused before its session's pins are read;
+    // which refusal depends on the machine's GROK_API_KEY, never asserted here.
+    // tests/cloud_model_selection.rs covers the pinned-file refusal with consent.
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        ["MODEL_PROVIDER_NOT_READY", "CLOUD_CHAT_CONFIRM_REQUIRED"].contains(&code(&body).as_str()),
+        "{body}"
+    );
+    assert_eq!(
+        model.last_request(),
+        pinned_turn,
+        "the refused cloud turn must not reach the local model"
+    );
 
     s.post_json(&format!("/api/sessions/{sid}/goal"), json!({"goal": "ship it"}))
         .await;

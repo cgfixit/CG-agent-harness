@@ -1105,6 +1105,19 @@ pub(crate) async fn chat_inner(
     }
     let chat_policy = crate::common::authz::ChatPolicy::for_user(user.as_ref().map(|u| &u.0));
     refuse_restricted_chat_extras(&req, &state.current_model(), cloud_selected, &chat_policy)?;
+    // A cloud turn's request-only refusals also run here, in the order the turn
+    // reports them (attachments sent with it, then consent): a refused turn
+    // creates no session, takes no chat lease and preempts no suggestion. The
+    // checks below still cover pinned files and consent withdrawn meanwhile.
+    if cloud_selected {
+        crate::server::retrieval::refuse_forbidden_attachments(
+            crate::server::retrieval::RetrievalSurface::CloudChat,
+            &req.attachment_ids,
+            &[],
+        )
+        .map_err(|e| attachments::upload_error(&e))?;
+        require_cloud_consent(&state, &owner, &model)?;
+    }
     // Reading or creating the session file stays off the async worker.
     let session = {
         let (state, owner) = (state.clone(), owner.clone());

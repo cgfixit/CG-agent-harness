@@ -306,11 +306,18 @@ async fn cloud_switches_fail_closed_apply_profiles_cancel_and_reset_without_secr
         .status()
         .is_success());
     assert_eq!(s.state.settings.lock().unwrap().selected_model, "");
+    let (_, sessions_before) = s.get_json("/api/sessions").await;
     let (status, body) = s
         .post_json("/api/chat", json!({"model":"grok","message":"PRIVATE_PROMPT_CANARY"}))
         .await;
     assert_eq!(status, 409);
     assert_eq!(code(&body), "CLOUD_CHAT_CONFIRM_REQUIRED");
+    // Refused before the session is created: a turn without consent leaves no file.
+    let (_, sessions_after) = s.get_json("/api/sessions").await;
+    assert_eq!(
+        sessions_before, sessions_after,
+        "a cloud turn refused for consent must not create a session"
+    );
     no_secret(&body);
     switch(&s, "grok", true, 200).await;
     let (status, body) = s.post_json("/api/chat", json!({"message":"retry"})).await;
@@ -828,4 +835,68 @@ async fn startup_warmup_and_auto_tune_never_load_a_configured_ollama_cloud_tag()
             .any(|row| row.contains("/api/generate") || row.contains("/api/show")),
         "the cloud tag reached Ollama: {sent:?}"
     );
+}
+
+/// One file part for `/api/chat/attachments`, as `tests/chat_attachments.rs` builds them.
+fn attachment_upload(name: &str, data: &[u8]) -> (String, Vec<u8>) {
+    let boundary = "----CloudPinTest";
+    let mut body =
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n")
+            .into_bytes();
+    body.extend_from_slice(data);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+#[tokio::test]
+async fn a_consented_cloud_turn_is_still_refused_for_files_pinned_by_local_chat() {
+    // Consent and a key are refused first now, so the pinned-file refusal is
+    // reached only by a turn that has both.
+    let _env = CLOUD_ENV.lock().await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let hits = sent.clone();
+    let fixture = Router::new().fallback(move || {
+        hits.fetch_add(1, Ordering::SeqCst);
+        async { Json(json!({"input_tokens":7})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 - test-only loopback fixture.
+    let fixture_url = format!("http://{}", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 - synthetic loopback fixture.
+    let _fixture = EnvGuard::set(&[
+        ("CGAH_TEST_CLOUD_BASE_URL", Some(fixture_url.as_str())),
+        ("GROK_API_KEY", Some(KEY)),
+        ("ANTHROPIC_API_KEY", Some(KEY)),
+    ]);
+    let fixture_task = tokio::spawn(async { axum::serve(listener, fixture).await.unwrap() });
+    let local = start_mock_model().await;
+    let s = spawn_server(&local.base_url(), ServerOptions::default()).await;
+    let (content_type, upload) = attachment_upload("note.md", b"pinned-attachment-body");
+    let stored: Value = s
+        .req(reqwest::Method::POST, "/api/chat/attachments")
+        .header("content-type", content_type)
+        .body(upload)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = stored["attachments"][0]["id"].as_str().expect("stored").to_string();
+    let (status, local_turn) = s
+        .post_json("/api/chat", json!({"message":"pin locally","attachment_ids":[id]}))
+        .await;
+    assert_eq!(status, 200, "{local_turn}");
+    let sid = local_turn["session_id"].as_str().unwrap().to_string();
+    switch(&s, "claude", true, 200).await;
+    let (status, body) = s
+        .post_json("/api/chat", json!({"session_id":sid,"message":"PRIVATE_PROMPT_CANARY"}))
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(code(&body), "ATTACHMENT_SURFACE_FORBIDDEN");
+    no_secret(&body);
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        0,
+        "a turn refused for pinned files reached the cloud provider"
+    );
+    fixture_task.abort();
 }
