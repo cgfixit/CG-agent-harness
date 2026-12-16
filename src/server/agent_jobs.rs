@@ -81,17 +81,13 @@ impl JobStore {
     /// Open private durable job evidence. A previous process's running handle
     /// cannot be reattached or replayed; retain it explicitly as interrupted.
     pub fn open(path: &Path) -> crate::common::errors::Result<Self> {
+        use super::agent_schedules::{prepare_store_dir, read_store_text};
         use crate::common::errors::HarnessError;
-        use std::io::Read;
         let mut jobs = BTreeMap::new();
-        if path.exists() {
-            let mut text = String::new();
-            std::fs::File::open(path)?
-                .take(16 * 1024 * 1024 + 1)
-                .read_to_string(&mut text)?;
-            if text.len() > 16 * 1024 * 1024 {
-                return Err(HarnessError::harness_config("job recovery file exceeds its bound"));
-            }
+        // Same trust rule as the schedule file: a real 0700 parent, and a
+        // regular non-linked file (no symlink follow, no FIFO block at startup).
+        prepare_store_dir(path, "job recovery")?;
+        if let Some(text) = read_store_text(path, "job recovery")? {
             let rows: Vec<Value> = serde_json::from_str(&text).map_err(|_| {
                 HarnessError::harness_config("job recovery file is invalid; preserve it for inspection")
             })?;
@@ -485,6 +481,26 @@ mod tests {
 
     fn idle_handle() -> JoinHandle<()> {
         tokio::spawn(async {})
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_file_refuses_symlink_and_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        let target = dir.path().join("elsewhere.json");
+        std::fs::write(&target, b"[]").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(JobStore::open(&path).is_err(), "a linked job file must not be followed");
+        std::fs::remove_file(&path).unwrap();
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path inside this temp directory.
+        // mkfifo creates the FIFO and does not follow an existing node.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(
+            JobStore::open(&path).is_err(),
+            "a FIFO must be refused, not block startup"
+        );
     }
 
     #[test]
