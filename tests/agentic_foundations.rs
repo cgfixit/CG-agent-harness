@@ -241,28 +241,39 @@ fn apply_proposal_refuses_jail_escapes_and_oversize_content() {
         files: BTreeMap::from([(path.to_string(), content)]),
         originals: BTreeMap::from([(path.to_string(), original.map(str::to_string))]),
     };
-    for bad in [
-        "../outside.txt",
-        "/tmp/abs.txt",
-        "-x.txt",
-        "./-x.txt",
-        ".git/config",
-        ".GIT/hooks/pre-commit",
-        "sub/.git/config",
-        "git~1/config",
-        ".git./x",
-        "a/../../x",
-        "README.md/x.txt",
-        "escape/evil.txt",
-        "dangling",
-        "docs/config",
+    // Each case pins the jail step that refuses it, so a later gate in
+    // apply_proposal (symlink prefix, stale/unseen) cannot mask a regression
+    // in resolve, containment or the landed-path .git check.
+    const UNSAFE: &str = "git path must be a safe relative path inside the clone";
+    const DOTGIT: &str = "git path may not touch the clone's .git directory";
+    const ESCAPED: &str = "git path escaped the clone root";
+    for (bad, reason) in [
+        ("../outside.txt", UNSAFE),
+        ("/tmp/abs.txt", UNSAFE),
+        ("-x.txt", UNSAFE),
+        ("./-x.txt", UNSAFE),
+        (".git/config", DOTGIT),
+        (".GIT/hooks/pre-commit", DOTGIT),
+        ("sub/.git/config", DOTGIT),
+        ("git~1/config", DOTGIT),
+        (".git./x", UNSAFE),
+        ("a/../../x", UNSAFE),
+        // Resolve: the escape is only visible after following the link.
+        ("escape/evil.txt", ESCAPED),
+        // Resolve, dangling-leaf aware: the link's target does not exist.
+        ("dangling", ESCAPED),
+        // Landed path vs the real .git dir: `docs` is a link to `.git`.
+        ("docs/config", DOTGIT),
     ] {
         let proposal = propose(bad, None, "x".into());
-        assert!(
-            ws.apply_proposal(&proposal, &[], "fixture mutation", true).is_err(),
-            "{bad}"
-        );
+        let error = ws
+            .apply_proposal(&proposal, &[], "fixture mutation", true)
+            .expect_err(bad);
+        assert_eq!(error.message, reason, "{bad}: {error:?}");
     }
+    // A path under a regular file is not a jail case; any refusal will do.
+    let proposal = propose("README.md/x.txt", None, "x".into());
+    assert!(ws.apply_proposal(&proposal, &[], "fixture mutation", true).is_err());
     assert!(!dir.path().join("outside.txt").exists());
     assert!(!dir.path().join("evil.txt").exists());
     assert!(!dir.path().join("absent-file").exists());
