@@ -35,8 +35,8 @@ for execution paths and verification.
 - [Secure research](SECURE_RESEARCH.md) covers roles, HTTPS, URL authority
   and standalone research.
 - [Web decision router](WEB_DECISION_ROUTER.md) covers provider fallback,
-  passage receipts and goal evidence reuse. Start in
-  `src/server/chat_web`, `web_provider.rs` and `web_index.rs`.
+  passage receipts and goal evidence reuse. Start in `src/server/chat_web`,
+  `web_provider.rs`, `web_google.rs` (search fallback) and `web_index.rs`.
 - [Browser use](Browser-Use.md) covers Chrome tasks, takeover and egress.
   Start in `browser/sidecar.mjs` and `src/common/browser_host.rs`.
 - [MCP](MCP.md) covers declared clients and the separate private gateway.
