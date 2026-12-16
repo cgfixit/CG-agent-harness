@@ -299,20 +299,20 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 ## mcp: external client and private memory gateway
 
 Outbound `mcp.enabled` and inbound `mcp.server.enabled` are independent and ship off. `/loop` receives no MCP tools.
-Outbound client capabilities: Calls require an authenticated operator or administrator, declared namespaced tool, broker grant, CSRF and `confirm: true`. Stdio with empty write roots, and denied networking is read-only. Other servers, including all SSE, are privileged and admin-only unless that server has `operator_allowed: true`. `/tools mcp` and `GET /api/mcp` inspect authority…
-Migrate a stdio declaration: Specify all capabilities in private `config.yaml` and restart. Missing or malformed declarations refuse startup.
-Lifecycle choices: Strict limits are 8–128 processes and 64–4096 MiB. Missing protections fail closed. See lifecycle.
+Outbound client capabilities: Calls require an authenticated operator or administrator, declared namespaced tool, broker grant, CSRF and `confirm: true`. Stdio with empty write roots and `network: deny` is read-only. Other servers, including all SSE, are privileged and admin-only unless that server has `operator_allowed: true`. `/tools mcp` and `GET /api/mcp` inspect authority without…
+Migrate a stdio declaration: Declare all capabilities in private `config.yaml` and restart; missing or malformed declarations refuse startup.
+Lifecycle choices: Strict limits are 8–128 processes and 64–4096 MiB. Missing protections fail closed (lifecycle).
 
 ## mcp: external client and private memory gateway (part 2)
 
-Inspect and troubleshoot: `MCP_HOME_REFUSED` means a grant overlaps the home. `HARD_SANDBOX_UNAVAILABLE` and `MCP_CONTAINMENT_UNAVAILABLE` mean required OS protections are unavailable. Invocation deadlines report `MCP_TIMEOUT`. `mcp.timeout_sec` and `mcp.max_result_bytes` bound overall call time and newline-delimited response size. `MCP_ROLE_REFUSED` identifies the denied server…
+Inspect and troubleshoot: `MCP_HOME_REFUSED` means a grant overlaps the home. `HARD_SANDBOX_UNAVAILABLE` and `MCP_CONTAINMENT_UNAVAILABLE` mean required OS protections are missing. Invocation deadlines report `MCP_TIMEOUT`. `mcp.timeout_sec` and `mcp.max_result_bytes` bound call time and newline-delimited response size. `MCP_ROLE_REFUSED` names the denied server, not its arguments.…
 Private read-only memory gateway: The inbound listener shares the structured store and serves only selected `memory_list_facts`, `memory_get_fact` and `memory_search` tools under `memory:read` scope. Search is bounded literal substring over active facts.
 Deliberate local activation: 1. Stop the backend. On Unix require an owner-private 0700 home. 2. Enable `structured_memory.enabled` and `mcp.server.enabled`. Set a literal loopback host, port (default 8791) and exact `mcp.server.tools` list. 3. Use `cgagentharness mcp-key create --owner <owner-id> --label <label> --confirm --reason <reason>`. Use a stable account ID, or `local` when…
 
 ## mcp: external client and private memory gateway (part 3)
 
-Keys, isolation and revocation: Keys store only secret hashes in `mcp_keys.sqlite3` alongside an initialization marker. `mcp-key list` returns metadata. Revoke using `mcp-key revoke <id> --confirm --reason <reason>`. Disablement, deletion or demotion to auditor disables owner keys. Owner binding cannot be reassigned. Each query rechecks scope and owner. A read already executing may…
-Bounds and failures: Request, response, rate, concurrency and deadline bounds are under `mcp.server` in shipped configuration. Body size applies during streaming. Oversized results fail whole. Audit contains key IDs, tool names and coarse outcomes. The separate listener is plain HTTP on loopback with no remote mode.
+Keys, isolation and revocation: `mcp_keys.sqlite3` stores only secret hashes, beside an initialization marker. `mcp-key list` returns metadata. Revoke using `mcp-key revoke <id> --confirm --reason <reason>`. Disablement, deletion or demotion to auditor disables owner keys. Owner binding cannot be reassigned. Each query rechecks scope and owner; a read already executing may finish.…
+Bounds and failures: `mcp.server` in shipped configuration bounds request, response, rate, concurrency and deadline. Body size applies during streaming. Oversized results fail whole. Audit contains key IDs, tool names and coarse outcomes. The separate listener is plain HTTP on loopback with no remote mode.
 
 ## config: sections and keys (values omitted)
 

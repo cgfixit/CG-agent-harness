@@ -3264,7 +3264,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // guide with a topology diagram; measured count, rounded up to the next 10.
     // why: the 2026-11-11 trim-and-refresh pass cut 191 words net of the post-#834 additions; measured 1737, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 1740, within a few words of the file.
-    ("docs/MCP.md", Guide, 690),
+    // why: the 2026-12-16 doc sync cut 19 words (615 to 596) and fixed the gateway Host/Origin refusal wording; the row drops by the same amount, rounded to 10, so the cut stays cut.
+    ("docs/MCP.md", Guide, 670),
     // why: #244 folded MEMORY_SETUP.md and the user manual's memory sections in here.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 210 words net of the post-#834 additions; measured 1474, rounded up to the next 10 so the cut stays cut.
@@ -3305,10 +3306,12 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator-approved (2026-11-25) +200 after #1133, #1134 and #1135 each added 22 or 23 words to the 1165 on main; any two exceed 1190.
     // why: the 2026-11-26 trim cut 49 words (1306 to 1257) to bring Guide back under its group cap; the row drops by the same amount, rounded to 10, so the cut stays cut and the approved headroom is unchanged.
     // why: the 2026-12-08 doc-sync trim cut 61 words (1205 to 1144); the row drops by the same amount, rounded up to the next 10.
-    ("docs/SECURE_RESEARCH.md", Guide, 1150),
+    // why: the 2026-12-16 doc sync cut 30 words (1150 to 1120) by linking the TLS trust invariant; the row drops by the same amount, rounded to 10, so the cut stays cut.
+    ("docs/SECURE_RESEARCH.md", Guide, 1120),
     // why: operator-approved (2026-10-14) fold of ANALYTICS.md in here; 2157 words, cap set to 2750 for room to grow.
     // why: the 2026-11-11 trim-and-refresh pass cut 308 words net (now 1747); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
-    ("docs/SPEND_AND_NOTIFICATIONS.md", Guide, 640),
+    // why: the 2026-12-16 doc sync cut 32 words (625 to 593) by linking the notification invariant; the row drops by the same amount, rounded to 10, so the cut stays cut.
+    ("docs/SPEND_AND_NOTIFICATIONS.md", Guide, 610),
     // why: #244 made this the one memory contract: a gate table, and the #87
     // closeout facts it lacked.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
@@ -3339,7 +3342,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2540, within a few words of the file.
-    ("docs/netconnect.md", Guide, 620),
+    // why: the 2026-12-16 doc sync cut 43 words (585 to 542) by linking the dial-budget invariant; the row drops by the same amount, rounded to 10, so the cut stays cut.
+    ("docs/netconnect.md", Guide, 580),
     ("docs/screenshots/README.md", Evidence, 120),
     // why: the seven folder-README rows below are operator-requested per-file indexes (one line per file);
     // each is its size plus about 10%, rounded up to the next 10.

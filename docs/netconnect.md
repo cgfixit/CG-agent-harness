@@ -13,11 +13,10 @@ restart; the CLI loads config on each invocation.
 
 ## `allowed_cidrs`
 
-Up to 64 distinct canonical IPv4 CIDRs with zero host bits and prefixes
-/16 through /32. The whole block must be within RFC1918 or IPv4 loopback.
-Any invalid entry refuses the list. IPv6, public and link-local addresses
-are out of scope; empty scope refuses every target. Interfaces,
-neighbors, gateways and a route's whole prefix must be in scope.
+Up to 64 distinct canonical IPv4 CIDRs, /16 through /32, wholly inside
+RFC1918 or loopback ([full rules](../INVARIANTS.md#netconnect-is-fail-closed-and-lan-scoped)).
+Any invalid entry refuses the list; empty scope refuses every target.
+Interfaces, neighbors, gateways and a route's whole prefix must be in scope.
 
 ## Other keys
 
@@ -37,8 +36,7 @@ or MQTT endpoint.
 | `connect_timeout_ms` | 100–60000 |
 | `max_dials` | 1–65536 |
 
-To enable passive reporting, merge this into the existing YAML, keeping
-other settings and tier flags:
+To enable passive reporting, merge into the existing YAML:
 
 ```yaml
 netconnect:
@@ -66,7 +64,7 @@ are omitted. Hostnames are capped, controls stripped.
 ## `/net` and its aliases
 
 `/net`, `/netconnect`, `/lan`, `/scan`, `/ports` and `/speed` are one
-command family. `status` and `devices` open the read-only LAN panel.
+family. `status` and `devices` open the read-only LAN panel.
 `diag` calls the budgeted probe. `ports`, `watch` and `device` refuse.
 Misspellings suggest, never execute.
 
@@ -89,14 +87,13 @@ endpoint can warn at load; it is never contacted.
 
 `netconnect diag`, `/net diag` and guarded `GET /api/netconnect/diag`
 probe the configured target/port pairs, given enabled diagnostics,
-scope, targets and ports; a configuration refusal returns HTTP 409.
+scope, targets and ports; a gate refusal returns HTTP 409.
 
 One sequential payload-free TCP connect per pair. The dialer rechecks
 scope. Results are `open`, `closed`, `timeout`, `unreachable` or
-`refused_scope`; successful sockets close immediately. Host, dial, time
-(up to 60 s) and shared server rate limits may stop the run early:
-a run stops at the smaller of the per-run dial cap and configured rate
-allowance. The rate bucket is shared across server requests.
-Partial results use `ok: false`, `NETCONNECT_BUDGET` and
-`truncated_reason` in HTTP 200.
-The probe runs in the server and stops on request drop or deadline.
+`refused_scope`; successful sockets close immediately. The
+[dial budget](../INVARIANTS.md#netconnect-is-fail-closed-and-lan-scoped)
+can stop a run early: HTTP 200 with `ok: false`, `NETCONNECT_BUDGET` and
+`truncated_reason`. `/net diag` and the route probe in the server, sharing
+one rate bucket and stopping on request drop or deadline; the CLI probes in
+its own process with a full bucket.
