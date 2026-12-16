@@ -1,5 +1,5 @@
 //! Skeleton for native computer use. Not wired: no route, CLI or config
-//! reaches it yet (docs/DESKTOP.md#later-native-computer-use).
+//! reaches it yet (docs/Browser-Use.md#roadmap-computer-use).
 //!
 //! The model loop, `browser::Session` refs and decisions carry over unchanged:
 //! a desktop observation mints refs the same way, `navigate` and links have no
@@ -96,7 +96,7 @@ pub fn delivery(result: &Value) -> Delivery {
 
 /// The native driver is an attended pilot that has not started.
 pub fn start_desktop(_grant: &DesktopGrant) -> Result<(), String> {
-    Err("native computer use is not wired yet; see docs/DESKTOP.md#later-native-computer-use".into())
+    Err("native computer use is not wired yet; see docs/Browser-Use.md#roadmap-computer-use".into())
 }
 
 #[cfg(test)]
