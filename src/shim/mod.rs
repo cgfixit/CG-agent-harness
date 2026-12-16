@@ -48,10 +48,11 @@ pub const REAL_REPO_RUN_STATUS_SEC: u64 = 180;
 /// disposable-copy proof and then commits through eleven validated git calls
 /// plus two per accepted file (660 s + 120 s per file of bounds). A kill after
 /// `update-ref` leaves a committed branch behind a `pending_decision` record;
-/// approving again completes that same commit (`prepare_approve_retry`). Sized
-/// for an approve of up to four files without a kill; the console mirrors it as
-/// `AGENT_WRITE_TIMEOUT_MS`. `tests/shim_and_agent_routes.rs` pins both sums.
-pub const REAL_REPO_RUN_WRITE_SEC: u64 = 1200;
+/// approving again completes that same commit (`prepare_approve_retry`) through
+/// up to twelve more validated git calls (720 s). Sized so a four-file approve,
+/// first or again, ends without a kill (1860 s of bounds); the console mirrors
+/// it as `AGENT_WRITE_TIMEOUT_MS`. `tests/shim_and_agent_routes.rs` pins the sums.
+pub const REAL_REPO_RUN_WRITE_SEC: u64 = 1920;
 /// A ceiling on the ceiling: a synchronous HTTP request held open longer than
 /// this is its own failure mode.
 pub const REAL_REPO_RUN_MAX_TIMEOUT_SEC: u64 = 3600;
