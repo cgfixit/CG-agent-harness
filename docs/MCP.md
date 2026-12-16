@@ -45,7 +45,7 @@ inherited environment with reserved secret and runtime names refused.
 
 | Mode | Platform |
 |---|---|
-| `strict` | Linux, systemd 254+, cgroup v2 process/memory controllers and bubblewrap |
+| `strict` | Linux, systemd 254+ (`systemd-run --expand-environment`), cgroup v2 process/memory controllers and bubblewrap |
 | `process_group` | Linux bubblewrap or macOS Seatbelt, with weaker cleanup and no `limits` |
 
 Strict limits are 8–128 processes and 64–4096 MiB.
