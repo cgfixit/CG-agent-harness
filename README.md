@@ -13,10 +13,10 @@
 
 | Capability | What it provides | Fresh home |
 |---|---|---|
-| **Web research** | Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and [opt-in chat and restored-passage capture](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation). Paid providers have daily caps. | On; one seeded Google rule. |
+| **Web research** | Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and [opt-in capture for evaluation](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation). Paid providers have daily caps. | On; one seeded Google rule. |
 | **Goal loops** | Eligible [server runs](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation) outlive the tab. The last counted turn asks for its best answer. | 200 turns, 200,000 tokens, five failures; local only. |
 | **Memory** | Pinned and [uploaded notes](docs/CONSOLE.md#text-file-attachments-and-prompt-preview), account-private facts. | On; proposals need review. |
-| **Local chat** | Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models (tags or aliases). | Ollama on loopback. |
+| **Local chat** | Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models. | Ollama on loopback. |
 | **Browser tasks** | `/browse <site> <task>` drives sandboxed Chrome on named sites only, never types passwords, and sends an approved held non-GET/HEAD request once. | On for administrators. |
 | **Accounts, diagnostics** | Administrator, operator and auditor roles, eight sessions per account; token and run history, **Estimate draft**, redacted `/diag` logs. | On; `/diag` admin or auditor. |
 | **Cloud chat** | Optional Grok or Claude; only the new message leaves, redacted. | Needs a key. |
@@ -93,14 +93,14 @@ Open `https://127.0.0.1:8790/` and trust the [local certificate](docs/SECURE_RES
 
 ### 3. Sign in
 
-1. **Set a password** (12+ characters) using the code in **Setup and recovery** or `<home>/setup-code`.
+1. **Set a password** (12+ characters) with the code from **Setup and recovery** or `<home>/setup-code`.
 2. `/model list`, `/model use <tag>`, `/help`.
 3. `/web status` (provider), `/web allow https://example.org/*`, `/web research <question>` or `/goal <question>`, `/loop 3`.
-4. `/browse` needs Google Chrome and `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`: `/browse docs.python.org what does zipfile.Path do?`.
+4. `/browse` needs Google Chrome and a [prepared sidecar](docs/Browser-Use.md): `/browse docs.python.org what does zipfile.Path do?`.
 
 ## Commands and docs
 
-`--help` covers `serve`, `account`, `web`, `tls`, `mcp-key` and `netconnect`. See [console commands](docs/CONSOLE.md#78-slash-command-quick-reference). [Loop budgets include compaction summaries](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation).
+`--help` covers `serve`, `account`, `web`, `tls`, `mcp-key` and `netconnect`. See [console commands](docs/CONSOLE.md#78-slash-command-quick-reference).
 
 [Defaults](assets/config.default.yaml) seed new `config.yaml` files. After edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). See [guides](docs/README.md) and [contributor instructions](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
 

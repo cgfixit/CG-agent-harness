@@ -8,10 +8,10 @@ This manual is static text bundled with the build and indexed at startup. It is 
 
 ## readme: capability overview
 
-- Web research: Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and opt-in chat and restored-passage capture. Paid providers have… Starts: On; one seeded Google rule.
+- Web research: Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and opt-in capture for evaluation. Paid providers have daily caps. Starts: On; one seeded Google rule.
 - Goal loops: Eligible server runs outlive the tab. The last counted turn asks for its best answer. Starts: 200 turns, 200,000 tokens, five failures; local only.
 - Memory: Pinned and uploaded notes, account-private facts. Starts: On; proposals need review.
-- Local chat: Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models (tags or aliases). Starts: Ollama on loopback.
+- Local chat: Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models. Starts: Ollama on loopback.
 - Browser tasks: `/browse <site> <task>` drives sandboxed Chrome on named sites only, never types passwords, and sends an approved held non-GET/HEAD request once. Starts: On for administrators.
 - Accounts, diagnostics: Administrator, operator and auditor roles, eight sessions per account; token and run history, **Estimate draft**, redacted `/diag` logs. Starts: On; `/diag` admin or auditor.
 - Cloud chat: Optional Grok or Claude; only the new message leaves, redacted. Starts: Needs a key.
@@ -267,37 +267,34 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## troubleshooting: symptom to fix
 
-- `tag_missing` or unexpected fallback → Compare `/model` and Models. Restart to reevaluate fallback.
-- `CHAT_OTHER_ACCOUNT` → Wait for the owner to finish.
-- `HARNESS_LLM_ERROR` → Check `/model profile` and `chat_model_call` audit metadata (`finish_reason`, `tools_offered`).
-- `/loop` appears stuck → Check `/api/loop/status` and `/loop stop` if needed. See loop limits.
-- `/browse` cannot find Playwright → Prepare browser use and use an absolute desktop sidecar path.
-- `BROWSER_AUTH_REQUIRED` or `BROWSER_ORIGIN_BLOCKED` → Sign in as admin with accounts enabled and check `/web status`. Private origins also refuse.
-- `AUTH_REQUIRED` or login refused → Sign in again. Check account caps.
-- `AUTH_LIMIT` → Check account/session inventory before retrying.
-- `WEB_SEARCH_COOLDOWN` → Read the provider code and cooldown. Check provider selection.
-- `WEB_UNITS_UNAVAILABLE` or `WEB_SEARCH_DAILY_CAP` → Inspect current provider and ledger metadata. Failed daily dispatch can use an eligible fallback.
-- Home lock or occupied port → Identify and quit the owner, or use another home and port.
+- `tag_missing` or unexpected fallback → Compare `/model` with Models; restart to reevaluate fallback.
+- `CHAT_OTHER_ACCOUNT` → Wait.
+- `HARNESS_LLM_ERROR` → Check `/model profile` and `chat_model_call` audit (`finish_reason`, `tools_offered`).
+- `/loop` appears stuck → Check `/api/loop/status`; `/loop stop` if needed (loop limits).
+- `/browse` cannot find Playwright → Prepare browser use: `npm ci` in a clone, `cgagentharness browser prepare` in the app.
+- `BROWSER_AUTH_REQUIRED` or `BROWSER_ORIGIN_BLOCKED` → Sign in as an administrator with accounts on; check `/web status`. Private origins refuse.
+- `AUTH_REQUIRED` or login refused → Sign in again (account caps).
+- `AUTH_LIMIT` → Check both inventories first.
+- `WEB_SEARCH_COOLDOWN` → Read the provider code and cooldown (provider selection).
+- `WEB_UNITS_UNAVAILABLE` or `WEB_SEARCH_DAILY_CAP` → Inspect provider and ledger metadata; a failed daily dispatch can use an eligible fallback.
+- Home lock or occupied port → Quit the owner, or use another home and port.
+- App waits at startup → Check macOS prompts; retry from the complete Applications bundle.
 
 ## troubleshooting: symptom to fix (part 2)
 
-- App waits at startup → Check macOS prompts and retry from the complete Applications bundle.
-- Config changes have no effect → Check Setup and reloadable limits. Closing the window keeps the backend running.
-- No memory suggestions → Read **Suggestion activity** and `/api/structured-memory`. See memory.
+- Config changes have no effect → Check Setup and reloadable limits; closing the window keeps the backend running.
+- No memory suggestions → Read **Suggestion activity** and `/api/structured-memory` (memory).
 - A persona or skill is missing from chat → Check `/soul status`, `/skill status` and `/prompt`.
-- Coding check refuses before inference → Inspect offline Cargo verification and execution boundary.
+- Coding check refuses before inference → See Cargo verification and execution boundary.
 - Coding write refuses → Check policy and kill switch.
-- Spend is partial → Preserve the ledger and check coverage.
-- Webhook missing or duplicated → Check **Job webhooks** and the delivery audit. Deduplicate by `delivery_id`.
-- `stdio MCP child closed` → Reproduce under a controlled environment. See stdio diagnostics.
-- Cloud TLS fails behind enterprise inspection → Check the OS root store and TLS trust boundaries.
+- Spend is partial → Keep the ledger; check coverage.
+- Webhook missing or duplicated → Check **Job webhooks** and the delivery audit; deduplicate by `delivery_id`.
+- `stdio MCP child closed` → Reproduce in a controlled environment (stdio diagnostics).
+- Cloud TLS fails behind enterprise inspection → Check the OS roots (TLS trust).
 - `DIAG_DISABLED` → Set literal true and restart.
 - `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since` or `--last`.
 - `DIAG_REFUSED` → Use an administrator or auditor.
-
-## troubleshooting: symptom to fix (part 3)
-
-- `DIAG_SURFACE_FORBIDDEN` → Use local chat or `/diag forget`.
+- `DIAG_SURFACE_FORBIDDEN` → Use local chat, or `/diag forget`.
 
 ## mcp: external client and private memory gateway
 

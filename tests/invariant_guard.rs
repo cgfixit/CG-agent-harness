@@ -3190,7 +3190,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-17 doc sync cut 116 duplicated words (1022); rounded up to the next 10 so the cut stays cut.
     // why: the 2026-11-23 refresh-and-trim pass cut README from 929 to 824 words; rounded up to the next 10 so the cut stays cut.
     // why: the 2026-11-25 refresh-and-trim pass cut README from 824 to 741 words; rounded up to the next 10 so the cut stays cut.
-    ("README.md", Root, 750),
+    // why: the 2026-12-16 doc sync cut README from 745 to 733 words; rounded up to the next 10 so the cut stays cut.
+    ("README.md", Root, 740),
     ("SECURITY.md", Root, 690),
     // why: operator-approved +100 (2026-10-13) for the goal web-mode default row; file was at 1728.
     // why: the sandboxed HTML preview route row; measured 1840 words.
@@ -3234,7 +3235,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 980, within a few words of the file.
     // why: the 2026-11-16 sweep merged the two duplicate glib residual notes and added the npm lockfile note; 1157 words, rounded up to the next 10 so the cut stays cut.
     // why: operator-approved (2026-11-17) raise from 1160 to the measured 1220 for the chrono/chrono-tz waiver watch (RUSTSEC-2026-0543/0555).
-    ("docs/DEPENDENCIES.md", Guide, 380),
+    // why: the 2026-12-16 doc sync cut 19 words net (360) while adding the Playwright pin-bump review step; the cut stays cut.
+    ("docs/DEPENDENCIES.md", Guide, 360),
     // why: OS credential store replaces the dotenv-only startup note; 2839 words, rounded up to the next 100.
     // why: operator-approved (2026-11-05) raise to the measured count for the opt-in Firecrawl fetch fallback (phase 2 of web search).
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
@@ -3319,7 +3321,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-11-11 trim-and-refresh pass cut 188 words net of the post-#834 additions; measured 1270, rounded up to the next 10 so the cut stays cut.
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 1270, within a few words of the file.
     // why: operator-approved (2026-11-17) +100: #961 and #966 each added troubleshooting rows, reaching 1495 of 1470.
-    ("docs/TROUBLESHOOTING.md", Guide, 620),
+    // why: the 2026-12-16 doc sync cut 31 words (585); rounded up to the next 10 so the cut stays cut.
+    ("docs/TROUBLESHOOTING.md", Guide, 590),
     // why: operator-requested conversion of the routing research TXT, with implementation and measured limits.
     // why: moved out of docs/learning (operator reading material agents never open) into docs/ on 2026-11-08.
     // why: the 2026-11-11 trim-and-refresh pass cut 928 words net (now 3646); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
