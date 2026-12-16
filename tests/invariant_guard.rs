@@ -3472,7 +3472,9 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
 // 21,500 is the next 500 above that total. The old 20,297 cap could not hold the new files.
 // why: the macOS lane and the verify-skill workflow row (2026-12-08) put Agent over 21,500.
 // 22,000 is the next 500 above that total.
-const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 24_000), (Evidence, 500), (Agent, 22_000)];
+// why: operator-approved (2026-12-16) +10 Agent words for the AGENTS.md rule-enforcer row naming
+// every_sandbox_gated_test_is_required_in_linux_bwrap (measured 22,008), rather than trimming AGENTS.md.
+const DOCS_GROUP_CAPS: &[(Kind, usize)] = &[(Root, 12_500), (Guide, 24_000), (Evidence, 500), (Agent, 22_010)];
 
 /// A group cap this far above its words fails too, so a deletion locks in
 /// instead of leaving room to regrow.

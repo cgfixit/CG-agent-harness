@@ -127,6 +127,7 @@ Enforce corrections highest-level; add rows.
 | Async fns: no SQLite, file or hash work (`off_worker`) | `async_fns_leave_blocking_…` |
 | Assert messages print no secret-bearing value | `lint-diff.py` CG011 |
 | Recheck policy, authority after waits | `owner_permits` (copies fail); calling: prose |
+| Sandbox-gated tests run unskipped in `linux-bwrap` | `every_sandbox_gated_test_…` |
 
 ## Docs policy
 
