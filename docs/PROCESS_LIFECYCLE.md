@@ -1,8 +1,8 @@
 # Subprocess lifetime and capture
 
 The shim and synchronous argv runner share a subprocess owner and
-deadline for nonblocking pipe I/O. Stdin is written alongside stdout/stderr
-capture to avoid pipe deadlock. Cancellation can complete shortly after its
+deadline for nonblocking pipe I/O. Stdin is written during stdout/stderr
+capture, avoiding pipe deadlock. Cancellation can complete shortly after its
 HTTP acknowledgement. The 4 MiB capture bound refuses oversized
 stdout/stderr. Verification overflow is a setup error. Publication overflow
 records an indeterminate outcome and must not be retried blindly.
@@ -14,23 +14,23 @@ descendants across groups. Linux uses process-group cleanup. Reparenting,
 enumeration failure or a hard-killed owner can leave descendants. Filesystem
 and network restrictions are separate. Browser shutdown closes the
 sidecar's stdin and kills a lingering sidecar after five seconds.
-The sidecar owns Chrome; this shutdown path claims no process-tree
-containment ([browser policy](Browser-Use.md)).
+The sidecar owns Chrome; this path claims no process-tree containment
+([browser policy](Browser-Use.md)).
 
 ## Child environments
 
 [Child environment policy](../src/common/child_env.rs) applies telemetry
 opt-outs last for MCP, GitHub CLI and verification. The PDF worker has an
 empty environment, deadlines and resource ceilings. A heap-cap marker plus
-`SIGABRT` reports `PDF_LIMIT`. Other aborts remain local failures.
-macOS detached research synthesis uses a scoped `caffeinate` guard for idle
-sleep that ends with its owner. Signals report `signal` with
+`SIGABRT` reports `PDF_LIMIT`; other aborts stay local failures.
+On macOS every web research run, synchronous or detached, holds a scoped
+`caffeinate -i` idle-sleep guard until it ends. Signals report `signal` with
 `status` unset in `process::Output`.
 
 ## MCP stdio diagnostics
 
 Stderr is drained and discarded. Early stdout close returns fixed
-`MCP_STDIO`. Reply size, unterminated lines included, and call time
+`MCP_STDIO`. Reply size (unterminated lines included) and call time
 are [bounded](MCP.md#inspect-and-troubleshoot).
 
 ### Explicit MCP lifecycle policy
@@ -45,10 +45,9 @@ are [bounded](MCP.md#inspect-and-troubleshoot).
 ## Desktop ownership and recovery
 
 The desktop's inherited control pipe requests backend shutdown on EOF.
-`flock` serializes home ownership. Coding
-operations reload under the per-run lease. Reconciliation marks an
-interrupted worker only when its lease is demonstrably released. Legacy
-running state stays unknown. Lease release establishes worker termination.
-See [desktop recovery](DESKTOP.md#closing-quitting-and-recovery).
+`flock` serializes home ownership; coding
+operations reload under the per-run lease. Reconciliation marks a
+worker interrupted only once its released lease proves it ended; legacy
+running state stays unknown ([desktop recovery](DESKTOP.md#closing-quitting-and-recovery)).
 Tests: `tests/process_lifecycle.rs`,
-`tests/process_writer_outcome.rs`, platform MCP lifecycle tests.
+`tests/process_writer_outcome.rs` and platform MCP lifecycle tests.

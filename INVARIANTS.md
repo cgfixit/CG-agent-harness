@@ -1042,7 +1042,7 @@ later; `auditor` demotion retires keys and jobs.
 Key rows stay until a key-id revoke.
 Audits contain recognized tools, public IDs and coarse outcomes, never content.
 Gateway settings are restart-only, outside `RELOADABLE`.
-Remote exposure needs the deployment acceptance in `docs/MCP.md`; nothing
+A non-loopback `mcp.server.host` is `MCP_SERVER_CONFIG_INVALID`; nothing
 here opens a LAN/public service or tunnel.
 
 ## Self-knowledge never widens authority

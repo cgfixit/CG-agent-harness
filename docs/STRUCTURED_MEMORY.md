@@ -107,19 +107,19 @@ Contentless, Porter-stemmed FTS5 indexes active facts and co-updates on mutation
 quoted tokens keep input out of MATCH syntax. Explicit searches match all
 selected terms, and `/search` returns candidates only. `retrieve: true` or
 `/memory retrieve` force-includes rechecked candidates for one turn.
-`auto_retrieval` can include top hits without an explicit pick, matching
-any meaningful term in the message: filler words and words over
+`auto_retrieval` can add top hits without an explicit pick, matching any
+meaningful term in the message's first 4,096 characters: filler and words over
 `max_retrieval_token_chars` are skipped and the longest
 `max_retrieval_tokens` terms kept. `max_retrieval_results`
 bounds both paths. Busy or corrupt retrieval fails soft for chat; audit
-records status and counts. `/facts?q=…` is a separate literal substring
+records status, counts. `/facts?q=…` is a literal substring
 lookup. Enabling retrieval rebuilds indexes from active facts.
 
 ## Consolidation
 
 Manual runs take selected episodes; auto runs require an eligible,
 nonblank human summary and idle model access. Extraction uses only local
-episode evidence, without tools, web or recalled facts, and yields pending
+episode evidence (no tools, web or recalled facts) and yields pending
 proposals.
 The owner, sorted episode IDs and consolidator version key make completed
 batches idempotent. Failed, cancelled or interrupted batches need manual

@@ -33,7 +33,7 @@ the draft count. The guarded API is `POST /api/spend/predict`: a nonblank
 `CHAT_BUSY`).
 
 `models.cloud_chat.max_usd_per_call` is null or positive finite USD.
-The estimate reserves output at the configured cap. Unknown
+The estimate reserves output at the configured cap; unknown
 rates cannot enforce it. Estimate-based refusal for a heuristic requires
 literal `budget_on_heuristic: true`. Generation rechecks before sending and
 returns 422 `CLOUD_CHAT_BUDGET` on refusal. Predictions, counting and
@@ -67,11 +67,9 @@ Public receivers need HTTPS. Supported private targets need their exact URL
 in `private_url_allowlist` (at most eight) and can use HTTP. Link-local and
 mapped IPv6 receivers refuse.
 Attempt, rate and retention bounds:
-[shipped config](../assets/config.default.yaml). Each send pins validated DNS,
-verifies TLS with bundled roots and disallows redirects or proxies. The worker checks owner, startup revision,
-subscription, URL and credential before and after DNS. Disk edits revoke
-authority until restart. Disabled or deleted owners stay revoked until
-deliberately regranted. Already-sent requests may finish.
+[shipped config](../assets/config.default.yaml). DNS pinning, redirect and
+revocation rules: [notification invariant](../INVARIANTS.md#completion-notifications-do-not-grant-job-or-content-authority).
+Disabled or deleted owners stay revoked until deliberately regranted.
 
 ## Durable payload and recovery
 
@@ -96,5 +94,5 @@ An administrator can replay an eligible own terminal delivery through
 `POST /api/notifications/{delivery_id}/replay` with confirmation and reason.
 Revoked, expired or evicted deliveries are ineligible. Replay rechecks
 current grants, preserves delivery ID and leaves jobs alone.
-Look for `notification_delivery`, `notification_replay`,
-`notification_dropped` or `notification_store_failed` in audit.
+Audit events: `notification_delivery`, `notification_replay`,
+`notification_dropped`, `notification_evicted` and `notification_store_failed`.

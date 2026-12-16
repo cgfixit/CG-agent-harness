@@ -10,16 +10,16 @@ bundled backend. Fresh admin setup: [first run](INSTALL.md#6-first-run).
 
 ## Home and credentials
 
-Home selection: [Install](INSTALL.md#home-and-optional-credentials). Config,
-credentials and run state outlive bundle replacement. OS-store key
-lookup and restart rules are in [Install](INSTALL.md#supported-managed-keys).
+[Home selection](INSTALL.md#home-and-optional-credentials) and
+[key rules](INSTALL.md#supported-managed-keys) are in Install. Config,
+credentials and run state outlive bundle replacement.
 Webview storage is private and a reopened app may need login.
 
 ## Ownership, ports and security boundaries
 
 The shell verifies the bundled sidecar's SHA-256, starts its absolute path
-from `/` and checks protocol, PID, inherited-pipe challenge and pinned HTTPS
-readiness. The sidecar binds loopback port zero, so it cannot adopt another
+from `/` and checks protocol, PID, inherited-pipe challenge and readiness
+(certificate-pinned HTTPS; loopback HTTP only where `tls.enabled` is off). The sidecar binds loopback port zero, so it cannot adopt another
 listener. API guards still apply. Native Setup offers status, retry, model
 checks, offline Cargo preparation and public certificate export. Readiness
 authenticates the owned service; the console still needs its own login.
@@ -30,8 +30,9 @@ installs no trust. Compare the shown fingerprint before
 
 The console accepts only the owned origin. Other validated HTTP(S) links
 need native confirmation before opening outside the app. New webviews and
-downloads are denied. The globe opens the existing backend in a separate
-browser with its own sign-in and no native capabilities.
+downloads are denied. After native confirmation, the globe runs the bundled
+web launcher in Terminal, opening the backend in the default browser (own
+sign-in, no native capabilities).
 An OS home lock excludes concurrent servers. A private Unix socket can
 focus the existing desktop. The coding pipeline still crosses the I6
 child boundary; hardened signing does not provide the check sandbox.
@@ -51,22 +52,23 @@ preparer with fixed arguments. Supply Python, pinned Cargo/Rust, SDK,
 
 ## Closing, quitting and recovery
 
-Window close keeps the backend alive. Dock reopen and second launch focus
-the same home. Cmd-Q offers **Keep running** or **Cancel work and quit**
-during work. Parent pipe EOF also requests shutdown. Backend failures
+Window close keeps the backend alive; Dock reopen and second launch focus
+the same home. Cmd-Q during work offers **Keep running** or **Cancel work
+and quit**. Parent pipe EOF also requests shutdown. Backend failures
 return to Setup with retry; a stalled startup may be a macOS file-access prompt.
 
 After a restart, see [retained jobs](INSTALL.md#retained-jobs-and-runs).
-Use `/agent runs` and `/agent status <id>` before discarding work. Retained jobs and run evidence are stored
-separately: with the server stopped, preserve evidence before archiving
-damaged job history. Process cleanup has
+Use `/agent runs` and `/agent status <id>` before discarding work. Jobs and
+run evidence are stored separately: with the server stopped, preserve
+evidence before archiving damaged job history. Process cleanup has
 [platform limits](PROCESS_LIFECYCLE.md).
 
 ## Rebuild and verify
 
-Use rustup's [pinned toolchains](DEPENDENCIES.md), Xcode Command Line Tools
-and, for universal builds, `aarch64-apple-darwin` and `x86_64-apple-darwin`
-on both. Build with
+Packaging requires an Apple Silicon Mac with rustup's
+[pinned toolchains](DEPENDENCIES.md), Xcode Command Line Tools and, for
+universal builds, `aarch64-apple-darwin` and `x86_64-apple-darwin` on both.
+Build with
 `scripts/package-desktop.sh --universal --dmg` (without `--universal`,
 arm64). The packager signs the combined backend, then embeds its hash in
 the shell; keep that signature. Dirty builds require
@@ -78,14 +80,12 @@ check `dist/SHA256SUMS` and read `Contents/Resources/COMMIT`.
 bundled sidecar. For WKWebView acceptance, use a disposable home and check
 Finder launch, setup and a guarded action on the packaged backend. Release
 output includes both Apple CPU slices; an Intel cross-build does not
-establish native Intel behavior. Packaging and native interaction are
-separate checks.
+prove native Intel behavior.
 
 ## Update, recovery and uninstall
 
-Verify the new archive, quit the old owner (its live home lock must be
-released) and replace the bundle. The home and run evidence stay, even
-when the app is removed. Preview any
+Verify the new archive, quit the old owner (releasing its home lock) and
+replace the bundle. The home and run evidence outlive the app. Preview a
 separate home reset with `scripts/reset-macos.sh`.
 
 ### Reset failure and recovery

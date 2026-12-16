@@ -20,7 +20,7 @@ The last enabled administrator cannot be removed, disabled or demoted.
 | `operator` | Local chat, permitted web, owned sessions/jobs/schedules/notes, coding and permitted MCP |
 | `auditor` | Own local chat and prompt preview, audit and `/diag`; excludes memory, attachments, cloud, web and loops |
 
-Own-password change requires the current password and revokes old
+Own-password change needs the current password and revokes old
 sessions. A password, role, disable or delete change is audited and clears
 the account's staged `/diag` state only once SQLite commits, even if the
 client disconnects; a failed commit keeps that state. Read back a timed-out
@@ -98,7 +98,7 @@ Revocation cannot retract text already delivered.
 
 `/web search` lists provider results, `/web fetch <URL>` reads,
 `/web pages` searches permitted pages and `/web research` synthesizes
-(repeat `--url URL` for start pages). [Console syntax](CONSOLE.md#78-slash-command-quick-reference).
+(repeat `--url URL` for start pages; [syntax](CONSOLE.md#78-slash-command-quick-reference)).
 
 ### Chat web tools
 
@@ -134,11 +134,9 @@ page search.
 ### Fetch, discovery and research
 
 Local fetch checks exact targets before dispatch, pins public DNS and
-validates TLS names. It refuses redirects, proxies, cookies and compression.
-It trusts bundled Mozilla roots only (no enterprise roots; no OCSP, CRL or
-CA request through the OS verifier); cloud provider calls keep OS trust,
-accepting machine roots and possible OS certificate-support retrieval
+validates TLS names against bundled roots only
 ([TLS trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries)).
+It refuses redirects, proxies, cookies and compression.
 Policy gates discovered links; see [PDF text](CONSOLE.md#pdf-text)
 and [Firecrawl fallback](WEB_DECISION_ROUTER.md#read-authority-and-fallback).
 HTML extraction skips scripts, styles, forms and marked-hidden content,
@@ -160,7 +158,7 @@ Both modes check citation IDs and quotes against passages (whitespace aside).
 
 `/web inject` stages the owner's last eligible extract for local chat;
 `/web forget` clears it; `/prompt` shows it. Listings never become extracts.
-Selections recheck before prompt use; copied extracts grant no continuing
+Selections recheck before prompt use; copied extracts grant no lasting
 URL permission.
 
 ## Security boundaries
