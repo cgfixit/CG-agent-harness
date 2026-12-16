@@ -229,6 +229,13 @@ fn decide_status_and_setup_budgets_exceed_child_bounds() {
     // is killed is recovered by approving again.
     const BUDGETED_APPROVE_FILES: u64 = 4;
     let approve_bounds = |files: u64| 11 * git_op + files * 2 * git_op;
+    // Approving again (`workspace::prepare_approve_retry`) adds, at worst, when
+    // the killed approve had already installed its index: the HEAD rewind
+    // (ref_commit, rev-list, update-ref), the installed-index check (ref_commit,
+    // inspect_index), the installed-commit match (three reads) and adopting the
+    // branch once update-ref is refused (ref_commit and three reads). The retry
+    // must fit the same budget, or a kill at the bound repeats on every retry.
+    let approve_retry_bounds = |files: u64| approve_bounds(files) + 12 * git_op;
     let mut short = Vec::new();
     let decide = shim::timeout_for(&c, &OpsRequest::new("real-repo-run-decide")).as_secs();
     if decide <= approve_bounds(BUDGETED_APPROVE_FILES) {
@@ -236,6 +243,13 @@ fn decide_status_and_setup_budgets_exceed_child_bounds() {
             "real-repo-run-decide: {decide}s <= child bounds {}s for {BUDGETED_APPROVE_FILES} file(s) \
              (11 x validated git {git_op}s + {BUDGETED_APPROVE_FILES} x 2 x {git_op}s)",
             approve_bounds(BUDGETED_APPROVE_FILES)
+        ));
+    }
+    if decide <= approve_retry_bounds(BUDGETED_APPROVE_FILES) {
+        short.push(format!(
+            "real-repo-run-decide (approve again): {decide}s <= child bounds {}s for \
+             {BUDGETED_APPROVE_FILES} file(s) (first-approve bounds + 12 x validated git {git_op}s)",
+            approve_retry_bounds(BUDGETED_APPROVE_FILES)
         ));
     }
 
