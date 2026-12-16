@@ -22,7 +22,11 @@
 //!   near-duplicate rules. Needs `--embed-model`; Ollama on loopback only.
 //!   Harness never pulls or enables the model. Inputs are sent with
 //!   `truncate: false`, so a passage longer than the embedder's context fails
-//!   the run instead of being scored on its first part.
+//!   the run instead of being scored on its first part. The candidate keeps the
+//!   name `minilm` whatever `--embed-model` names, so the report records the
+//!   model that ran as `embed_model` (`name` and the embedder's `digest` from
+//!   `/api/tags`), at the top and in `summary.minilm`; a model the embedder
+//!   does not list is refused before any scoring.
 //!
 //! Corpus: `{version: 1, cases: [{id, text, question, follow_up, gold: [{id,
 //! kind, quote}]}]}`, where `kind` is `negation`, `exception`, `number` or
@@ -115,33 +119,73 @@ impl Status {
 /// Embeds texts. Ollama in a run; a fixed map in tests.
 trait Embed {
     fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>>;
+    /// The model that ran, as `{name, digest}`, so a swapped model is never
+    /// reported as another.
+    fn model(&self) -> Value;
 }
 
 struct Ollama {
     client: reqwest::blocking::Client,
     url: String,
     model: String,
+    digest: String,
+}
+
+/// The digest `/api/tags` lists for `model`; a bare name means its `:latest` tag.
+fn listed_digest(tags: &Value, model: &str) -> anyhow::Result<String> {
+    let wanted = if model.contains(':') {
+        model.to_string()
+    } else {
+        format!("{model}:latest")
+    };
+    tags["models"]
+        .as_array()
+        .context("the embedder's model list has no models array")?
+        .iter()
+        .find(|m| {
+            [&m["name"], &m["model"]]
+                .iter()
+                .any(|n| n.as_str() == Some(wanted.as_str()))
+        })
+        .and_then(|m| m["digest"].as_str())
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned)
+        .context("--embed-model is not in the embedder's model list with a digest")
+}
+
+/// The embedder's base URL, refused unless it is plain HTTP on loopback.
+fn loopback_url(base: &str) -> anyhow::Result<reqwest::Url> {
+    let parsed = reqwest::Url::parse(base).context("--embed-url is not a URL")?;
+    let host = parsed.host_str().unwrap_or_default();
+    let loopback = host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    ensure!(
+        loopback && parsed.scheme() == "http",
+        "--embed-url must be http on loopback"
+    );
+    Ok(parsed)
 }
 
 impl Ollama {
     fn new(base: &str, model: &str) -> anyhow::Result<Self> {
-        let parsed = reqwest::Url::parse(base).context("--embed-url is not a URL")?;
-        let host = parsed.host_str().unwrap_or_default();
-        let loopback = host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        ensure!(
-            loopback && parsed.scheme() == "http",
-            "--embed-url must be http on loopback"
-        );
+        let parsed = loopback_url(base)?;
         ensure!(!model.trim().is_empty(), "--embed-model is empty");
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()?;
+        let tags: Value = client
+            .get(parsed.join("/api/tags")?)
+            .send()?
+            .error_for_status()?
+            .json()
+            .context("the embedder's model list is not JSON")?;
         Ok(Self {
-            client: reqwest::blocking::Client::builder()
-                .no_proxy()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()?,
+            digest: listed_digest(&tags, model)?,
+            client,
             url: parsed.join("/api/embed")?.to_string(),
             model: model.into(),
         })
@@ -167,6 +211,10 @@ impl Embed for Ollama {
             "embed reply count differs from input count"
         );
         Ok(reply.embeddings)
+    }
+
+    fn model(&self) -> Value {
+        json!({"name": self.model, "digest": self.digest})
     }
 }
 
@@ -375,10 +423,16 @@ fn evaluate(corpus: &Corpus, embed: Option<&dyn Embed>) -> anyhow::Result<Value>
         }
         cases.push(json!({"id": case.id, "candidates": row}));
     }
+    let embed_model = embed.map_or(Value::Null, |e| e.model());
+    let mut summary = summarize(&statuses);
+    if let (Some(_), Some(Value::Object(row))) = (embed, summary.get_mut("minilm")) {
+        row.insert("embed_model".into(), embed_model.clone());
+    }
     Ok(json!({
         "budget": {"passages": PASSAGES, "chars": CHARS},
+        "embed_model": embed_model,
         "cases": cases,
-        "summary": summarize(&statuses),
+        "summary": summary,
         "scope": "selection only: no model answers, no network except an optional loopback embedder",
     }))
 }
@@ -675,6 +729,10 @@ mod tests {
                 })
                 .collect())
         }
+
+        fn model(&self) -> Value {
+            json!({"name": "marker", "digest": "d"})
+        }
     }
 
     fn one_case(text: String, question: &str, quote: &str, kind: Kind) -> Corpus {
@@ -907,7 +965,7 @@ mod tests {
             "http://localhost:11434",
             "http://[::1]:11434", // DevSkim: ignore DS137138 because this asserts the loopback-only check and opens no connection.
         ] {
-            assert!(Ollama::new(url, "all-minilm").is_ok(), "{url}");
+            assert!(loopback_url(url).is_ok(), "{url}");
         }
         for url in [
             "https://127.0.0.1:11434",
@@ -915,7 +973,37 @@ mod tests {
             "http://example.com",    // DevSkim: ignore DS137138 because this asserts a refusal and opens no connection.
             "nonsense",
         ] {
+            assert!(loopback_url(url).is_err(), "{url}");
             assert!(Ollama::new(url, "all-minilm").is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn the_report_names_the_embedding_model_that_ran() {
+        let tags = json!({"models": [
+            {"name": "all-minilm:latest", "model": "all-minilm:latest", "digest": "abc"},
+            {"name": "nomic-embed-text:v1.5", "model": "nomic-embed-text:v1.5", "digest": "def"},
+            {"name": "nodigest:latest", "digest": ""},
+        ]});
+        assert_eq!(listed_digest(&tags, "all-minilm").unwrap(), "abc");
+        assert_eq!(listed_digest(&tags, "all-minilm:latest").unwrap(), "abc");
+        assert_eq!(listed_digest(&tags, "nomic-embed-text:v1.5").unwrap(), "def");
+        for model in ["nomic-embed-text", "all-minilm:v2", "nodigest", "absent"] {
+            assert_eq!(
+                listed_digest(&tags, model).unwrap_err().to_string(),
+                "--embed-model is not in the embedder's model list with a digest",
+                "{model}"
+            );
+        }
+        assert!(listed_digest(&json!({}), "all-minilm").is_err());
+
+        let corpus = synthetic();
+        let report = evaluate(&corpus, Some(&Marker("never matches"))).unwrap();
+        let named = json!({"name": "marker", "digest": "d"});
+        assert_eq!(report["embed_model"], named);
+        assert_eq!(report["summary"]["minilm"]["embed_model"], named);
+        let report = evaluate(&corpus, None).unwrap();
+        assert_eq!(report["embed_model"], Value::Null);
+        assert!(report["summary"]["minilm"].get("embed_model").is_none());
     }
 }
