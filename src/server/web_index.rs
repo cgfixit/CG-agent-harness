@@ -692,7 +692,7 @@ impl WebTool {
             // Publishing waited for the blocking pool and the policy lock, and
             // rechecked only the first page: reload before any page is delivered.
             self.check_enabled()?;
-            let policy = self.policy()?;
+            let policy = self.policy_off_worker().await?;
             for page in &pages {
                 page.validate(&policy, group)?;
             }
@@ -845,7 +845,7 @@ impl WebTool {
         .await
         .map_err(|_| error("WEB_INDEX_FAILED", "passage search failed"))??;
         self.check_enabled()?;
-        let current = self.policy()?;
+        let current = self.policy_off_worker().await?;
         let found: Vec<_> = found
             .into_iter()
             .filter(|p| current.authorize(&p.url, group).is_ok())
@@ -868,7 +868,7 @@ impl WebTool {
         .await?;
         // Publishing waited: reload, and deliver only what is still permitted.
         self.check_enabled()?;
-        let current = self.policy()?;
+        let current = self.policy_off_worker().await?;
         let found: Vec<_> = found
             .into_iter()
             .filter(|p| current.authorize(&p.url, group).is_ok())

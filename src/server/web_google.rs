@@ -1143,7 +1143,7 @@ impl WebTool {
             return Err(error("WEB_SEARCH_KEY_CHANGED", "Search key changed; retry the search"));
         }
         if let Some(policy) = policy {
-            let current = self.policy()?;
+            let current = self.policy_off_worker().await?;
             current.authorize(target.as_str(), None)?;
             if current.revision != policy.revision {
                 return Err(error(

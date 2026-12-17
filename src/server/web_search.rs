@@ -1653,7 +1653,7 @@ impl WebTool {
             .await?;
         // The writes waited: reload before the page is delivered.
         self.check_enabled()?;
-        page.validate(&self.policy()?, None)?;
+        page.validate(&self.policy_off_worker().await?, None)?;
         Ok(page)
     }
 }

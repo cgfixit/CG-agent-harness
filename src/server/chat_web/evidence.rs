@@ -658,7 +658,7 @@ pub(super) async fn read<'a>(
             None => web.fetch_page(&url, true, audit, owner).await?,
         },
     };
-    let policy = web.policy()?;
+    let policy = web.policy_off_worker().await?;
     page.validate(&policy, None)?;
     let selected_page = page.clone();
     let query = query.into();
@@ -742,7 +742,7 @@ pub(super) async fn read<'a>(
         },
     )
     .await?;
-    page.validate(&web.policy()?, None)?;
+    page.validate(&web.policy_off_worker().await?, None)?;
     let text = selected
         .iter()
         .map(|p| p.text.as_str())
