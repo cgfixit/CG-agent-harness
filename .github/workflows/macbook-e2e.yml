@@ -1,16 +1,52 @@
-# Hand-run on the operator's Mac (self-hosted runner `Mac`). Not a merge gate.
-# gate:   main or an open PR, and the `Mac` runner online (fails fast instead
-#         of queueing for a day). Needs the MAC_RUNNER_STATUS_TOKEN secret: a
-#         token that can read this repository's runners (admin access; a
-#         classic PAT needs `repo`). No secret, no run.
-# verify: packages the arm64 app and runs the fixture contracts (no inference).
-# live:   installs that app and drives it against the Mac's real Ollama,
-#         Chrome and the public web (scripts/e2e-live-mac.py): first-run
-#         password replacement, model select and auto_tune, memory save and
-#         recall, a structured fact, arXiv's newest papers, /browse on YouTube.
-#         A fresh disposable home; the operator's ~/.CGagentHarness is never
-#         touched and cloud keys are blanked. Logs stream live; the run summary
-#         holds the results. This repository is public: so are these logs.
+# E2E - MacBook Pro
+#
+# Hand-run end-to-end test on the operator's Mac (self-hosted runner `Mac`).
+# Not a merge gate. Triggered by hand via "Run workflow".
+#
+# Jobs
+#   gate    Main or an open pull request, and the `Mac` runner online. Fails
+#           fast instead of queueing for a day. Needs the MAC_RUNNER_STATUS_TOKEN
+#           secret: a token that can read this repository's runners (repo admin
+#           read; a classic PAT needs the `repo` scope). No secret, no run.
+#   verify  Packages the arm64 app and runs the fixture contracts (no inference).
+#   live    Installs that app and drives it against the Mac's real Ollama,
+#           Chrome and the public web (scripts/e2e-live-mac.py): first-run
+#           password replacement, model select and auto_tune, memory save and
+#           recall, a structured fact, arXiv's newest papers, /browse on YouTube.
+#           A fresh disposable home; the operator's ~/.CGagentHarness is never
+#           touched and cloud keys are blanked. Logs stream live; the run summary
+#           holds the results. This repository is public: so are these logs.
+#
+# Runner on/off
+#   The runner does NOT start at login. Double-click
+#   "Start Mac GitHub runner.command" (which runs
+#   ~/GitHub-Runners/start-mac-runner.sh). While that window is closed the Mac
+#   is offline, the gate sees "Mac offline", and the run fails in seconds with
+#   nothing queued. Keep the window open until the run finishes; closing it
+#   stops the job partway through. This is deliberate: the online requirement
+#   only means something because the runner is manual-only.
+#
+# Security: self-hosted runner on a public repo (fork-PR hijacking)
+#   Anyone can fork this public repo, add a workflow with `on: pull_request`
+#   and `runs-on: [self-hosted, macOS, ARM64]`, and open a PR. For a PR event
+#   GitHub runs the PR's own workflow files, so the attacker writes the job.
+#   The `$RUNNER_NAME = Mac` identity check does not help, because their file
+#   simply omits it. Repository secrets are not given to fork PR runs, but the
+#   code runs as the runner user and can read local logins directly (SSH keys,
+#   gh token, ~/.CGagentHarness). This is the documented attack GitHub warns
+#   about for self-hosted runners on public repos.
+#   Mitigations (pick what fits; 1 is the recommended zero-cost fix):
+#     1. Settings -> Actions -> General -> require approval for all outside
+#        contributors' workflow runs. Closes the fork vector. Note the default
+#        only holds back first-time contributors, so someone with one earlier
+#        merged typo fix can skip it. Treat the "Approve" button like a sudo
+#        prompt: never approve without reading the PR's workflow files.
+#     2. Run the runner as a separate, non-admin macOS user (e.g. gh-runner),
+#        reinstalled under that account. Limits the blast radius. Ollama runs
+#        as a shared service on 127.0.0.1:11434, so it stays reachable.
+#     3. Run the runner ephemeral (--ephemeral): one job, then re-register.
+#        Stops anything lingering between jobs, but not the first bad job
+  
 name: E2E - MacBook Pro
 
 on:
