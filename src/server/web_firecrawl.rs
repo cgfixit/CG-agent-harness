@@ -379,7 +379,7 @@ impl WebTool {
                 "web.firecrawl.enabled is true but no Firecrawl key is active; add one in API Keys",
             ));
         }
-        let policy = self.policy()?;
+        let policy = self.policy_off_worker().await?;
         let target = policy.authorize_read(raw, group)?;
         if let Some(known) = self.firecrawl_misses.recall(target.as_str(), Instant::now()) {
             return Err(known);
@@ -426,7 +426,7 @@ impl WebTool {
             }
             // Permission may change while this awaits the permit, DNS or key store: recheck it
             // immediately before the URL leaves the machine, as the pinned fetch does.
-            let current = self.policy()?;
+            let current = self.policy_off_worker().await?;
             current.authorize_read(target.as_str(), group)?;
             if current.revision != policy.revision {
                 return Err(error(
@@ -503,7 +503,7 @@ impl WebTool {
             ));
         }
         self.check_enabled()?;
-        let current = self.policy()?;
+        let current = self.policy_off_worker().await?;
         current.authorize_read(target.as_str(), group)?;
         if current.revision != policy.revision {
             return Err(error(

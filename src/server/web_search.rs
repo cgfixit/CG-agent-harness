@@ -1393,10 +1393,10 @@ impl WebTool {
                 .await
                 .map_err(|_| error("WEB_CANCELLED", "fetch cancelled"))?;
             self.check_enabled()?;
-            let policy = self.policy()?;
+            let policy = self.policy_off_worker().await?;
             let target = policy.authorize_read(raw, group)?;
             let client = self.pinned_client(&target).await?;
-            let current = self.policy()?;
+            let current = self.policy_off_worker().await?;
             current.authorize_read(target.as_str(), group)?;
             if current.revision != policy.revision {
                 return Err(error("WEB_POLICY_CHANGED", "policy changed during request"));
@@ -1421,7 +1421,7 @@ impl WebTool {
                     tokio::time::sleep_until(ready).await;
                 }
                 self.check_enabled()?;
-                let current = self.policy()?;
+                let current = self.policy_off_worker().await?;
                 current.authorize_read(target.as_str(), group)?;
                 if current.revision != policy.revision {
                     return Err(error("WEB_POLICY_CHANGED", "policy changed before request"));
@@ -1557,7 +1557,7 @@ impl WebTool {
                 }
             };
             self.check_enabled()?;
-            let current = self.policy()?;
+            let current = self.policy_off_worker().await?;
             current.authorize_read(&page.url, group)?;
             if current.revision != policy.revision {
                 return Err(error(
@@ -1653,7 +1653,7 @@ impl WebTool {
             .await?;
         // The writes waited: reload before the page is delivered.
         self.check_enabled()?;
-        page.validate(&self.policy()?, None)?;
+        page.validate(&self.policy_off_worker().await?, None)?;
         Ok(page)
     }
 }
