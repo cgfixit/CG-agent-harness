@@ -13,6 +13,9 @@ public-web cache and research controller are local surfaces.
 
 There is no LTS release yet. Fixes land on `main`.
 
+## First thing to do:
+https://github.com/cgfixit/CG-agent-harness/blob/main/INVARIANTS.md and https://codex-best-practices-d67bea.pages.oit.duke.edu/_sources/best-practices/security.md.txt
+
 ## Reporting a vulnerability
 
 Do **not** file a public issue, discussion, or pull request.
