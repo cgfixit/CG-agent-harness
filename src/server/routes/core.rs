@@ -1110,7 +1110,9 @@ pub(crate) async fn chat_inner(
     // consent): a refused turn creates no session, takes no chat lease and
     // preempts no suggestion. The checks below still cover pinned files and
     // state changed meanwhile. A cloud surface never consumes the excerpt.
-    if cloud_selected {
+    // A loop turn skips this block: its CLOUD_CHAT_LOOP refusal below comes
+    // first, in its original place after the session read.
+    if cloud_selected && !req.loop_turn {
         crate::server::retrieval::refuse_forbidden_attachments(
             crate::server::retrieval::RetrievalSurface::CloudChat,
             &req.attachment_ids,

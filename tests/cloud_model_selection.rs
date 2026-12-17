@@ -900,3 +900,65 @@ async fn a_consented_cloud_turn_is_still_refused_for_files_pinned_by_local_chat(
     );
     fixture_task.abort();
 }
+
+#[tokio::test]
+async fn a_cloud_loop_turn_is_refused_as_a_loop_before_consent_or_attachments() {
+    // A loop turn on a cloud model is always forbidden: it keeps its stable
+    // CLOUD_CHAT_LOOP refusal even without consent or with files attached,
+    // and nothing reaches the provider.
+    let _env = CLOUD_ENV.lock().await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let hits = sent.clone();
+    let fixture = Router::new().fallback(move || {
+        hits.fetch_add(1, Ordering::SeqCst);
+        async { Json(json!({"input_tokens":7})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 - test-only loopback fixture.
+    let fixture_url = format!("http://{}", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 - synthetic loopback fixture.
+    let _fixture = EnvGuard::set(&[
+        ("CGAH_TEST_CLOUD_BASE_URL", Some(fixture_url.as_str())),
+        ("GROK_API_KEY", Some(KEY)),
+        ("ANTHROPIC_API_KEY", Some(KEY)),
+    ]);
+    let fixture_task = tokio::spawn(async { axum::serve(listener, fixture).await.unwrap() });
+    let local = start_mock_model().await;
+    let s = spawn_server(&local.base_url(), ServerOptions::default()).await;
+    let (_, created) = s.post_json("/api/sessions", json!({})).await;
+    let sid = created["session_id"].as_str().unwrap().to_string();
+    let (content_type, upload) = attachment_upload("note.md", b"loop-attachment-body");
+    let stored: Value = s
+        .req(reqwest::Method::POST, "/api/chat/attachments")
+        .header("content-type", content_type)
+        .body(upload)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = stored["attachments"][0]["id"].as_str().expect("stored").to_string();
+    for (case, body) in [
+        (
+            "no consent",
+            json!({"session_id":sid,"model":"grok","message":"PRIVATE_PROMPT_CANARY","loop":true}),
+        ),
+        (
+            "no consent, files attached",
+            json!({"session_id":sid,"model":"grok","message":"PRIVATE_PROMPT_CANARY","loop":true,"attachment_ids":[id]}),
+        ),
+    ] {
+        let (status, body) = s.post_json("/api/chat", body).await;
+        assert_eq!(
+            (status, code(&body).as_str()),
+            (400, "CLOUD_CHAT_LOOP"),
+            "{case}: {body}"
+        );
+        no_secret(&body);
+    }
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        0,
+        "a refused cloud loop turn reached the cloud provider"
+    );
+    fixture_task.abort();
+}
