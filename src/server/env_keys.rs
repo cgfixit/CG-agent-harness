@@ -439,34 +439,32 @@ pub fn update_os_keys(
     let mut applied = Vec::new();
     for (name, secret) in &cleaned {
         let result = if secret.is_empty() {
-            store.delete(name)
+            store.delete(name).map(|()| applied.push(name))
         } else {
-            store.set(name, secret).and_then(|_| match store.get(name) {
-                Ok(Some(got)) if secret_eq(&got, secret) => Ok(()),
-                Ok(_) => {
-                    let _ = store.delete(name);
-                    Err(StoreError::VerifyMismatch)
+            store.set(name, secret).and_then(|()| {
+                applied.push(name);
+                match store.get(name) {
+                    Ok(Some(got)) if secret_eq(&got, secret) => Ok(()),
+                    Ok(_) => Err(StoreError::VerifyMismatch),
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
             })
         };
         if let Err(error) = result {
+            let mut restored = true;
             for (prior_name, prior_value) in prior.iter().rev() {
-                if !applied.iter().any(|applied_name| applied_name == prior_name) {
+                if !applied.contains(&prior_name) {
                     continue;
                 }
-                match prior_value {
-                    Some(value) => {
-                        let _ = store.set(prior_name, value);
-                    }
-                    None => {
-                        let _ = store.delete(prior_name);
-                    }
-                }
+                let undo = match prior_value {
+                    Some(value) => store.set(prior_name, value),
+                    None => store.delete(prior_name),
+                };
+                restored &= undo.is_ok();
             }
+            let error = if restored { error } else { StoreError::CleanupFailed };
             return Err(err(save_refusal(error)));
         }
-        applied.push(name.clone());
     }
     Ok(result_json(&cleaned, clear, OS_STORE_LABEL))
 }
@@ -600,5 +598,97 @@ mod tests {
         assert!(error.message.contains("allow_plaintext_key_file"));
         assert!(!error.message.contains(secret));
         assert!(!path.exists());
+    }
+
+    /// Reads succeed until the first write lands; then every read returns `read_back`.
+    struct ReadBackStore {
+        values: Mutex<BTreeMap<String, String>>,
+        written: Mutex<bool>,
+        read_back: std::result::Result<Option<String>, StoreError>,
+        cleanup_fails: bool,
+    }
+
+    impl ReadBackStore {
+        fn new(prior: Option<&str>, read_back: std::result::Result<Option<String>, StoreError>) -> Self {
+            let values = prior
+                .map(|value| BTreeMap::from([("GROK_API_KEY".to_string(), value.to_string())]))
+                .unwrap_or_default();
+            Self {
+                values: Mutex::new(values),
+                written: Mutex::new(false),
+                read_back,
+                cleanup_fails: false,
+            }
+        }
+
+        fn grok(&self) -> Option<String> {
+            self.values.lock().unwrap().get("GROK_API_KEY").cloned()
+        }
+    }
+
+    impl CredentialStore for ReadBackStore {
+        fn get(&self, name: &str) -> std::result::Result<Option<String>, StoreError> {
+            if *self.written.lock().unwrap() {
+                return self.read_back.clone();
+            }
+            Ok(self.values.lock().unwrap().get(name).cloned())
+        }
+        fn set(&self, name: &str, value: &str) -> std::result::Result<(), StoreError> {
+            let mut written = self.written.lock().unwrap();
+            if self.cleanup_fails && *written {
+                return Err(StoreError::WriteFailed);
+            }
+            *written = true;
+            self.values.lock().unwrap().insert(name.to_string(), value.to_string());
+            Ok(())
+        }
+        fn delete(&self, name: &str) -> std::result::Result<(), StoreError> {
+            if self.cleanup_fails {
+                return Err(StoreError::WriteFailed);
+            }
+            self.values.lock().unwrap().remove(name);
+            Ok(())
+        }
+    }
+
+    const PRIOR: &str = "xai-prior-value-1111";
+    const NEW: &str = "xai-new-value-2222";
+
+    fn grok_update() -> BTreeMap<String, String> {
+        BTreeMap::from([("GROK_API_KEY".to_string(), NEW.to_string())])
+    }
+
+    #[test]
+    fn os_save_restores_the_prior_state_when_read_back_fails() {
+        let read_backs = [
+            Err(StoreError::ReadFailed),
+            Err(StoreError::Unavailable),
+            Ok(None),
+            Ok(Some("xai-other-value-3333".to_string())),
+        ];
+        for (case, read_back) in read_backs.into_iter().enumerate() {
+            for prior in [Some(PRIOR), None] {
+                let store = ReadBackStore::new(prior, read_back.clone());
+                let error = update_os_keys(&store, &grok_update(), &[]).unwrap_err();
+                assert_eq!(store.grok().as_deref(), prior, "read-back case {case}");
+                assert!(error.message.contains("not saved"), "{}", error.message);
+                assert!(!error.message.contains(NEW) && !error.message.contains(PRIOR));
+            }
+        }
+    }
+
+    #[test]
+    fn os_save_reports_that_the_key_may_remain_when_cleanup_fails() {
+        for prior in [Some(PRIOR), None] {
+            let mut store = ReadBackStore::new(prior, Err(StoreError::ReadFailed));
+            store.cleanup_fails = true;
+            let error = update_os_keys(&store, &grok_update(), &[]).unwrap_err();
+            assert_eq!(store.grok().as_deref(), Some(NEW));
+            assert_eq!(error.code, ENV_KEY_ERROR);
+            assert!(error.message.contains("cleanup also failed"), "{}", error.message);
+            assert!(error.message.contains("may still be in the OS credential store"));
+            assert!(!error.message.contains("not saved"));
+            assert!(!error.message.contains(NEW) && !error.message.contains(PRIOR));
+        }
     }
 }

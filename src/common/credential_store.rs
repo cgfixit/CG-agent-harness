@@ -25,6 +25,8 @@ pub enum StoreError {
     WriteFailed,
     VerifyMismatch,
     ReadFailed,
+    /// A write landed, the save then failed, and undoing the write also failed.
+    CleanupFailed,
 }
 
 /// Platform credential store. Unit tests supply a mock; production uses [`OsCredentialStore`].
@@ -68,18 +70,13 @@ pub fn migrate_text(
 
 fn store_and_verify(store: &dyn CredentialStore, name: &str, value: &str) -> Result<(), StoreError> {
     store.set(name, value)?;
-    match store.get(name) {
-        Ok(Some(got)) if secret_eq(&got, value) => Ok(()),
-        Ok(_) => {
-            let _ = store.delete(name);
-            Err(StoreError::VerifyMismatch)
-        }
-        Err(StoreError::Unavailable) => Err(StoreError::Unavailable),
-        Err(_) => {
-            let _ = store.delete(name);
-            Err(StoreError::VerifyMismatch)
-        }
-    }
+    let error = match store.get(name) {
+        Ok(Some(got)) if secret_eq(&got, value) => return Ok(()),
+        Err(StoreError::Unavailable) => StoreError::Unavailable,
+        Ok(_) | Err(_) => StoreError::VerifyMismatch,
+    };
+    store.delete(name).map_err(|_| StoreError::CleanupFailed)?;
+    Err(error)
 }
 
 pub fn secret_eq(left: &str, right: &str) -> bool {
@@ -94,6 +91,9 @@ pub fn migration_warning(name: &str, error: StoreError) -> String {
         StoreError::WriteFailed => "the OS credential store refused the write",
         StoreError::VerifyMismatch => "the OS credential store read-back did not match",
         StoreError::ReadFailed => "the OS credential store could not be read",
+        StoreError::CleanupFailed => {
+            "the OS credential store read-back failed and cleanup also failed, so a copy may still be in the OS credential store"
+        }
     };
     format!(
         "{name} remains in the private .env file because {why}. It was not loaded. Unlock the OS credential store (macOS Keychain or Linux Secret Service), or set {PLAINTEXT_KEY_FILE}: true and restart."
@@ -110,6 +110,9 @@ pub fn save_refusal(error: StoreError) -> &'static str {
         }
         StoreError::WriteFailed | StoreError::ReadFailed => {
             "OS credential store refused the update, so the key was not saved."
+        }
+        StoreError::CleanupFailed => {
+            "OS credential store read-back or write failed and cleanup also failed, so the new key may still be in the OS credential store. Save or clear the key again once the store responds."
         }
     }
 }
@@ -391,6 +394,8 @@ mod tests {
         fail_write: Mutex<BTreeSet<String>>,
         mismatch: Mutex<BTreeSet<String>>,
         unavailable: Mutex<bool>,
+        read_unavailable: Mutex<bool>,
+        fail_delete: Mutex<bool>,
     }
 
     impl MockStore {
@@ -400,13 +405,15 @@ mod tests {
                 fail_write: Mutex::new(BTreeSet::new()),
                 mismatch: Mutex::new(BTreeSet::new()),
                 unavailable: Mutex::new(false),
+                read_unavailable: Mutex::new(false),
+                fail_delete: Mutex::new(false),
             }
         }
     }
 
     impl CredentialStore for MockStore {
         fn get(&self, name: &str) -> Result<Option<String>, StoreError> {
-            if *self.unavailable.lock().unwrap() {
+            if *self.unavailable.lock().unwrap() || *self.read_unavailable.lock().unwrap() {
                 return Err(StoreError::Unavailable);
             }
             if self.mismatch.lock().unwrap().contains(name) {
@@ -427,6 +434,9 @@ mod tests {
         }
 
         fn delete(&self, name: &str) -> Result<(), StoreError> {
+            if *self.fail_delete.lock().unwrap() {
+                return Err(StoreError::WriteFailed);
+            }
             self.values.lock().unwrap().remove(name);
             Ok(())
         }
@@ -531,6 +541,39 @@ export ANTHROPIC_API_KEY='anthropic-secret-value-2222'\n";
         let warning = migration_warning("SERPAPI_API_KEY", StoreError::Unavailable);
         assert!(!warning.contains("secret"));
         assert!(warning.contains(PLAINTEXT_KEY_FILE));
+    }
+
+    #[test]
+    fn migration_deletes_the_written_entry_when_read_back_is_unavailable() {
+        let (text, assignments) = sample();
+        let store = MockStore::new();
+        *store.read_unavailable.lock().unwrap() = true;
+        let report = migrate_text(&text, &assignments, &store);
+        assert_eq!(report.text, text);
+        assert!(store.values.lock().unwrap().is_empty());
+        assert!(report.failed.iter().all(|(_, error)| *error == StoreError::Unavailable));
+    }
+
+    #[test]
+    fn migration_reports_a_failed_cleanup_instead_of_hiding_it() {
+        let (text, assignments) = sample();
+        let store = MockStore::new();
+        *store.read_unavailable.lock().unwrap() = true;
+        *store.fail_delete.lock().unwrap() = true;
+        let report = migrate_text(&text, &assignments, &store);
+        assert_eq!(report.text, text);
+        assert_eq!(store.values.lock().unwrap().len(), 2);
+        assert!(report
+            .failed
+            .iter()
+            .all(|(_, error)| *error == StoreError::CleanupFailed));
+        let warning = migration_warning("GROK_API_KEY", StoreError::CleanupFailed);
+        assert!(warning.contains("cleanup also failed"), "{warning}");
+        assert!(warning.contains("may still be in the OS credential store"), "{warning}");
+        assert!(!warning.contains("grok-secret-value-1111"));
+        let refusal = save_refusal(StoreError::CleanupFailed);
+        assert!(refusal.contains("may still be in the OS credential store"));
+        assert!(!refusal.contains("not saved"));
     }
 
     #[test]
