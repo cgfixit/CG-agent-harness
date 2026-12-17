@@ -85,8 +85,21 @@ jobs:
             echo "::error title=Mac runner unknown::Add the MAC_RUNNER_STATUS_TOKEN repository secret (a token that can read this repository's self-hosted runners)."
             exit 1
           fi
-          runner="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
-            --jq '[.runners[] | select(.name == "Mac")][0] // empty | {status, busy, labels: [.labels[].name]}')"
+          # A pasted token can carry a trailing newline; a token has no spaces.
+          GH_TOKEN="$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')"
+          export GH_TOKEN
+          if ! runner="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+            --jq '[.runners[] | select(.name == "Mac")][0] // empty | {status, busy, labels: [.labels[].name]}' 2>"$RUNNER_TEMP/runners.err")"; then
+            cat "$RUNNER_TEMP/runners.err"
+            if grep -q 'HTTP 401' "$RUNNER_TEMP/runners.err"; then
+              echo "::error title=Token rejected::GitHub rejected MAC_RUNNER_STATUS_TOKEN (401): wrong, expired or revoked value. Replace the secret."
+            elif grep -q 'HTTP 403' "$RUNNER_TEMP/runners.err"; then
+              echo "::error title=Token lacks access::MAC_RUNNER_STATUS_TOKEN cannot list this repository's runners (403): it needs repository admin read (fine-grained: Administration read-only)."
+            else
+              echo "::error title=Runner list failed::Could not list this repository's runners."
+            fi
+            exit 1
+          fi
           if [ -z "$runner" ]; then
             echo "::error title=Mac runner missing::No self-hosted runner named Mac is registered."
             exit 1
