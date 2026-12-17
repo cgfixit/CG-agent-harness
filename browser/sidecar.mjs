@@ -64,6 +64,10 @@ const held = [];
 // Requests a page sent on its own (autosave, analytics). Never sent either,
 // but listed and the task goes on (#894).
 const heldBackground = [];
+// A read-only task (`start` with `read_only`): every held request is listed
+// here as background, so none ends the task. Nothing is asked either: the
+// parent sends no takeover wait with it.
+let readOnly = false;
 // Ops that put the model's input into the page.
 const ACTS = new Set(["click", "follow_link", "type", "press_enter", "select", "select_tab", "scroll"]);
 // True while one of ACTS runs, until it loads a new page: that page's own
@@ -320,6 +324,9 @@ function excerpts(body, find) {
 // name contains that text, and the page text around it.
 async function observe(view = {}) {
   let result;
+  // Read-only: a page that keeps writing (analytics) holds nothing for the
+  // operator, which is what ends this loop otherwise; one re-read is enough.
+  let rereads = 0;
   for (;;) {
     // A renderer write is visible on Network before it reaches Fetch. Wait
     // for writes the action already started, then for any question they made.
@@ -334,7 +341,7 @@ async function observe(view = {}) {
     }
     const revision = actionWrites;
     result = await readPage(view);
-    if (!pendingApproval && (revision === actionWrites || held.length)) break;
+    if (!pendingApproval && (revision === actionWrites || held.length || (readOnly && rereads++ >= 1))) break;
   }
   result.held = held.splice(0);
   result.held_background = heldBackground.splice(0);
@@ -667,7 +674,7 @@ function gateBody(request) {
 // not sent. A page load always counts as the operator's step; any other
 // request does only while the model's own action is running.
 function hold(method, url, operatorStep) {
-  const rows = operatorStep ? held : heldBackground;
+  const rows = operatorStep && !readOnly ? held : heldBackground;
   if (rows.length < 20) rows.push(`${method} ${url.slice(0, 200)}`);
 }
 
@@ -1027,7 +1034,9 @@ async function start(message) {
   allowPrivate = message.allow_private === true;
   rewriteApproved = message.rewrite_approved_body === true;
   writeGateDelayMs = Math.max(0, Math.min(MAX_WRITE_GATE_DELAY_MS, Math.trunc(Number(message.write_gate_delay_ms) || 0)));
-  takeoverWaitMs = Math.max(0, Math.min(MAX_TAKEOVER_WAIT_MS, Math.trunc(Number(message.takeover_wait_ms) || 0)));
+  readOnly = message.read_only === true;
+  // Read-only asks no one, whatever wait came with it.
+  takeoverWaitMs = readOnly ? 0 : Math.max(0, Math.min(MAX_TAKEOVER_WAIT_MS, Math.trunc(Number(message.takeover_wait_ms) || 0)));
   reportWithdrawn = message.report_withdrawn === true;
   const proxyPort = await startProxy();
   profileDir = freshProfile();

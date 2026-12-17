@@ -246,7 +246,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - GET, POST `/api/web/research/jobs`: List/start detached research
 - GET `/api/web/research/jobs/{job_id}`: Job
 - POST `/api/web/inject`, `/api/web/forget`: Stage/drop extract
-- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins}`
+- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins, read_only?}`
 - GET `/api/browser/jobs/{job_id}`: Admin report, pending request
 - POST `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny`: Admin stop/deny
 - POST `/api/browser/jobs/{job_id}/approve`: Admin one-shot `{request, sha256, confirm, reason}`

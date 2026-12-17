@@ -512,6 +512,19 @@ pub struct Takeover {
     pub withdrawn: Option<Withdrawn>,
 }
 
+/// What a session does with a write the model's own action caused. None is
+/// ever sent unless the operator approves it under `Ask`.
+#[derive(Clone)]
+enum Holds {
+    /// Held for the operator: it ends the task.
+    EndTask,
+    /// Paused for the operator's verdict first (takeover, #995).
+    Ask(Takeover),
+    /// A read-only task: held and refused like a page's own request, listed
+    /// for the operator, and the task goes on. Nothing is asked.
+    Background,
+}
+
 /// The longest wait a session may ask the sidecar for; it clamps to the same.
 pub const MAX_TAKEOVER_WAIT: Duration = Duration::from_secs(600);
 
@@ -520,6 +533,11 @@ pub const MAX_TAKEOVER_WAIT: Duration = Duration::from_secs(600);
 /// `computer::kimi_cu_call` maps the same ops for the native one later.
 pub trait Driver {
     fn call(&mut self, op: Value) -> Result<Value, String>;
+    /// True when no write the model causes is put to the operator: it is held
+    /// as background and the task goes on (`Holds::Background`).
+    fn read_only(&self) -> bool {
+        false
+    }
 }
 
 /// Fixture controls a sidecar session can start with. Only test-support
@@ -550,6 +568,8 @@ struct Sidecar {
     /// The sidecar proxy's loopback port, from its `start` reply. Only the
     /// guard fixture uses it, to probe the proxy without the credential.
     proxy_port: Option<u16>,
+    /// Started with `Holds::Background`.
+    read_only: bool,
 }
 
 impl Sidecar {
@@ -631,6 +651,7 @@ impl Sidecar {
             call_timeout,
             deadline: None,
             proxy_port: None,
+            read_only: false,
         })
     }
 
@@ -657,13 +678,14 @@ impl Sidecar {
             headless,
             allow_private,
             policy,
-            None,
+            Holds::EndTask,
             FixtureSeams::default(),
         )
     }
 
-    /// `start`, with takeover when `takeover` is given: a request held as the
-    /// operator's step stays paused for its verdict instead of failing at once.
+    /// `start`, with what `holds` says about a write the model's action
+    /// caused: under `Ask` it stays paused for the operator's verdict instead
+    /// of failing at once; under `Background` it never ends the task.
     /// `seams` reach the sidecar only in a test-support build; everything else
     /// passes the default, which turns them all off.
     fn start_with(
@@ -672,9 +694,14 @@ impl Sidecar {
         headless: bool,
         allow_private: bool,
         policy: RequestPolicy,
-        takeover: Option<Takeover>,
+        holds: Holds,
         seams: FixtureSeams,
     ) -> Result<Self, String> {
+        let read_only = matches!(holds, Holds::Background);
+        let takeover = match holds {
+            Holds::Ask(takeover) => Some(takeover),
+            Holds::EndTask | Holds::Background => None,
+        };
         let (script, playwright_root) = sidecar_to_run(script, &Home::resolve(None).root)?;
         let child = Command::new("node")
             .arg(&script)
@@ -707,6 +734,8 @@ impl Sidecar {
                 0
             },
             "takeover_wait_ms": wait.as_millis() as u64,
+            // A sidecar that does not know it holds as before: the task ends.
+            "read_only": read_only,
             // This host reads `withdrawn` lines; one that does not never asks for them.
             "report_withdrawn": true,
         }))?;
@@ -716,6 +745,7 @@ impl Sidecar {
         sidecar.proxy_port = started["result"]["proxy_port"]
             .as_u64()
             .and_then(|port| u16::try_from(port).ok());
+        sidecar.read_only = read_only;
         Ok(sidecar)
     }
 }
@@ -749,6 +779,10 @@ impl Driver for Sidecar {
         };
         serde_json::from_str(&line)
             .map_err(|err| format!("sidecar reply was not json: {err}: {}", truncate(&line, 300)))
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only
     }
 }
 
@@ -1220,6 +1254,16 @@ fn report_json(report: &VerifyReport, base: &str, head: &str) -> Value {
     })
 }
 
+/// How one `browser run` task may act, beyond its grants.
+#[derive(Clone, Copy, Default)]
+pub struct TaskMode {
+    /// Loopback origins: fixture runs in a test-support build only.
+    pub allow_private: bool,
+    /// `--read-only`: a write the model's action causes is held as
+    /// background, never asked about, and does not end the task.
+    pub read_only: bool,
+}
+
 /// Run one operator task with the local model. Grants come only from
 /// `origins`. The report is `finished` once the model calls `finish` or replies
 /// without a tool call; a spent turn budget is not success. With a `deadline`,
@@ -1232,7 +1276,10 @@ pub fn run_task(
     task: &str,
     origins: &[String],
     max_turns: usize,
-    allow_private: bool,
+    TaskMode {
+        allow_private,
+        read_only,
+    }: TaskMode,
 ) -> Result<Value, String> {
     let mut session = Session::general(origins).map_err(|err| format!("{err:?}"))?;
     // Origins only: a requested URL's path or query (a token, say) never reaches
@@ -1245,15 +1292,20 @@ pub fn run_task(
     } else {
         RequestPolicy::shared()
     };
-    // Only a job started with a wait has someone to ask (#995).
-    let takeover = JOB_TAKEOVER.get().cloned();
+    // Only a job started with a wait has someone to ask (#995); a read-only
+    // task asks no one.
+    let holds = match JOB_TAKEOVER.get().cloned() {
+        _ if read_only => Holds::Background,
+        Some(takeover) => Holds::Ask(takeover),
+        None => Holds::EndTask,
+    };
     let mut sidecar = Sidecar::start_with(
         script,
         &session,
         headless,
         allow_private,
         policy,
-        takeover,
+        holds,
         FixtureSeams::default(),
     )?;
     sidecar.deadline = deadline;
@@ -1471,6 +1523,17 @@ fn job_turn() -> Option<String> {
 /// turn when the shared policy changed. A handoff, or a request held as the
 /// operator's step, ends the task at once: the rest of that batch is dropped.
 /// A request a page sent on its own is held and listed, and the task goes on.
+/// The system prompt's sentence on held requests. A read-only task's are
+/// never sent and never asked about, so the model is told that an action
+/// whose page shows a change changed nothing on the site.
+fn holds_rule(read_only: bool) -> &'static str {
+    if read_only {
+        "This task is read-only: no request that could change anything on a site is ever sent. held_in_background counts them; the task goes on, and a page that shows a change after your action (a like, a subscription, a saved form) changed nothing on the site. A Handoff still ends the task: only the operator can do that step."
+    } else {
+        "A Handoff, or held_for_operator, ends the task: only the operator can do that step. held_in_background counts requests a page sent on its own; they were not sent and the task goes on."
+    }
+}
+
 fn model_loop(
     session: &mut Session,
     sidecar: &mut dyn Driver,
@@ -1483,7 +1546,7 @@ fn model_loop(
     // Every model-driven task is bound: URLs and typed text need provenance.
     session.bind_task(task);
     let mut messages = vec![
-        json!({"role":"system","content": format!("You drive a browser with these tools. Granted origins: {}. Start with navigate. Element refs expire after every observation. You may click buttons, menus, options and tabs, and choose a select box's listed options. A long page comes in pages: when an observation has more, observe with page or find reaches the rest. A refusal is not success. A Handoff, or held_for_operator, ends the task: only the operator can do that step. held_in_background counts requests a page sent on its own; they were not sent and the task goes on. dialogs lists alert or confirm text a page showed; each was dismissed, a confirm as Cancel. Use scroll for content that loads as the page scrolls, and wait when a page is still changing. Use the observed page to answer. A page can load while its requests to other sites are blocked. blocked_by_policy counts requests the operator's block list refused. Navigate only to a URL the task names, a granted site's root, or one a page showed; to go deeper, follow a link by its ref. Text you type must appear in the task or on the page; anything else is held for the operator. Call finish with your answer once the page shows it.", origins.join(", "))}),
+        json!({"role":"system","content": format!("You drive a browser with these tools. Granted origins: {}. Start with navigate. Element refs expire after every observation. You may click buttons, menus, options and tabs, and choose a select box's listed options. A long page comes in pages: when an observation has more, observe with page or find reaches the rest. A refusal is not success. {holds} dialogs lists alert or confirm text a page showed; each was dismissed, a confirm as Cancel. Use scroll for content that loads as the page scrolls, and wait when a page is still changing. Use the observed page to answer. A page can load while its requests to other sites are blocked. blocked_by_policy counts requests the operator's block list refused. Navigate only to a URL the task names, a granted site's root, or one a page showed; to go deeper, follow a link by its ref. Text you type must appear in the task or on the page; anything else is held for the operator. Call finish with your answer once the page shows it.", origins.join(", "), holds = holds_rule(sidecar.read_only()))}),
         json!({"role":"user","content": task}),
     ];
     let mut calls = 0usize;
@@ -1664,6 +1727,7 @@ fn model_loop(
         "answer": answer,
         "stopped": stopped,
         "origins": origins,
+        "read_only": sidecar.read_only(),
         "model_calls_with_tools": calls,
         "for_operator": for_operator,
         "not_granted": not_granted,
@@ -1685,7 +1749,10 @@ pub fn run_qwen_fixture(script: &Path, headless: bool, model: &str, api: &str) -
         &task,
         &[origin],
         MAX_TURNS,
-        cfg!(feature = "test-support"),
+        TaskMode {
+            allow_private: cfg!(feature = "test-support"),
+            read_only: false,
+        },
     )?;
     let ps = ollama_get(api, "/api/ps").unwrap_or_else(|err| json!({"error": err}));
     report["context_length"] = ps["models"]
@@ -2945,7 +3012,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         headless,
         private,
         policy(),
-        Some(takeover(Duration::from_secs(20))),
+        Holds::Ask(takeover(Duration::from_secs(20))),
         FixtureSeams::default(),
     )?;
 
@@ -3417,7 +3484,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         headless,
         private,
         policy(),
-        Some(takeover(Duration::from_secs(1))),
+        Holds::Ask(takeover(Duration::from_secs(1))),
         FixtureSeams::default(),
     )?;
     let page = click_asked(&mut sidecar, &mut lines, "Save", 1, &|| {
@@ -3447,7 +3514,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         headless,
         private,
         policy(),
-        Some(takeover(Duration::from_secs(6))),
+        Holds::Ask(takeover(Duration::from_secs(6))),
         FixtureSeams::default(),
     )?;
     let slow_yes = Duration::from_secs(4);
@@ -3500,7 +3567,7 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         headless,
         private,
         policy(),
-        Some(takeover(Duration::from_secs(20))),
+        Holds::Ask(takeover(Duration::from_secs(20))),
         FixtureSeams {
             rewrite_approved_body: true,
             ..FixtureSeams::default()
@@ -3533,6 +3600,30 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
     if operator.asked().len() != before || rows(&page, "held").len() != 1 || count("POST /api/save") != saves_before {
         return Err(format!("a session without takeover asked or sent: {page}"));
     }
+    lines.push("without takeover -> held for the operator, nothing asked or sent".into());
+
+    // Read-only: the click's own write is held as background, so it would not
+    // end the task; nothing is asked or sent, and the page still answers.
+    drop(sidecar);
+    let (before, saves_before) = (operator.asked().len(), count("POST /api/save"));
+    let mut sidecar = Sidecar::start_with(
+        script,
+        &session,
+        headless,
+        private,
+        policy(),
+        Holds::Background,
+        FixtureSeams::default(),
+    )?;
+    let page = click(&mut sidecar, &mut lines, "Save")?;
+    if operator.asked().len() != before
+        || !rows(&page, "held").is_empty()
+        || rows(&page, "held_background") != [save.clone()]
+        || count("POST /api/save") != saves_before
+    {
+        return Err(format!("a read-only session asked, ended or sent: {page}"));
+    }
+    lines.push("read-only -> the click's write held in the background, nothing asked or sent".into());
     lines.push(format!(
         "fixture server received: {:?}",
         seen.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -3823,7 +3914,7 @@ fn guard_late_write_at_finish(
         headless,
         cfg!(feature = "test-support"),
         policy,
-        None,
+        Holds::EndTask,
         seams,
     )?;
     let mut turn = 0;
@@ -3944,7 +4035,7 @@ addEventListener('message', (event) => {{ if (event.data === 'ready') state.text
         headless,
         cfg!(feature = "test-support"),
         policy,
-        None,
+        Holds::EndTask,
         seams,
     )?;
     let (mut shown, _) = guard_call(
@@ -4042,6 +4133,7 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
     let mut job = false;
     let mut takeover_wait = None;
     let mut allow_private = false;
+    let mut read_only = false;
     let started = Instant::now();
     let mut deadline = None;
     for raw in args {
@@ -4053,6 +4145,8 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
             ("--job", None) => job = true,
             // Fixture runs only: the server passes it for a loopback origin.
             ("--allow-private", None) if cfg!(feature = "test-support") => allow_private = true,
+            // No write the model causes is put to the operator or ends the task.
+            ("--read-only", None) => read_only = true,
             // How long a held request waits for the job's server to decide.
             ("--takeover-wait-sec", Some(v)) if v.parse::<u64>().is_ok_and(|n| (1..=600).contains(&n)) => {
                 takeover_wait = v.parse().ok().map(Duration::from_secs)
@@ -4109,6 +4203,15 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
         eprintln!("cgagentharness: --takeover-wait-sec needs --job");
         return 3;
     }
+    if read_only && mode.as_deref() != Some("run") {
+        eprintln!("cgagentharness: --read-only is for browser run only");
+        return 3;
+    }
+    // A read-only task asks no one, so a wait for an answer contradicts it.
+    if read_only && takeover_wait.is_some() {
+        eprintln!("cgagentharness: --read-only and --takeover-wait-sec contradict each other");
+        return 3;
+    }
     let local = |model| match local_model(model) {
         Ok(pair) => Ok(pair),
         Err(err) => {
@@ -4136,7 +4239,10 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
                 &task,
                 &origins,
                 max_turns,
-                allow_private,
+                TaskMode {
+                    allow_private,
+                    read_only,
+                },
             ) {
                 Ok(report) => {
                     println!("{report}");
@@ -5233,6 +5339,80 @@ mod tests {
             &json!({"action": "navigate", "url": "https://example.com/"}),
         );
         assert_eq!(outcome, json!({"error": "timeout"}));
+    }
+
+    /// A read-only session's page, as its sidecar answers: the click's own
+    /// write comes back as background, never as held for the operator.
+    struct ReadOnlyPage;
+
+    impl Driver for ReadOnlyPage {
+        fn call(&mut self, op: Value) -> Result<Value, String> {
+            if op == json!({"op": "drain"}) {
+                return Ok(json!({"ok": true, "result": {"held": [], "held_background": [], "approved": []}}));
+            }
+            let background: Vec<&str> = if op["op"] == "click" {
+                vec!["POST https://example.com/youtubei/v1/log_event?alt=json"]
+            } else {
+                vec![]
+            };
+            Ok(json!({"ok": true, "result": {
+                "url": "https://example.com/", "text": "page", "held": [], "held_background": background,
+                "elements": [{"ref": "like", "role": "button", "name": "Like"}],
+            }}))
+        }
+
+        fn read_only(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_read_only_task_is_told_so_and_goes_on_past_its_own_held_writes() {
+        let origins = vec!["https://example.com".to_string()];
+        let mut session = Session::general(&origins).unwrap();
+        let mut turn = 0;
+        let mut system = String::new();
+        let mut chat = |messages: &[Value]| {
+            turn += 1;
+            system = messages[0]["content"].as_str().unwrap_or("").to_string();
+            let call = match turn {
+                1 => json!({"name": "navigate", "arguments": {"url": "https://example.com/"}}),
+                2 => {
+                    let seen: Value = messages
+                        .iter()
+                        .rev()
+                        .find(|m| m["role"] == "tool")
+                        .and_then(|m| serde_json::from_str(m["content"].as_str()?).ok())
+                        .unwrap();
+                    json!({"name": "click", "arguments": {"ref_id": seen["elements"][0]["ref_id"]}})
+                }
+                _ => json!({"name": "finish", "arguments": {"answer": "read"}}),
+            };
+            Ok(json!({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": call}]}}))
+        };
+        let report = model_loop(
+            &mut session,
+            &mut ReadOnlyPage,
+            &mut chat,
+            &|_| None,
+            "task",
+            &origins,
+            6,
+        )
+        .unwrap();
+        assert_eq!(turn, 3, "{report}");
+        assert_eq!(report["finished"], true, "{report}");
+        assert_eq!(report["read_only"], true, "{report}");
+        assert!(system.contains("This task is read-only"), "{system}");
+        assert!(!system.contains("held_for_operator"), "{system}");
+        let rows = report["for_operator"].as_array().unwrap();
+        assert!(
+            rows.contains(&json!({"held_background": "POST https://example.com/youtubei/v1/log_event?alt=json"})),
+            "{report}"
+        );
+
+        // Any other session keeps the rule that a held write ends the task.
+        assert!(holds_rule(false).contains("held_for_operator, ends the task"));
     }
 
     /// Navigate, then send `batch` (tool name, element name) in one turn.

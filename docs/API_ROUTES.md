@@ -98,7 +98,7 @@ See [memory confirmations](STRUCTURED_MEMORY.md#http-surfaces).
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/browser/run`, `/api/browser/jobs` | Admin `{task, origins}` |
+| POST | `/api/browser/run`, `/api/browser/jobs` | Admin `{task, origins, read_only?}` |
 | GET | `/api/browser/jobs/{job_id}` | Admin report, pending request |
 | POST | `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny` | Admin stop/deny |
 | POST | `/api/browser/jobs/{job_id}/approve` | Admin one-shot `{request, sha256, confirm, reason}` |

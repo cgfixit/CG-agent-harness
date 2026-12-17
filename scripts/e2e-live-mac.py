@@ -480,15 +480,17 @@ def youtube(run, backend, url):
     task = (f'Open {url} and read the first ten videos on the landing page (title and channel). '
             'If the page shows fewer than ten videos, say so, then open '
             'https://www.youtube.com/results?search_query=today and use the first ten there instead. '
-            'Read only: use navigate and observe; to read further down, observe with page instead of '
-            'scrolling. Never click, scroll, type or press Enter: on YouTube each of those sends a logging '
-            'request that is held for the operator, which ends the task. '
+            'This task is read-only: nothing you do changes the site, so you may scroll or observe with '
+            'page to read further down. Do not type or press Enter. '
             'Finish with a numbered list: title, channel, then your immediate one-sentence reaction to each.')
     # The model gate may still be held by a memory suggestion from an earlier
     # turn (BROWSER_BUSY): nothing started, so wait for it as chat does.
     deadline = time.monotonic() + 600
     while True:
-        status, job = backend.call('/api/browser/jobs', {'task': task, 'origins': ['https://www.youtube.com']},
+        # read_only: YouTube's log_event POST after a click or scroll is held
+        # as background and the task goes on, instead of ending it.
+        status, job = backend.call('/api/browser/jobs',
+                                   {'task': task, 'origins': ['https://www.youtube.com'], 'read_only': True},
                                    expected=None, timeout=60)
         busy = status == 409 and (job.get('detail') or {}).get('code') == 'BROWSER_BUSY'
         if not busy or time.monotonic() > deadline:
@@ -528,6 +530,9 @@ def youtube(run, backend, url):
     run.log('model:\n' + (answer or str(report.get('stopped')))[:4000])
     run.check('the task finished with an answer', report.get('finished') is True and answer.strip() != '',
               report.get('stopped'), soft=True)
+    run.check('the job ran read-only', report.get('read_only') is True, report.get('read_only'))
+    run.check('no write was put to the operator', not job.get('pending')
+              and not any('held' in row for row in report.get('for_operator') or []), report.get('for_operator'))
     numbered = len(re.findall(r'(?m)^\s*(?:\d{1,2}[.)]|[-*])\s+\S', answer))
     run.check('ten videos listed with reactions', numbered >= 10, f'{numbered} list items', soft=True)
     # not_granted lists origins the page tried and the grant blocked: the
