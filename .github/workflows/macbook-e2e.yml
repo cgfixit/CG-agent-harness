@@ -88,11 +88,19 @@ jobs:
           # A pasted token can carry a trailing newline; a token has no spaces.
           GH_TOKEN="$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')"
           export GH_TOKEN
+          # The shape only: GitHub's token prefixes are public, the rest is not.
+          case "$GH_TOKEN" in
+            github_pat_*) shape="a fine-grained token (github_pat_)" ;;
+            ghp_*) shape="a classic token (ghp_)" ;;
+            gh[ousr]_*) shape="a GitHub app or OAuth token, which cannot be stored this way" ;;
+            *) shape="not a GitHub token (no github_pat_ or ghp_ prefix)" ;;
+          esac
+          echo "MAC_RUNNER_STATUS_TOKEN holds ${shape}, ${#GH_TOKEN} characters."
           if ! runner="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
             --jq '[.runners[] | select(.name == "Mac")][0] // empty | {status, busy, labels: [.labels[].name]}' 2>"$RUNNER_TEMP/runners.err")"; then
             cat "$RUNNER_TEMP/runners.err"
             if grep -q 'HTTP 401' "$RUNNER_TEMP/runners.err"; then
-              echo "::error title=Token rejected::GitHub rejected MAC_RUNNER_STATUS_TOKEN (401): wrong, expired or revoked value. Replace the secret."
+              echo "::error title=Token rejected::GitHub rejected MAC_RUNNER_STATUS_TOKEN (401). It holds ${shape}, ${#GH_TOKEN} characters: a wrong, partial, expired or revoked value. Replace the secret with the whole token."
             elif grep -q 'HTTP 403' "$RUNNER_TEMP/runners.err"; then
               echo "::error title=Token lacks access::MAC_RUNNER_STATUS_TOKEN cannot list this repository's runners (403): it needs repository admin read (fine-grained: Administration read-only)."
             else
