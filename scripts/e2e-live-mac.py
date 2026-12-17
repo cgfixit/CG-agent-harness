@@ -480,8 +480,9 @@ def youtube(run, backend, url):
     task = (f'Open {url} and read the first ten videos on the landing page (title and channel). '
             'If the page shows fewer than ten videos, say so, then open '
             'https://www.youtube.com/results?search_query=today and use the first ten there instead. '
-            'Do not sign in, play anything or accept prompts. Finish with a numbered list: '
-            'title, channel, then your immediate one-sentence reaction to each.')
+            'Read only: use navigate, observe, scroll and wait. Never click, type or press Enter: on '
+            'YouTube a click sends a logging request that is held for the operator, which ends the task. '
+            'Finish with a numbered list: title, channel, then your immediate one-sentence reaction to each.')
     # The model gate may still be held by a memory suggestion from an earlier
     # turn (BROWSER_BUSY): nothing started, so wait for it as chat does.
     deadline = time.monotonic() + 600
@@ -521,14 +522,23 @@ def youtube(run, backend, url):
     run.require('the browser job ended with a report', status == 'finished' and bool(report),
                 (status, job.get('error')))
     answer = report.get('answer') or ''
+    for step in (report.get('transcript') or [])[-12:]:
+        run.log(f'  step: {str(step)[:240]}')
     run.log('model:\n' + (answer or str(report.get('stopped')))[:4000])
     run.check('the task finished with an answer', report.get('finished') is True and answer.strip() != '',
               report.get('stopped'), soft=True)
     numbered = len(re.findall(r'(?m)^\s*(?:\d{1,2}[.)]|[-*])\s+\S', answer))
     run.check('ten videos listed with reactions', numbered >= 10, f'{numbered} list items', soft=True)
-    run.check('no ungranted origin was reached', not report.get('not_granted'), report.get('not_granted'))
+    # not_granted lists origins the page tried and the grant blocked: the
+    # guard working, not a leak. The page the task ended on must be granted.
+    blocked = report.get('not_granted') or []
+    if blocked:
+        run.log(f'blocked by the grant (expected): {", ".join(blocked)}')
+    final = report.get('final_url') or ''
+    run.check('the task stayed on the granted origin',
+              not final or final.startswith('https://www.youtube.com/'), final)
     run.notes['YouTube reactions'] = (f'{report.get("model_calls_with_tools")} model calls; final page '
-        f'{report.get("final_url")}.\n\n' + (answer.strip() or f'_stopped: {report.get("stopped")}_')[:4000])
+        f'{report.get("final_url")}; {len(blocked)} other origins blocked by the grant.\n\n' + (answer.strip() or f'_stopped: {report.get("stopped")}_')[:4000])
 
 
 def main():
