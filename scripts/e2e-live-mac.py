@@ -480,8 +480,9 @@ def youtube(run, backend, url):
     task = (f'Open {url} and read the first ten videos on the landing page (title and channel). '
             'If the page shows fewer than ten videos, say so, then open '
             'https://www.youtube.com/results?search_query=today and use the first ten there instead. '
-            'Read only: use navigate, observe, scroll and wait. Never click, type or press Enter: on '
-            'YouTube a click sends a logging request that is held for the operator, which ends the task. '
+            'Read only: use navigate and observe; to read further down, observe with page instead of '
+            'scrolling. Never click, scroll, type or press Enter: on YouTube each of those sends a logging '
+            'request that is held for the operator, which ends the task. '
             'Finish with a numbered list: title, channel, then your immediate one-sentence reaction to each.')
     # The model gate may still be held by a memory suggestion from an earlier
     # turn (BROWSER_BUSY): nothing started, so wait for it as chat does.
