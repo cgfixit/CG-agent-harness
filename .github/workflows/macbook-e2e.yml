@@ -92,8 +92,13 @@ jobs:
           case "$GH_TOKEN" in
             github_pat_*) shape="a fine-grained token (github_pat_)" ;;
             ghp_*) shape="a classic token (ghp_)" ;;
-            gh[ousr]_*) shape="a GitHub app or OAuth token, which cannot be stored this way" ;;
-            *) shape="not a GitHub token (no github_pat_ or ghp_ prefix)" ;;
+            gho_*) shape="a gh CLI OAuth token (gho_), which ends when that login does" ;;
+            gh[usr]_*) shape="a short-lived app token, which expires within hours" ;;
+            *) if [[ "$GH_TOKEN" =~ ^A[A-Z0-9]{28}$ ]]; then
+                 shape="a self-hosted runner registration token (from config.sh), which cannot call the API"
+               else
+                 shape="not a GitHub token (no github_pat_ or ghp_ prefix)"
+               fi ;;
           esac
           echo "MAC_RUNNER_STATUS_TOKEN holds ${shape}, ${#GH_TOKEN} characters."
           if ! runner="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
