@@ -48,7 +48,7 @@ New Mac: run `init.sh` ([one command](../docs/INSTALL.md#one-command-initsh)) or
 - [`test-schedule-review.mjs`](test-schedule-review.mjs): stale schedule responses cannot activate.
 - [`test-session-tokens.mjs`](test-session-tokens.mjs): header token refresh with out-of-order replies.
 - [`test-spend-dashboard.mjs`](test-spend-dashboard.mjs): spend summary rows, escaping, unknown days.
-- [`test-desktop-backend.py`](test-desktop-backend.py): public sidecar contract tests with disposable homes.
+- [`test-desktop-backend.py`](test-desktop-backend.py): disposable-home sidecar contract tests; [`e2e-live-mac.py`](e2e-live-mac.py) runs live.
 - [`test-githooks.py`](test-githooks.py): real commit/push hook checks in disposable Git repositories; runs in `script-lint.yml`.
 - [`test-grok-acp-probe.py`](test-grok-acp-probe.py), [`test-prepare-cargo.py`](test-prepare-cargo.py), [`test-release-plan.py`](test-release-plan.py): unittest coverage of the matching scripts; the last also gates `release.yml` and `workflow-lint.yml`.
 - [`test-reset-macos.py`](test-reset-macos.py), [`test-uninstall-macos.py`](test-uninstall-macos.py): refusal and recovery with command doubles; reset's `--native-home` adds real Keychain checks.
