@@ -482,8 +482,18 @@ def youtube(run, backend, url):
             'https://www.youtube.com/results?search_query=today and use the first ten there instead. '
             'Do not sign in, play anything or accept prompts. Finish with a numbered list: '
             'title, channel, then your immediate one-sentence reaction to each.')
-    _, job = backend.call('/api/browser/jobs', {'task': task, 'origins': ['https://www.youtube.com']},
-                          expected=202, timeout=60)
+    # The model gate may still be held by a memory suggestion from an earlier
+    # turn (BROWSER_BUSY): nothing started, so wait for it as chat does.
+    deadline = time.monotonic() + 600
+    while True:
+        status, job = backend.call('/api/browser/jobs', {'task': task, 'origins': ['https://www.youtube.com']},
+                                   expected=None, timeout=60)
+        busy = status == 409 and (job.get('detail') or {}).get('code') == 'BROWSER_BUSY'
+        if not busy or time.monotonic() > deadline:
+            break
+        run.log('model busy (memory update or another task); retrying in 5s')
+        time.sleep(5)
+    run.require('the browser job started', status == 202 and 'job_id' in job, f'{status} {job}')
     job_id = job['job_id']
     run.log(f'browser job {job_id} started')
     deadline = time.monotonic() + 1000
