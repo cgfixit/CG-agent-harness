@@ -203,14 +203,15 @@ warns when both caps are zero; a missing cap uses its shipped value.
 | `SERPAPI_API_KEY`, `TAVILY_API_KEY` | Search |
 | `FIRECRAWL_API_KEY` | Opt-in exact-URL rereads |
 
-Save via **API Keys** or `/api set <KEY> <value>` in a private console;
-`/api clear <KEY>` removes it. Startup loads the OS credential
-store; inherited environment wins even when empty. SerpAPI, Tavily and
-Firecrawl changes apply at the next request, others after restart.
-Legacy `.env` migrates by default. Literal `security.allow_plaintext_key_file`
-opts into the private legacy store at restart. An inaccessible OS store
-fails saving closed. **Saved** and **Active** masks can differ until
-restart; clearing a saved value leaves an inherited override intact.
+Use **API Keys** or `/api set <KEY> <value>` privately. Clear with `/api clear <KEY>`.
+Keys default to macOS Keychain or Linux Secret Service.
+Updates require read-back. Failed verification triggers rollback.
+Check uncertain outcomes before retrying. **Unknown** means unreadable.
+Failed imports stay in `.env`, withheld. Verified saves and clears
+remove matching legacy lines to prevent reimport. Literal
+`security.allow_plaintext_key_file: true` opts into private plaintext storage
+at restart. Inherited environment wins even when empty.
+SerpAPI, Tavily and Firecrawl reload next request, others after restart.
 Use a destination-specific file for multiple webhook owners
 ([credentials](SPEND_AND_NOTIFICATIONS.md#configure-a-completion-webhook)). A key grants no account
 session, provider consent or repository write.

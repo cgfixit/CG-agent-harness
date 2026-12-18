@@ -372,7 +372,7 @@
   }
   /* The feedback paragraph is empty until a request fails. */
   #pane-api-keys form > p:empty { display: none; }
-  #pane-api-keys form > p[role="status"] { color: var(--accent-red); }
+  #pane-api-keys p[role="status"] { color: var(--accent-red); }
   #pane-api-keys form > input {
     width: 100%; padding: 7px 9px; font: inherit; outline: none;
     color: var(--text-primary); background: var(--bg-input);
@@ -2428,16 +2428,29 @@ $('notesForm').addEventListener('submit', event => {
 });
 
 /* ── API Keys pane; catalog and persistence remain server-owned ── */
-async function refreshKeys() {
+let keyWriteRevision;
+async function refreshKeys(response, failure = '') {
+  const revision = sessionRevision;
+  // Reopening the tab must not detach a pending write's warning.
+  if (keyWriteRevision === revision) return;
   const pane = $('pane-api-keys'); pane.replaceChildren();
   const note = document.createElement('p');
-  note.textContent = 'Administrator access required. Saved values go to the OS credential store. SerpAPI, Tavily and Firecrawl key changes apply on the next search or read; other saved values load after restart. Explicit process environment values take precedence.';
+  note.textContent = 'Administrator access required. Saved values use the OS credential store unless private file storage is enabled. SerpAPI, Tavily and Firecrawl key changes apply on the next search or read; other saved values load after restart. Explicit process environment values take precedence.';
   pane.appendChild(note);
+  const current = () => revision === sessionRevision && note.isConnected;
   const registry = document.createElement('button'); registry.textContent = 'View registry';
   registry.addEventListener('click', () => runSlash('/registry')); pane.appendChild(registry);
-  let response;
-  try { response = await api('/api/keys'); }
-  catch (error) { const message = document.createElement('p'); message.textContent = error.message; pane.appendChild(message); return; }
+  try { response = response || await api('/api/keys'); }
+  catch (error) {
+    if (!current()) return;
+    const message = document.createElement('p'); message.setAttribute('role', 'status');
+    message.textContent = error.message; pane.appendChild(message); return;
+  }
+  if (!current()) return;
+  if (failure) {
+    const message = document.createElement('p'); message.setAttribute('role', 'status');
+    message.textContent = failure; pane.appendChild(message);
+  }
   for (const warning of response.credential_warnings || []) {
     const line = document.createElement('p');
     line.textContent = warning;
@@ -2451,17 +2464,41 @@ async function refreshKeys() {
     field.autocomplete = 'new-password'; field.maxLength = 4096; field.placeholder = 'New value'; label.htmlFor = field.id;
     const detail = document.createElement('p'); detail.textContent = key.detail;
     const status = document.createElement('p');
-    status.textContent = 'Saved: ' + (key.saved_configured ? key.saved_masked : 'unset') +
-      ' · Active: ' + (key.active_configured ? key.active_masked : 'unset') + ' (' + key.active_source + ')' +
-      (key.pending_restart ? ' · saved and active differ; restart needed' : '') +
+    status.textContent = 'Saved: ' + (key.saved_unknown ? 'unknown' : key.saved_configured ? key.saved_masked : 'unset') +
+      ' · Active: ' + (key.active_unknown ? 'unknown' : key.active_source === 'migration_pending' ? 'withheld' : (key.active_configured ? key.active_masked : 'unset') + ' (' + key.active_source + ')') +
+      (key.migration_pending ? ' · pending import: saving or clearing removes this key from the legacy .env file' : !key.saved_unknown && !key.active_unknown && !key.environment_override && key.pending_restart ? ' · saved and active differ; restart needed' : '') +
       (key.environment_override ? ' · environment overrides saved value, including after restart' : '');
     const save = document.createElement('button'); save.type = 'submit'; save.textContent = key.saved_configured ? 'Replace saved value' : 'Save';
-    const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear saved value'; clear.disabled = !key.saved_configured;
+    const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear saved value'; clear.disabled = !key.saved_configured && !key.saved_unknown && !key.migration_pending;
     const feedback = document.createElement('p'); feedback.setAttribute('role', 'status');
     const change = async body => {
-      save.disabled = clear.disabled = true;
-      try { await api('/api/keys', 'POST', body); await refreshKeys(); }
-      catch (error) { feedback.textContent = error.message; save.disabled = false; clear.disabled = !key.saved_configured; }
+      if (!current()) {
+        if (note.isConnected) await refreshKeys(undefined, 'Session changed. Check the current values and try again.');
+        return;
+      }
+      if (keyWriteRevision === revision) return;
+      keyWriteRevision = revision;
+      // One response redraws the whole panel, including every other form.
+      for (const control of pane.querySelectorAll('form input, form button')) control.disabled = true;
+      let updated, message = '';
+      try {
+        updated = await api('/api/keys', 'POST', body);
+      } catch (error) {
+        if (!current()) return;
+        message = error.message;
+        try { updated = await api('/api/keys'); }
+        catch (refreshError) {
+          message += '\nCould not refresh credential status: ' + refreshError.message;
+          updated = {...response, keys: response.keys.map(row => row.name === key.name ? {
+            ...row, saved_unknown: true, migration_pending: false,
+            active_unknown: row.active_unknown || ['saved_store', 'saved_file', 'migration_pending'].includes(row.active_source)
+          } : row)};
+        }
+      } finally {
+        if (keyWriteRevision === revision) keyWriteRevision = undefined;
+        if (!current() && note.isConnected) await refreshKeys(undefined, 'Session changed during the update. Check the current values.');
+      }
+      if (current()) await refreshKeys(updated, message);
     };
     form.addEventListener('submit', event => {
       event.preventDefault(); const value = field.value; field.value = '';
@@ -2710,7 +2747,7 @@ const COMMAND_MAN = {
   '/agent status <run-id>': {detail:'Shows one run and its complete diff.'},
   '/agent stop [job-id]': {detail:'Asks the server to cancel a job. Without an id, it uses the job this page last watched. Work the job already spawned may survive; inspect the run before further writes.'},
   '/analytics': {detail:'Opens the Analytics dialog: tokens and cost, sessions and coding runs, filterable and paged.'},
-  '/api [set <KEY> <value>|clear <KEY>]': {detail:'Alone, shows the credential store and every key masked. set saves a value and clear removes it. Saved values load after a restart, except SERPAPI_API_KEY, which applies at once; an explicit environment variable always wins.', notes:['A secret typed here lands in chat history. The API Keys pane’s password fields do not.']},
+  '/api [set <KEY> <value>|clear <KEY>]': {detail:'Alone, shows the credential store and every key masked. set saves a value and clear removes it. SerpAPI, Tavily and Firecrawl use saved values on the next request. Other keys load at restart. An explicit environment variable always wins.', notes:['Prefer the API Keys pane. Its password fields keep secrets out of the chat input.']},
   '/browse <site> [site ...] <task>': {detail:'Runs one browser task with the local model (the /model use selection, else models.local_llm.model). The leading sites are the only origins it may reach; the rest of the line is the task. The first may be a bare domain (meaning https); give later ones as https:// URLs. A bare first word that looks like a file name (setup.py, README.md) is shown with its grant and runs only when you send the same line again. Administrator only, refused unless browser.enabled and auth.enabled are literal true, one task at a time, and stopped after browser.timeout_sec. It may click buttons and menus and choose select-box options; a link that opens a new tab replaces the page. It reads long pages in parts or by searching them. Page request details lists sites outside the task grant. Redirects to another origin need an explicit grant. Password fields, and every request that would send data (anything but GET), are handed back to you and listed after the answer. Pages cannot start web workers.', notes:['Page text is untrusted input to the model; the answer can be wrong.'], examples:['/browse https://docs.example.com find the install command']},
   '/clear': {detail:'Empties the visible transcript, drops staged reviews and stops chat continuation. Saved sessions are untouched.'},
   '/connectors': {detail:'Lists registered connectors with kind and auth. Registration is not readiness.'},
@@ -2967,9 +3004,9 @@ function renderHelp(topic = '', compact = false) {
 }
 
 function renderKeys(keys) {
-  sys(table(keys.map(k => [k.name, k.saved_configured ? k.saved_masked : '(unset)',
-    k.active_configured ? k.active_masked : '(unset)', k.active_source,
-    k.environment_override ? 'environment overrides saved value' : k.pending_restart ? 'restart pending' : '']),
+  sys(table(keys.map(k => [k.name, k.saved_unknown ? '(unknown)' : k.saved_configured ? k.saved_masked : '(unset)',
+    k.active_unknown ? '(unknown)' : k.active_configured ? k.active_masked : '(unset)', k.active_unknown ? 'unknown' : k.active_source,
+    k.environment_override ? 'environment overrides saved value' : k.migration_pending ? 'pending import' : k.saved_unknown || k.active_unknown ? 'status unknown' : k.pending_restart ? 'restart pending' : '']),
     ['key', 'saved', 'active', 'active source', 'state']));
 }
 
@@ -3862,22 +3899,34 @@ async function runSlash(line, webCommand) {
           // the operator quoted it.
           const secret = rest.slice(2).join(' ');
           const r = await api('/api/keys', 'POST', { keys: { [name]: secret } });
+          if (staleReview()) break;
           // POST /api/keys returns the destination as `path` (write_keys);
           // `env_file` is the GET-only spelling. Reading the wrong one here
           // printed "-> undefined" on every successful save.
           sys('saved: ' + r.written.join(', ') + '  ->  ' + r.path);
-          sys(r.restart_required === false ? 'Saved; it applies now (/web status shows the search provider). An explicit environment value still wins.'
+          const key = r.keys.find(k => k.name === name);
+          sys(key && (key.saved_unknown || key.active_unknown || key.migration_pending) ? 'Saved; current credential status is unknown. Check API Keys before relying on this value.'
+            : key?.environment_override ? 'Saved. The inherited environment still controls the active value, including after restart.'
+            : r.restart_required === false ? 'Saved; it applies now (/web status shows the search provider). An explicit environment value still wins.'
             : 'Saved credentials load after restart; explicit environment values override them. Harness metadata does not grant account access.');
           for (const warning of r.credential_warnings || []) sys(warning);
           await renderKeys(r.keys);
         } else if (rest[0] === 'clear' && rest[1]) {
-          const r = await api('/api/keys', 'POST', {clear: [rest[1].toUpperCase()]});
-          sys(r.restart_required === false ? 'Cleared saved value; it applies now. An explicit environment value still takes precedence.'
-            : 'Cleared saved value. Restart required; an explicit environment value still takes precedence.'); renderKeys(r.keys);
+          const name = rest[1].toUpperCase();
+          const r = await api('/api/keys', 'POST', {clear: [name]});
+          if (staleReview()) break;
+          const key = r.keys.find(k => k.name === name);
+          sys(key && (key.saved_unknown || key.active_unknown || key.migration_pending) ? 'Clear completed; current credential status is unknown. Check API Keys before relying on this change.'
+            : key?.environment_override ? 'Cleared the saved value. The inherited environment still controls the active value.'
+            : r.restart_required === false ? 'Cleared saved value; it applies now. An explicit environment value still takes precedence.'
+            : 'Cleared saved value. Restart required; an explicit environment value still takes precedence.');
+          for (const warning of r.credential_warnings || []) sys(warning);
+          renderKeys(r.keys);
         } else if (rest[0] === 'set' || rest[0] === 'clear') {
           sys('usage: /api set <KEY> <value> or /api clear <KEY>; prefer API Keys for secret entry');
         } else {
           const r = await api('/api/keys');
+          if (staleReview()) break;
           sys('credential store: ' + (r.store || r.env_file));
           for (const warning of r.credential_warnings || []) sys(warning);
           await renderKeys(r.keys);
@@ -4904,7 +4953,7 @@ async function runSlash(line, webCommand) {
         sys('unknown command: /' + cmd + ' — try /help');
     }
   } catch (e) {
-    showError(e);
+    if (cmd !== 'api' || !staleReview()) showError(e);
   }
 }
 

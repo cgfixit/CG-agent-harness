@@ -11,9 +11,9 @@ WKWebView and runs its bundled backend. Fresh admin setup: [first run](INSTALL.m
 ## Home and credentials
 
 [Home selection](INSTALL.md#home-and-optional-credentials) and
-[key rules](INSTALL.md#supported-managed-keys) are in Install. Config,
-credentials and run state outlive bundle replacement.
-Webview storage is private and a reopened app may need login.
+[key rules](INSTALL.md#supported-managed-keys) cover setup. Setup preserves pending imports.
+Config, credentials and runs survive bundle replacement.
+Private webview storage may require login on reopening.
 
 ## Ownership, ports and security boundaries
 

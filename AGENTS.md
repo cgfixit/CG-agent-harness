@@ -42,7 +42,7 @@ Read the feature's guide and `INVARIANTS.md` section first
 | PDF text | [PDF text](docs/CONSOLE.md#pdf-text): parsed only in `pdf-text-worker`; only textless, over-limit or malformed PDFs reach Firecrawl. |
 | `/browse` | [Browser use](docs/Browser-Use.md), [I6 edges](INVARIANTS.md#i6--process-isolation-between-the-console-and-the-agentic-pipeline): request-only origins; non-GET/HEAD held; every URL checked against the block list; takeover sends one held request (id, hash, `confirm`, `reason`). |
 | Firecrawl, research, jobs | [Fetch and research](docs/SECURE_RESEARCH.md#fetch-discovery-and-research), [job contract](INVARIANTS.md#a-detached-run-cannot-outlive-its-gates): Firecrawl is opt-in, same-URL. |
-| Provider keys | [Credential storage](docs/INSTALL.md#supported-managed-keys): an inherited environment value (even empty) wins. |
+| Provider keys | [Storage](docs/INSTALL.md#supported-managed-keys): inherited environment wins, even empty. |
 | Memory, notes | [Memory contract](docs/STRUCTURED_MEMORY.md#two-memory-systems): pinned notes, notes corpus and structured facts are distinct. |
 | Coding pipeline, jobs, `/loop` | [Pipeline](docs/CODING_PIPELINE.md), [jobs](docs/INSTALL.md#retained-jobs-and-runs), [loops](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation): retrieval and publication have separate gates. |
 | MCP, subprocesses | [MCP](docs/MCP.md), [lifetimes](docs/PROCESS_LIFECYCLE.md): process groups are not strict containment; the inbound gateway is read-only, owner-bound. |
@@ -119,13 +119,14 @@ Read the feature's guide and `INVARIANTS.md` section first
 
 ## Rule enforcers
 
-Enforce corrections highest-level; add rows.
+Add highest-level checks here.
 
 | Rule | Enforcer |
 |------|-------------|
 | Duplicated constants (never deduplicate), `/loop` limits | `duplicated_constants_still_agree` |
 | Async fns: no SQLite, file or hash work (`off_worker`) | `async_fns_leave_blocking_…` |
-| Assert messages print no secret-bearing value | `lint-diff.py` CG011 |
+| Secret-free assertion messages | `lint-diff.py` CG011 |
+| Verify credential writes/rollback | `update_verified` |
 | Recheck policy, authority after waits | `owner_permits` (copies fail); calling: prose |
 | Sandbox-gated tests run unskipped in `linux-bwrap` | `every_sandbox_gated_test_…` |
 

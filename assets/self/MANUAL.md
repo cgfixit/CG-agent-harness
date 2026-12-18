@@ -136,7 +136,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 - `/agent [help]`: Coding commands and approval: workflow
 - `/analytics`: Read session, spend and coding analytics.
-- `/api`, `/api set <KEY> <value>`, `/api clear <KEY>`: Manage a supported credential.
+- `/api`, `/api set <KEY> <value>`, `/api clear <KEY>`: Credentials. Unknown means unreadable.
 - `/browse <site> [site ...] <task>`, `/browse cancel`: Administrator browser task on the named sites only, stopped by `cancel`; **Page request details** lists others, and a redirect needs its exact…
 - `/clear`: Clear display, staged reviews and continuation.
 - `/connectors`: Connector catalog; activates nothing

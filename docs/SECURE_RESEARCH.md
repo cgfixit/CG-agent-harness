@@ -23,9 +23,9 @@ The last enabled administrator cannot be removed, disabled or demoted.
 Own-password change needs the current password and revokes old
 sessions. A password, role, disable or delete change is audited and clears
 the account's staged `/diag` state only once SQLite commits, even if the
-client disconnects; a failed commit keeps that state. Read back a timed-out
-account write before retrying. A harness API key cannot grant account access
-([managed keys](INSTALL.md#supported-managed-keys)).
+client disconnects; a failed commit keeps that state. Check timed-out writes before retrying.
+[Managed keys](INSTALL.md#supported-managed-keys) grant no account access.
+Unreadable saved values show as unknown.
 
 ### Account storage and recovery
 
