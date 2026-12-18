@@ -7,7 +7,7 @@ description: Read current CG-agent-harness architecture, operating rules, config
 
 Read the smallest current source set below before substantive work. `AGENTS.md`
 (always loaded) holds the truth order, traps and quality bar; this file maps
-tasks to sources and skills. It grants no push, merge or release authority.
+tasks to sources and skills and grants no push, merge or release authority.
 
 ## 1. Architecture map
 
@@ -18,7 +18,6 @@ tasks to sources and skills. It grants no push, merge or release authority.
 | Hidden children | `pdf-text-worker`, `browser`/`browser-verify`, `mcp-stdio-worker`, `desktop`: spawned by the server or shell, never typed |
 | Allowed writes | Home directory, or pipeline clones under `data/agentic/workspaces` |
 | Console asset | `assets/static/harness.html` (CSRF placeholders contractual) |
-| Sync vs detached agent | `/api/agent/run` and `/api/agent/jobs` both via `prepare_run` |
 
 This is **not** CyClaw: never grade it against CyClaw RAG, LangGraph I1–I5 or
 triple-gate topology.
@@ -33,17 +32,16 @@ triple-gate topology.
 | Clone jail / sandbox | `src/agentic/workspace.rs`, `src/agentic/executor/sandbox.rs`, `tests/agentic_foundations.rs` |
 | Config defaults / gates | `assets/config.default.yaml`, `shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed` |
 | Routes / console listing / roles | `src/server/routes/mod.rs` (`REGISTERED_PATHS`, `ROUTE_CAPS`), `src/common/authz.rs`, `views.rs` |
-| Install / local verify | `scripts/verify-local.sh`, `scripts/smoke-ollama.sh`, `README.md`, `docs/INSTALL.md`, `docs/MODELS.md` |
+| Install / local verify | `scripts/verify-local.sh`, `scripts/smoke-ollama.sh`, `docs/INSTALL.md`, `docs/MODELS.md` |
+| Provider keys, spend, cloud consent | `src/common/credential_store.rs` (`update_verified`), `src/server/env_keys.rs`, `src/llm/spend.rs`, `src/common/bounded_log.rs`, `src/server/routes/core.rs` |
 | Packaging / release | `scripts/package-release.sh`, `docs/RELEASING.md`, `docs/DESKTOP.md` |
-| Web search, fetch, research | `src/server/web_*.rs`, `chat_web.rs`, `docs/SECURE_RESEARCH.md`, `docs/WEB_DECISION_ROUTER.md` |
-| PDF text, `/browse`, takeover | `src/common/pdf_text.rs`, `src/common/browser_host.rs`, `src/server/browser_jobs.rs`, `browser/sidecar.mjs`, `docs/Browser-Use.md`, INVARIANTS.md "A detached run cannot outlive its gates" |
+| Web search, fetch, research, capture | `src/server/web_*.rs` (`web_observe.rs`, `web_capture.rs`), `chat_web.rs`, `docs/SECURE_RESEARCH.md`, `docs/WEB_DECISION_ROUTER.md` |
+| PDF text, `/browse` (read-only jobs, takeover, sidecar build check) | `src/common/pdf_text.rs`, `src/common/browser_host.rs`, `src/server/browser_jobs.rs`, `browser/sidecar.mjs`, `docs/Browser-Use.md` |
 | MCP (outbound client, inbound memory gateway) | `src/server/mcp*.rs`, `src/common/mcp*.rs`, `docs/MCP.md` |
 | Memory, notes, facts | `src/server/structured_memory*.rs`, `docs/STRUCTURED_MEMORY.md` |
 | Dependencies, telemetry | `docs/DEPENDENCIES.md`, both `deny.toml`, `browser/package-lock.json` |
 
 Any other feature: the "Changing / Read first" table in `AGENTS.md`.
-
-A core-path change (`AGENTS.md` intro) needs an invariant statement in the PR body.
 
 ## 3. Which skill to load
 
@@ -57,9 +55,10 @@ A core-path change (`AGENTS.md` intro) needs an invariant statement in the PR bo
 | `cgagentharness-config-guard` | Before merging `assets/config.default.yaml` changes; when asked to check config |
 | `verification-specialist` | Adversarial independent verify of a *supplied* change (try to break it; no project mutation) |
 | `cgagentharness-runtime-invariant-check` | Report-only walkthrough of the runtime invariants before pushing a core-path PR |
+| `verify-cg-agent-harness` | Linux/macOS proof of account sign-in, the loopback console, a web URL check and netconnect status from an empty home |
 | `dep-sync` | Fix (or, report-only, list) Cargo, toolchain, deny and CI drift against `origin/main` |
 | `run-cg-agent-harness`, `doc-sync`, `cgagentharness-otel-hardening` | Operator-only: ask the operator to run them |
 | `cgagentharness-optimize` | Focused improvement scans that may open a draft PR |
 
 `cgagentharness-verify` and `cgagentharness-release` exist only under
-`.codex/skills/`; Claude Code has no copy.
+`.codex/skills/`.

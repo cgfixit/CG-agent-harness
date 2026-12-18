@@ -73,7 +73,10 @@ module:
   (`src/shim`, `src/server/agent_policy.rs`)
 - **Clone jail** — landed-path judgment, symlink / `.git` name-equivalence
   (`src/agentic/workspace.rs`)
-- **Approval binding** — digest, modes, live tree, index, origin and approved commit
+- **Approval binding** — digest, modes, live tree, index, origin and approved commit;
+  an approve killed after `update-ref` completes only by approving again
+  (`prepare_approve_retry`) inside the shim write budget
+  (`decide_status_and_setup_budgets_exceed_child_bounds`)
 - **Policy revocation** — recheck disk at each mutation; confirm for run,
   approval, push and publication are separate intents
 

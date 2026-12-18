@@ -19,7 +19,8 @@ launch, Playwright, Chrome and the model separately. Check whether a blocked
 load failed the action or only the page request. The watcher retries
 network errors, 429 and 5xx within its retry limit. Reload or return to the
 originating session to resume a waiting job. Server restart loses the job record.
-Packaged apps need an absolute `browser.sidecar`.
+A packaged app runs its compiled-in sidecar from `<home>/browser` after
+`browser prepare`; a bundled file unlike the build is refused.
 
 ## Sandbox denial and listener races
 

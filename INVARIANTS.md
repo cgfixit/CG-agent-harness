@@ -58,7 +58,10 @@ Process edges; update this map when adding one.
 - **Browser child:** `/api/browser/run` runs hidden `cgagentharness browser run` through
   `shim::run_argv_with_env` (task and each origin one `--opt=value` element), which starts
   `node browser/sidecar.mjs`; that launches installed Chrome, sandbox on, on a temporary
-  profile. A timeout kills the tree. `browser-verify` is the separate PR-check session.
+  profile. The app runs its compiled-in sidecar from `<home>/browser` (filled by
+  `browser prepare`), never from the bundle; a bundled sidecar or lockfile that is
+  linked or differs from this build is refused before anything is staged
+  (`common::browser_host` tests). A timeout kills the tree. `browser-verify` is the separate PR-check session.
   `/api/browser/jobs` runs the same child with `--job` through
   `shim::run_argv_streaming`: the argv rules, environment, deadline, byte ceiling and
   tree kill are unchanged; the server also reads its stdout by line and holds its stdin.
@@ -613,7 +616,10 @@ Managed keys (`GROK_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPAGENT_API_KEY`,
 Inherited environment values, including empty, win.
 Legacy home `.env` migration removes only store-verified assignments;
 unknown/failed lines stay. Failures warn without values and leave keys unloaded.
-Settings save/clear use the store and fail closed when unavailable.
+Settings save/clear use the store and fail closed when unavailable. Each
+change is read back (`update_verified`); a failed read-back restores and
+re-verifies every prior value in reverse order, or reports `CleanupFailed`,
+never success.
 `security.allow_plaintext_key_file` ships false; only literal boolean `true`
 permits managed keys in `.env`; quoted `"true"` is off. Unix requires owner uid, 0600
 access and one link. Failures preserve destinations. Services
@@ -648,7 +654,10 @@ cannot strand the gate: cancelling
 (`POST /api/agent/jobs/{job_id}/cancel`) aborts the task, dropping guards and
 child (`kill_on_drop`). A job's terminal state is set exactly once
 (`JobStore::finish` is a no-op after cancellation), so a slow child cannot
-resurrect a job the operator killed.
+resurrect a job the operator killed. The job file
+(`data/agentic/console-jobs.json`), like the schedule store, needs a real 0700
+parent and a regular, unlinked file read `O_NOFOLLOW|O_NONBLOCK` under 16 MiB;
+a link or FIFO stops startup (`job_file_refuses_symlink_and_fifo`).
 
 - Locked by: `tests/shim_and_agent_routes.rs::cancelling_a_running_job_aborts_it_and_a_finish_after_cancel_does_not_resurrect_it`,
   `::a_job_holds_the_run_gate_so_a_concurrent_sync_run_is_busy`,
@@ -915,7 +924,9 @@ fail are audited (JSONL, never raises).
 Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL
 row to `$CGAGENTHARNESS_HOME/logs/spend.jsonl` (or home-relative `logging.spend_file`;
 absolute values and parent-directory components fall back to `logs/spend.jsonl`) through
-the existing audit spend sink. Rows store provider, model, source
+the existing audit spend sink, one write per row; after a torn record (no
+trailing newline) the next row starts on its own line. A busy ledger is
+waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store provider, model, source
 (`chat`/`loop`/`agentic`/`eval`), token counts, optional vendor ticks, and
 `usage_missing`. They never store prompt/query/content/messages, credentials, or
 `usd`. Dollars are derived at read time (`estimate_usd`): prefer Grok
@@ -942,6 +953,9 @@ inference. If a later MCP tool bills a cloud model, it must record
   `tests/spend_ledger.rs`.
 
 Cloud selection needs active keys and account/provider consent; restart resets local.
+A cloud turn's request-only refusals (forbidden attachments, then missing
+consent) run before it creates a session, takes the chat lease or preempts a
+suggestion (`tests/cloud_model_selection.rs`).
 Prediction precedes generation. Guarded `POST /api/spend/predict` takes only the
 explicit message/model and shares the generation/cancellation gate. Claude counts
 that body at its fixed count endpoint (`count_timeout_sec`, 4 MiB response cap);
