@@ -1721,6 +1721,8 @@ fn model_loop(
                 "could not check what the last action left for the operator: {err}"
             ));
         }
+    } else if stopped.is_none() {
+        stopped = Some(format!("browser turn limit reached ({max_turns})"));
     }
     Ok(json!({
         "finished": answer.is_some(),
@@ -5699,6 +5701,33 @@ mod tests {
         assert_eq!(ops, ["navigate", "click auto", "navigate"]);
     }
 
+    #[test]
+    fn exhausting_the_turn_limit_keeps_the_last_observation_without_an_extra_call() {
+        let origins = vec!["https://example.com".to_string()];
+        let mut session = Session::general(&origins).unwrap();
+        let mut page = ScriptedPage::default();
+        let mut turns = 0;
+        let mut chat = |_: &[Value]| {
+            turns += 1;
+            let call = if turns == 1 {
+                json!({"name":"navigate","arguments":{"url":"https://example.com/"}})
+            } else {
+                json!({"name":"observe","arguments":{}})
+            };
+            Ok(json!({"message":{"role":"assistant","tool_calls":[{"function":call}]}}))
+        };
+        let report = model_loop(&mut session, &mut page, &mut chat, &|_| None, "task", &origins, 2).unwrap();
+        assert_eq!(turns, 2);
+        assert_eq!(page.ops, ["navigate", "observe"]);
+        assert_eq!(page.drains, 0);
+        assert_eq!(report["model_calls_with_tools"], 2);
+        assert_eq!(report["finished"], false);
+        assert!(report["answer"].is_null());
+        assert_eq!(report["page_text"], "page");
+        assert_eq!(report["transcript"].as_array().unwrap().len(), 4);
+        assert_eq!(report["stopped"], "browser turn limit reached (2)");
+    }
+
     /// A model call that fails after the first turn stops the task with the
     /// steps already taken; a failed first call is still an error.
     #[test]
@@ -5792,7 +5821,8 @@ mod tests {
             };
             Ok(json!({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": call}]}}))
         };
-        let report = model_loop(&mut session, &mut page, &mut chat, &|_| None, "task", &origins, 6).unwrap();
+        // Finish on the last turn. A late hold or drain error still takes precedence.
+        let report = model_loop(&mut session, &mut page, &mut chat, &|_| None, "task", &origins, 3).unwrap();
         (report, page)
     }
 
