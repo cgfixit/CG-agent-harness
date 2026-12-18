@@ -2202,7 +2202,7 @@ fn serve_recording(routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, R
 /// another site.
 fn serve_recording_on(host: &str, routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, Received), String> {
     let listener = TcpListener::bind((host, 0)).map_err(|err| err.to_string())?;
-    let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+    let addr = listener.local_addr().map_err(|err| err.to_string())?;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     thread::spawn(move || {
@@ -2263,7 +2263,7 @@ fn serve_recording_on(host: &str, routes: Vec<(&'static str, Reply)>) -> Result<
             let _ = socket.write_all(response.as_bytes());
         }
     });
-    Ok((format!("http://{host}:{port}"), port, seen)) // DevSkim: ignore DS137138 because a loopback test fixture
+    Ok((format!("http://{addr}"), addr.port(), seen)) // DevSkim: ignore DS137138 because a loopback test fixture
 }
 
 /// The status line the sidecar proxy gives a request sent without this
@@ -3988,17 +3988,21 @@ fn guard_late_write_at_finish(
 /// frame says it is ready, and its button is listed, before it is clicked.
 /// The write is that button's own: started through a parent's `postMessage`,
 /// it left after the click had answered on CI, the page's own write by
-/// design. Linux only, like `guard_busy_renderer`:
-/// 127.0.0.2 is the other site.
+/// design. The second site uses IPv6 loopback on macOS, where 127.0.0.2
+/// needs an interface alias.
 fn guard_frame_renavigation(
     script: &Path,
     headless: bool,
     policy_file: &Path,
     lines: &mut Vec<String>,
 ) -> Result<(), String> {
-    if !cfg!(target_os = "linux") {
+    let cross_host = if cfg!(target_os = "macos") {
+        "::1"
+    } else if cfg!(target_os = "linux") {
+        "127.0.0.2"
+    } else {
         return Ok(());
-    }
+    };
     const FRAME: &str = "<p>FRAME</p><button onclick=\"fetch('/api/frame-save', \
         {method: 'POST', body: 'qty=1'}).catch(() => {})\">Frame save</button> \
         <script>parent.postMessage('ready', '*');</script>";
@@ -4008,7 +4012,7 @@ fn guard_frame_renavigation(
             ("/api/frame-save", Reply::Html(String::new())),
         ]
     };
-    let (cross, _, cross_seen) = serve_recording_on("127.0.0.2", frame_routes())?;
+    let (cross, _, cross_seen) = serve_recording_on(cross_host, frame_routes())?;
     let page = format!(
         r#"<p>FLIP</p><p id="state">frame loading</p><iframe id="f" src="{cross}/frame"></iframe>
 <button onclick="go('{cross}/frame')">Frame cross-site</button>
