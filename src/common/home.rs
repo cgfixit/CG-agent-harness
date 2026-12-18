@@ -368,7 +368,8 @@ impl HarnessSettings {
                     .to_owned(),
             ),
         };
-        // Retain existing choices and fail closed for absent or malformed legacy values.
+        // INVARIANTS (web policy): an absent or invalid legacy `web_enabled` stays
+        // off; operator decision 2026-12-18 keeps it out of the refusal above.
         s.web_enabled = value.get("web_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
         s.memory_enabled = bool_field("memory_enabled", true)?.unwrap_or(false);
         if let Some(p) = value.get("port") {
@@ -489,10 +490,14 @@ mod tests {
             (r#"{"selected_model":7}"#, "selected_model"),
             (r#"{"selected_model":null}"#, "selected_model"),
             (r#"{"selected_model_config":1}"#, "selected_model_config"),
+            (r#"{"port":8790.5}"#, "port"),
         ] {
             let err = load_err(text);
             assert_eq!(err.details["field"], field, "{text}");
             assert!(err.message.contains(field), "{text}");
+            // Details carry the field and path, never the refused value.
+            let keys: Vec<&String> = err.details.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["field", "path"], "{text}");
         }
         // Null reads as missing only where the default is off; web_enabled keeps
         // its documented fail-closed reading of malformed values.
@@ -504,5 +509,13 @@ mod tests {
         let s = HarnessSettings::load(&home).unwrap();
         assert!(!s.memory_enabled && !s.web_enabled && s.soul_enabled);
         assert_eq!((s.port, s.selected_model_config), (1024, None));
+        // A valid model value round-trips; unknown keys stay ignored.
+        std::fs::write(
+            home.settings_path(),
+            r#"{"selected_model_config":"previous","extra":1}"#,
+        )
+        .unwrap();
+        let s = HarnessSettings::load(&home).unwrap();
+        assert_eq!(s.selected_model_config.as_deref(), Some("previous"));
     }
 }
