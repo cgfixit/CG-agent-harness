@@ -29,6 +29,7 @@ const ctx = vm.createContext({$, input:$('chatInput'), document:{createElement:t
   calls.push([path,method]); return reply;
 }});
 vm.runInContext(html.slice(html.indexOf('function table('), html.indexOf('function renderToolsDiagram(')), ctx);
+vm.runInContext(html.slice(html.indexOf('function bareCommand('), html.indexOf('function historyLine(')), ctx);
 vm.runInContext(html.slice(html.indexOf('function spendSummaryView('), html.indexOf('/* End spend helpers. */')), ctx);
 vm.runInContext(html.slice(html.indexOf('/* Analytics:'), html.indexOf('/* End analytics. */')), ctx);
 await ctx.refreshAnalytics();
@@ -170,9 +171,10 @@ ctx.api = async (path, method, body) => {
 };
 await ctx.openAnalytics($('openAnalytics'));
 assert.deepEqual(calls.map(c => c[0]), ['/api/analytics/summary'], 'opening Analytics never counts the draft');
-$('chatInput').value = 'draft to estimate';
+const draft = '  draft to estimate\n\n  with indentation\n';
+$('chatInput').value = draft;
 let estimating = $('predictSpend').listeners.click();
-assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['/api/spend/predict','POST',{message:'draft to estimate'}]));
+assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['/api/spend/predict','POST',{message:draft}]));
 assert.equal($('predictSpend').disabled, true);
 estimate({model:'claude-fixture',usd:0.25,input_tokens:4,reserved_output_tokens:8,estimate_source:'vendor_count',max_usd_per_call:null,priced_as_of:'2026-09-20'});
 await estimating;

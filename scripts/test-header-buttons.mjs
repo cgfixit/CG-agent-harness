@@ -46,6 +46,7 @@ const context = vm.createContext({
   sessionSearchQuery:'', sessionSearchSeq:0,
   clearTimeout:timer => clearedTimers.push(timer), memoryRefreshTimer:null, memoryViewRevision:0, memoryRefreshBusy:false,
   clearTranscript() { transcriptClears++; }, stopLoop() {}, paintSessionTokens() {}, paintStyle() {}, input:node('input'),
+  setComposer(text) { context.input.value = text; },
   forgetBrowseJob(id) { browseJobForgets.push(id); }, resumeBrowseJob:async atLoad => { assert.equal(atLoad, true); browseJobResumes++; },
   netconnectRevision:0, currentSession:'fixture-session', sessionGoal:'fixture goal', loopAuto:false, retryAttachmentIds:null,
   promptHistory:{}, currentStyle:'off', currentStyleIssue:null,
