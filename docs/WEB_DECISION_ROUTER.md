@@ -5,7 +5,6 @@
 Loops inherit [goal web mode](CONSOLE.md#71-sessions-and-bounded-chat-continuation). Notes
 withhold search until outside sources are requested. Sources supply publication dates.
 Standalone [research](SECURE_RESEARCH.md#fetch-discovery-and-research) runs separately.
-[Chat observation](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) never changes routing.
 
 Revision comparisons retain dates plus requested issue dates, probabilities and original funder roles.
 Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context;
@@ -78,30 +77,37 @@ hour, in a `/loop` run once no fallback could differ. `web_fetch_fallback` audit
 
 ### Passage selection and loop carryover
 
-[Evidence selection](../src/server/chat_web/evidence.rs) uses focused BM25
-queries: at most three passages per read, two per page across pages, and
-receipts over whole passages. Markdown headings end dated-revision continuations.
+[Focused BM25](../src/server/chat_web/evidence.rs) selects up to three passages
+per read, two per page across pages. Receipts cover whole passages.
+Markdown headings end dated-revision continuations.
 Revision quotes may span adjacent passages of one snapshot in either order. Facts retain assigned evidence IDs, including affiliation pairs.
 Edition titles and URLs use source metadata; volume and issue may cite the full publisher citation; issuers cite the notice; affiliation evidence may add the same author’s corrected list and heading.
-Omitted `refresh` favors fresh goal cache, else reads refresh; `true`
-refreshes once per page per turn; `false` permits policy-checked reuse.
-[Offline capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) labels cache reuse `cached-passages` and goal context `restored-passages`.
+Omitted `refresh` permits reuse only after delivery within that loop.
+`true` refreshes once per URL per turn. `false` permits policy-checked reuse.
 
-A useful changed batch gets a digest of up to 1,024 tokens before the
-next decision; invalid digest JSON keeps valid passages and shows the failure.
-Quotes must match supplied passages except whitespace; one over 160 characters drops its
-claim. Quotes still need semantic review.
-Each run starts empty and keeps nine latest URL/hash references (three
-passage IDs each), sixteen queries and one validated packet. Restore checks permissions,
-age and hashes and maps citations to URLs. `web.carry_forward_sources` lists
+[Capture and observation](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation)
+distinguish `cached-passages` (reuse) and `restored-passages` (goal context).
+Neither requires fresh HTML. Google challenges can supply HTML without listings.
+Observation preserves routing. For successful calls, compare delivery
+`web_observation` hashes against fitted bytes by turn and channel. Missing scans
+leave coverage unknown. Time scans separately.
+
+Useful batch changes trigger a digest (maximum 1,024 tokens) before decisions.
+Invalid digest JSON preserves passages and reports failure. Quotes require semantic review
+and exact passage matches except whitespace. Quotes over 160 characters drop their claims.
+Runs start empty, retaining nine latest URL/hash references (three passage IDs each),
+sixteen queries and one validated packet. Restore validates permissions, age and
+hashes, mapping citations to URLs. `web.carry_forward_sources` lists
 permitted earlier URLs and queries from `web_sources`.
 
-Batches are validated before dispatch, bounds fail per call and overflow returns
-`WEB_TOOL_LIMIT`. Overflow or total failure withdraws tools, except opt-in typed selection
-can retry an overlong fetch focus: repeating it next round shortens the focus,
-rechecks authority and spends another read.
-Empty answers get one tools-off retry; loops keep passages across inference failures.
-After a successful read, `WEB_FINAL_EMPTY` can count toward loop failure limits; a counted loop uses its last turn for a complete answer with gaps. Per-call failures stay visible.
+Harness validates batches before dispatch. Bounds fail per call. Overflow
+(`WEB_TOOL_LIMIT`) or total failure withdraws tools. With opt-in typed selection,
+retrying an overlong fetch focus next round shortens it, rechecks permission
+and spends another read.
+Empty answers retry once without tools. Loops retain passages across inference
+failures. `WEB_FINAL_EMPTY` increments `tool_failures` despite successful reads.
+Recovery resets the streak, preserving per-call errors.
+Counted loops request answers identifying gaps on their last turn.
 `GOAL_DONE` reports unverified completion and, for opt-in publication revisions with retained passages,
 requests one tools-off synthesis within remaining limits.
 
