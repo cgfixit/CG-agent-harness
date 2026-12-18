@@ -615,9 +615,9 @@ impl CloudChat {
     }
 
     /// [`Self::record_cloud_spend`] for a reply: the ledger append waits up to
-    /// `logging.audit_lease_wait_ms` for a file lease and syncs the file, so it runs on the blocking pool. The
-    /// caller awaits the returned row, so it is in the ledger before the
-    /// reply returns.
+    /// `logging.audit_lease_wait_ms` for a file lease and syncs the file, so
+    /// it runs on the blocking pool. The caller awaits the returned row, so it
+    /// is in the ledger before the reply returns.
     fn start_cloud_spend(
         &self,
         config: &ProviderConfig,
