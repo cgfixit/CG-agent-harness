@@ -1818,7 +1818,7 @@ async fn run_inner(
             };
             let argv = tool_argv(name, args);
             // The URL or query as asked, for the session's web ledger (`web_ledger`).
-            let target = argv.first().cloned().unwrap_or_default();
+            let mut target = argv.first().cloned().unwrap_or_default();
             let mut call_args = tool_args_record(name, args);
             let mut selected = Vec::new();
             let mut fetched_page = None;
@@ -1965,6 +1965,19 @@ async fn run_inner(
                                     known,
                                     &state.audit,
                                     owner,
+                                    || {
+                                        check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                                        charge_attempt(
+                                            state,
+                                            owner,
+                                            run_id,
+                                            goal,
+                                            "web_fetch",
+                                            &mut turn_spend,
+                                            web,
+                                            loop_turn,
+                                        )
+                                    },
                                 )
                                 .await
                                 .inspect_err(|failure| {
@@ -1974,6 +1987,14 @@ async fn run_inner(
                                     }
                                 })
                                 .map(|(mut result, found, page)| {
+                                    // The ledger, citations and subsequent refreshes refer to
+                                    // the page actually read. Preserve the request in the result.
+                                    if result.get("redirected_from").is_some() {
+                                        target.clone_from(&page.url);
+                                        if refresh {
+                                            refreshed.insert(page.url.clone());
+                                        }
+                                    }
                                     selected = found;
                                     fetched_page = collect.then_some(page);
                                     if refresh {
