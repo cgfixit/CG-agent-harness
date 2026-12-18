@@ -1,6 +1,6 @@
 //! Versioned authoritative account storage. The owner process serializes writes;
 //! every mutation is committed before its in-memory snapshot becomes visible.
-use super::{authn, authz, AuthDb, SessionRow, UserRow};
+use super::{authn, authz, Action, AuthDb, SessionRow, UserRow};
 use crate::common::{
     atomic::write_atomic,
     errors::{HarnessError, Result},
@@ -170,8 +170,8 @@ PRAGMA user_version=1;";
 /// Version 3 narrows the role check to the current set: `auditor` replaces
 /// the retired `audit` and `portal_auditor` (#965). It is installed by the
 /// first commit that stores `auditor` on a version 1 or 2 home — including
-/// the load-time role migration — so a home without one stays on its version
-/// and an older binary can still open it. Older binaries refuse version 3.
+/// the load-time role migration — or before requiring receipts.
+/// Schema 4 uses these same roles, even on a home without an auditor.
 const USERS_V3: &str = "
 DROP TABLE users;
 CREATE TABLE users (
@@ -213,9 +213,9 @@ fn migrate_legacy_roles(db: &mut AuthDb) -> Vec<RoleMigration> {
 }
 
 /// Call with sessions and users already emptied: the drop then cascades nothing.
-fn widen_roles_if_needed(conn: &Connection, db: &AuthDb) -> rusqlite::Result<()> {
+fn widen_roles_if_needed(conn: &Connection, db: &AuthDb, require_receipts: bool) -> rusqlite::Result<()> {
     if matches!(schema_version(conn)?, 1 | 2)
-        && db.users.values().any(|u| authz::is_role(&u.role, authz::Role::Auditor))
+        && (require_receipts || db.users.values().any(|u| authz::is_role(&u.role, authz::Role::Auditor)))
     {
         conn.execute_batch(USERS_V3)?;
     }
@@ -258,13 +258,28 @@ fn insert(conn: &Connection, db: &AuthDb) -> rusqlite::Result<()> {
 /// sessions removed and their reports in the `role_migrations` outbox, all in
 /// one transaction.
 fn load(conn: &mut Connection) -> Result<AuthDb> {
-    if !matches!(schema_version(conn).map_err(sql)?, 1..=3)
+    let version = schema_version(conn).map_err(sql)?;
+    if !matches!(version, 1..=4)
         || conn
             .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
             .map_err(sql)?
             != "ok"
     {
         return Err(invalid("unsupported or corrupt account database"));
+    }
+    if version == 4 {
+        // Never silently recreate lost history on a receipt-enforcing store.
+        let rows: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (SELECT seq, change_id, changed_ts, actor_id, target_id, action,
+             old_role, old_disabled, new_role, new_disabled FROM account_receipts LIMIT ?1)",
+                [RECEIPT_LIMIT + 1],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if !(1..=RECEIPT_LIMIT).contains(&rows) {
+            return Err(invalid("missing or excessive account change receipts"));
+        }
     }
     let mut db = AuthDb::default();
     {
@@ -324,7 +339,7 @@ fn load(conn: &mut Connection) -> Result<AuthDb> {
         // foreign key before `persist` replaces the users table.
         let names: std::collections::BTreeSet<&str> = migrated.iter().map(|(_, name, _)| name.as_str()).collect();
         db.sessions.retain(|_, s| !names.contains(s.username.as_str()));
-        persist_with(conn, &db, &migrated)?;
+        persist_with(conn, &db, &migrated, None)?;
         return Ok(db);
     }
     validate(&db)?;
@@ -415,7 +430,7 @@ pub(super) fn open(legacy: &Path) -> Result<(Connection, AuthDb, bool)> {
     let mut conn = connect(staged.path())?;
     let tx = conn.transaction().map_err(sql)?;
     tx.execute_batch(SCHEMA).map_err(sql)?;
-    widen_roles_if_needed(&tx, &db).map_err(sql)?;
+    widen_roles_if_needed(&tx, &db, false).map_err(sql)?;
     insert(&tx, &db).map_err(sql)?;
     record_migrations(&tx, &migrated).map_err(sql)?;
     tx.commit().map_err(sql)?;
@@ -429,12 +444,93 @@ pub(super) fn open(legacy: &Path) -> Result<(Connection, AuthDb, bool)> {
     Ok((connect(&path)?, db, fresh))
 }
 
-pub(super) fn persist(conn: &mut Connection, db: &AuthDb) -> Result<()> {
-    persist_with(conn, db, &[])
+/// A bounded local history, independent of the asynchronous JSONL writer.
+/// No names, hashes, credentials, sessions or free text. No foreign keys to
+/// users: receipts must survive deletion and a same-name replacement.
+pub(super) struct Receipt<'a> {
+    pub id: &'a str,
+    pub timestamp: f64,
+    pub actor_id: Option<&'a str>,
+    pub target_id: &'a str,
+    pub action: Action,
+    pub before: Option<(&'a str, bool)>,
+    pub after: Option<(&'a str, bool)>,
 }
 
-/// [`persist`], plus the outbox rows for `migrated` in the same transaction.
-fn persist_with(conn: &mut Connection, db: &AuthDb, migrated: &[RoleMigration]) -> Result<()> {
+// Fixed-size fields keep the history well inside the 16 MiB store cap.
+// Sequence order survives a clock adjustment. No receipt work on session touches.
+const RECEIPT_LIMIT: i64 = 4096;
+
+fn record_receipt(conn: &Connection, receipt: Receipt<'_>) -> Result<()> {
+    if schema_version(conn).map_err(sql)? < 4 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS account_receipts (
+             seq INTEGER PRIMARY KEY CHECK(seq>0),
+             change_id TEXT UNIQUE NOT NULL CHECK(length(change_id)=32),
+             changed_ts REAL NOT NULL CHECK(changed_ts>=0 AND changed_ts<1e12),
+             actor_id TEXT CHECK(length(actor_id)=32), target_id TEXT NOT NULL CHECK(length(target_id)=32),
+             action TEXT NOT NULL CHECK(action IN('create','delete','role','disable','enable','password_change','password_reset')),
+             old_role TEXT, old_disabled INTEGER CHECK(old_disabled IN(0,1)),
+             new_role TEXT, new_disabled INTEGER CHECK(new_disabled IN(0,1)),
+             CHECK((old_role IS NULL)=(action='create') AND (old_disabled IS NULL)=(action='create')),
+             CHECK((new_role IS NULL)=(action='delete') AND (new_disabled IS NULL)=(action='delete'))
+            ) STRICT;",
+        ).map_err(sql)?;
+        // A portal actor makes this the downgrade boundary. Local store
+        // helpers can seed accounts without a portal session.
+        if receipt.actor_id.is_some() {
+            conn.execute_batch("PRAGMA user_version=4;").map_err(sql)?;
+        }
+    }
+    let action = match receipt.action {
+        Action::Create => "create",
+        Action::Delete => "delete",
+        Action::Role => "role",
+        Action::Disabled => {
+            if receipt.after.is_some_and(|(_, disabled)| disabled) {
+                "disable"
+            } else {
+                "enable"
+            }
+        }
+        Action::Reset => "password_reset",
+        Action::Password => "password_change",
+    };
+    let seq: i64 = conn
+        .query_row(
+            "INSERT INTO account_receipts
+         (change_id, changed_ts, actor_id, target_id, action, old_role, old_disabled, new_role, new_disabled)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) RETURNING seq",
+            params![
+                receipt.id,
+                receipt.timestamp,
+                receipt.actor_id,
+                receipt.target_id,
+                action,
+                receipt.before.map(|s| s.0),
+                receipt.before.map(|s| s.1),
+                receipt.after.map(|s| s.0),
+                receipt.after.map(|s| s.1)
+            ],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    conn.execute("DELETE FROM account_receipts WHERE seq<=?1", [seq - RECEIPT_LIMIT])
+        .map_err(sql)?;
+    Ok(())
+}
+
+pub(super) fn persist(conn: &mut Connection, db: &AuthDb, receipt: Option<Receipt<'_>>) -> Result<()> {
+    persist_with(conn, db, &[], receipt)
+}
+
+/// Migration reports and account receipts commit with the changes they describe.
+fn persist_with(
+    conn: &mut Connection,
+    db: &AuthDb,
+    migrated: &[RoleMigration],
+    receipt: Option<Receipt<'_>>,
+) -> Result<()> {
     validate(db)?;
     // ponytail: at most MAX_USERS users / MAX_LIVE_SESSIONS sessions, one transaction per mutation.
     // Use row-level updates if measured local account traffic warrants it.
@@ -443,9 +539,13 @@ fn persist_with(conn: &mut Connection, db: &AuthDb, migrated: &[RoleMigration]) 
         .map_err(sql)?;
     tx.execute_batch("DELETE FROM sessions; DELETE FROM users;")
         .map_err(sql)?;
-    widen_roles_if_needed(&tx, db).map_err(sql)?;
+    let require_receipts = receipt.as_ref().is_some_and(|r| r.actor_id.is_some());
+    widen_roles_if_needed(&tx, db, require_receipts).map_err(sql)?;
     insert(&tx, db).map_err(sql)?;
     record_migrations(&tx, migrated).map_err(sql)?;
+    if let Some(receipt) = receipt {
+        record_receipt(&tx, receipt)?;
+    }
     tx.commit().map_err(sql)
 }
 
@@ -583,6 +683,89 @@ mod tests {
         auth_store::{AuthManager, BOOTSTRAP_USERNAME},
         config::AppConfig,
     };
+
+    #[test]
+    fn portal_change_upgrades_once_and_requires_receipts_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.db");
+        let cfg = AppConfig::from_str("{}", &dir.path().join("config.yaml")).unwrap();
+        let auth = AuthManager::open(&path, &cfg).unwrap();
+        let database = path.with_extension("sqlite3");
+        let db = connect(&database).unwrap();
+        let password = crate::common::random_hex(24);
+        let admin = auth.get_user(BOOTSTRAP_USERNAME).unwrap();
+        let setup = std::fs::read_to_string(dir.path().join(authn::SETUP_CODE_FILE)).unwrap();
+        let op = super::super::AccountChange::requested(&admin, Some(&admin));
+        assert_eq!(schema_version(&db).unwrap(), 1);
+        assert!(auth
+            .change_password_as(BOOTSTRAP_USERNAME, "incorrect", &password, &op)
+            .is_err());
+        assert_eq!(schema_version(&db).unwrap(), 1);
+        // Fail the first receipt's CHECK after the schema and user writes.
+        // A refused upgrade must leave the old store and setup code usable.
+        let mut invalid = super::super::AccountChange::requested(&admin, Some(&admin));
+        invalid.id.clear();
+        assert!(auth
+            .change_password_as(BOOTSTRAP_USERNAME, setup.trim(), &password, &invalid)
+            .is_err());
+        assert_eq!(schema_version(&db).unwrap(), 1);
+        assert!(!db.table_exists(None, "account_receipts").unwrap());
+        drop(auth);
+        let auth = AuthManager::open(&path, &cfg).unwrap();
+        auth.change_password_as(BOOTSTRAP_USERNAME, setup.trim(), &password, &op)
+            .unwrap();
+        assert_eq!(schema_version(&db).unwrap(), 4);
+        drop(auth);
+        let auth = AuthManager::open(&path, &cfg).unwrap();
+        auth.create_user("reader", &password, "auditor").unwrap();
+        assert_eq!(schema_version(&db).unwrap(), 4);
+        db.execute_batch("DROP TABLE account_receipts").unwrap();
+        assert!(auth.delete_user("reader").is_err());
+        assert!(auth.get_user("reader").is_some());
+        drop(auth);
+        assert!(AuthManager::open(&path, &cfg).is_err());
+    }
+
+    #[test]
+    fn account_receipts_are_bounded_and_survive_deletion_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("auth.db");
+        let cfg = AppConfig::from_str("{}", &dir.path().join("config.yaml")).unwrap();
+        let auth = AuthManager::open(&legacy, &cfg).unwrap();
+        let db = Connection::open(legacy.with_extension("sqlite3")).unwrap();
+        let password = crate::common::random_hex(24);
+        auth.create_user("reader", &password, "operator").unwrap();
+        let id = auth.get_user("reader").unwrap().user_id;
+        // Fill up to the boundary without hashing or rewriting users in a loop.
+        db.execute(
+            "WITH RECURSIVE rows(k) AS (SELECT 2 UNION ALL SELECT k+1 FROM rows WHERE k<?1)
+             INSERT INTO account_receipts (change_id,changed_ts,target_id,action,new_role,new_disabled)
+             SELECT printf('%032x', k),1,?2,'create','operator',0 FROM rows",
+            params![RECEIPT_LIMIT, id],
+        )
+        .unwrap();
+        auth.delete_user("reader").unwrap();
+        drop(auth);
+        drop(db);
+        let auth = AuthManager::open(&legacy, &cfg).unwrap();
+        assert!(auth.get_user("reader").is_none());
+        let db = Connection::open(legacy.with_extension("sqlite3")).unwrap();
+        let bounds: (i64, i64, i64) = db
+            .query_row("SELECT count(*),min(seq),max(seq) FROM account_receipts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(bounds, (RECEIPT_LIMIT, 2, RECEIPT_LIMIT + 1));
+        let deleted: bool = db
+            .query_row(
+                "SELECT target_id=?1 AND action='delete' AND new_role IS NULL AND old_role='operator'
+             FROM account_receipts ORDER BY seq DESC LIMIT 1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(deleted);
+    }
 
     /// A malformed or excess sign-in failure row refuses the store rather
     /// than drop a remembered lockout.

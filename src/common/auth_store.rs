@@ -102,6 +102,46 @@ pub struct UserSummary {
     pub must_change_password: bool,
 }
 
+/// A private correlation ID for the request, its SQLite receipt and its
+/// outcome. A portal operation binds the identities observed before waiting.
+pub(crate) struct AccountChange<'a> {
+    id: String,
+    actor: Option<&'a UserSummary>,
+    target_id: Option<&'a str>,
+}
+
+impl<'a> AccountChange<'a> {
+    fn local() -> Self {
+        Self {
+            id: crate::common::random_hex(16),
+            actor: None,
+            target_id: None,
+        }
+    }
+
+    pub(crate) fn requested(actor: &'a UserSummary, target: Option<&'a UserSummary>) -> Self {
+        Self {
+            actor: Some(actor),
+            target_id: target.map(|user| user.user_id.as_str()),
+            ..Self::local()
+        }
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Create,
+    Delete,
+    Role,
+    Disabled,
+    Reset,
+    Password,
+}
+
 /// Why an account no longer permits work that began under it. The one
 /// vocabulary for the mid-turn and per-occurrence rechecks, so each caller maps
 /// it to its own error code and none restates the conditions.
@@ -346,7 +386,7 @@ impl AuthManager {
                     u.locked_until_ts = None;
                 }
                 revoke_sessions_for(&mut rotated, BOOTSTRAP_USERNAME);
-                sqlite::persist(&mut connection, &rotated)?;
+                sqlite::persist(&mut connection, &rotated, None)?;
                 db = rotated;
             }
         }
@@ -422,9 +462,55 @@ impl AuthManager {
 
     /// Commits `db`, then makes it visible: committed before visible.
     fn persist(&self, conn: &mut rusqlite::Connection, db: AuthDb) -> Result<()> {
-        sqlite::persist(conn, &db)?;
-        *self.committed.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(db);
+        sqlite::persist(conn, &db, None)?;
+        self.publish(db);
         Ok(())
+    }
+
+    /// The writer guard from begin() still protects the before image. Check
+    /// identities and authority against that image, even for a self-demotion.
+    fn persist_change(
+        &self,
+        conn: &mut rusqlite::Connection,
+        db: AuthDb,
+        username: &str,
+        action: Action,
+        change: &AccountChange<'_>,
+    ) -> Result<()> {
+        let before = self.snapshot();
+        let old = before.users.get(username);
+        let new = db.users.get(username);
+        let target = old.or(new).ok_or_else(|| HarnessError::auth_user_not_found(username))?;
+        if let Some(actor) = change.actor {
+            if change.target_id != old.map(|row| row.user_id.as_str()) {
+                return Err(HarnessError::auth_user_not_found(username));
+            }
+            let allowed = if action == Action::Password {
+                // The forced setup-password change is allowed before full access.
+                actor.user_id == target.user_id
+            } else {
+                self.owner_permits(&actor.user_id, authz::Capability::ManageAccounts)
+            };
+            if !allowed {
+                return Err(HarnessError::new("AUTH_PERMISSION_DENIED", "denied"));
+            }
+        }
+        let receipt = sqlite::Receipt {
+            id: change.id(),
+            timestamp: self.now(),
+            actor_id: change.actor.map(|user| user.user_id.as_str()),
+            target_id: &target.user_id,
+            action,
+            before: old.map(|u| (u.role.as_str(), u.disabled)),
+            after: new.map(|u| (u.role.as_str(), u.disabled)),
+        };
+        sqlite::persist(conn, &db, Some(receipt))?;
+        self.publish(db);
+        Ok(())
+    }
+
+    fn publish(&self, db: AuthDb) {
+        *self.committed.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(db);
     }
 
     /// The stored account, copied out so a password can be checked against it
@@ -510,6 +596,17 @@ impl AuthManager {
     }
 
     pub fn create_user(&self, username: &str, password: &str, role: &str) -> Result<String> {
+        self.create_user_as(username, password, role, &AccountChange::local())
+            .map(|u| u.username)
+    }
+
+    pub(crate) fn create_user_as(
+        &self,
+        username: &str,
+        password: &str,
+        role: &str,
+        change: &AccountChange<'_>,
+    ) -> Result<UserSummary> {
         let canonical = authn::validate_username(username)?;
         let canonical_role = authn::validate_role(role)?;
         let record = authn::hash_password(password)?;
@@ -534,8 +631,9 @@ impl AuthManager {
                 role: canonical_role,
             },
         );
-        self.persist(&mut conn, db)?;
-        Ok(canonical)
+        let created = Self::summary(&canonical, &db.users[&canonical]);
+        self.persist_change(&mut conn, db, &canonical, Action::Create, change)?;
+        Ok(created)
     }
 
     pub fn get_user(&self, username: &str) -> Option<UserSummary> {
@@ -612,6 +710,10 @@ impl AuthManager {
     }
 
     pub fn set_role(&self, username: &str, role: &str) -> Result<()> {
+        self.set_role_as(username, role, &AccountChange::local())
+    }
+
+    pub(crate) fn set_role_as(&self, username: &str, role: &str, change: &AccountChange<'_>) -> Result<()> {
         let canonical = Self::canonical(username);
         let canonical_role = authn::validate_role(role)?;
         let (mut conn, mut db) = self.begin();
@@ -625,10 +727,14 @@ impl AuthManager {
             u.role = canonical_role;
         }
         revoke_sessions_for(&mut db, &canonical);
-        self.persist(&mut conn, db)
+        self.persist_change(&mut conn, db, &canonical, Action::Role, change)
     }
 
     pub fn delete_user(&self, username: &str) -> Result<()> {
+        self.delete_user_as(username, &AccountChange::local())
+    }
+
+    pub(crate) fn delete_user_as(&self, username: &str, change: &AccountChange<'_>) -> Result<()> {
         let canonical = Self::canonical(username);
         let (mut conn, mut db) = self.begin();
         if !db.users.contains_key(&canonical) {
@@ -640,10 +746,10 @@ impl AuthManager {
         db.users.remove(&canonical);
         db.sessions.retain(|_, row| row.username != canonical);
         *db.revocations.entry(canonical.clone()).or_default() += 1;
-        self.persist(&mut conn, db)
+        self.persist_change(&mut conn, db, &canonical, Action::Delete, change)
     }
 
-    fn set_disabled(&self, username: &str, disabled: bool) -> Result<()> {
+    pub(crate) fn set_disabled_as(&self, username: &str, disabled: bool, change: &AccountChange<'_>) -> Result<()> {
         let canonical = Self::canonical(username);
         let (mut conn, mut db) = self.begin();
         if !db.users.contains_key(&canonical) {
@@ -663,11 +769,11 @@ impl AuthManager {
         if disabled {
             revoke_sessions_for(&mut db, &canonical);
         }
-        self.persist(&mut conn, db)
+        self.persist_change(&mut conn, db, &canonical, Action::Disabled, change)
     }
 
     pub fn disable_user(&self, username: &str) -> Result<()> {
-        self.set_disabled(username, true)
+        self.set_disabled_as(username, true, &AccountChange::local())
     }
 
     /// The account stays present and must set a new password before automation runs.
@@ -686,10 +792,14 @@ impl AuthManager {
     }
 
     pub fn enable_user(&self, username: &str) -> Result<()> {
-        self.set_disabled(username, false)
+        self.set_disabled_as(username, false, &AccountChange::local())
     }
 
     pub fn set_password(&self, username: &str, password: &str) -> Result<()> {
+        self.set_password_as(username, password, &AccountChange::local())
+    }
+
+    pub(crate) fn set_password_as(&self, username: &str, password: &str, change: &AccountChange<'_>) -> Result<()> {
         let canonical = Self::canonical(username);
         let record = authn::hash_password(password)?;
         let (mut conn, mut db) = self.begin();
@@ -701,13 +811,23 @@ impl AuthManager {
         u.failed_count = 0;
         u.locked_until_ts = None;
         revoke_sessions_for(&mut db, &canonical);
-        self.persist(&mut conn, db)?;
+        self.persist_change(&mut conn, db, &canonical, Action::Reset, change)?;
         self.forget_setup_code(&canonical);
         Ok(())
     }
 
     pub fn change_password(&self, username: &str, current: &str, password: &str) -> Result<LoginResult> {
-        self.change_password_with(username, current, password, authn::verify_password)
+        self.change_password_as(username, current, password, &AccountChange::local())
+    }
+
+    pub(crate) fn change_password_as(
+        &self,
+        username: &str,
+        current: &str,
+        password: &str,
+        change: &AccountChange<'_>,
+    ) -> Result<LoginResult> {
+        self.change_password_with(username, current, password, change, authn::verify_password)
     }
 
     /// `change_password` with the check of the current password supplied. The
@@ -723,6 +843,7 @@ impl AuthManager {
         username: &str,
         current: &str,
         password: &str,
+        change: &AccountChange<'_>,
         verify: impl Fn(&str, &str) -> (bool, bool),
     ) -> Result<LoginResult> {
         let canonical = Self::canonical(username);
@@ -731,6 +852,9 @@ impl AuthManager {
         let checked = self.user_row(&canonical).ok_or_else(HarnessError::auth_login_failed)?;
         if authn::is_locked(checked.locked_until_ts, now) {
             return Err(Self::locked(&checked, now, &canonical));
+        }
+        if change.target_id.is_some_and(|id| id != checked.user_id) {
+            return Err(HarnessError::auth_login_failed());
         }
         let current = Self::credential(&canonical, &checked, current);
         // One check on every path, a disabled account's included, as at sign-in.
@@ -776,7 +900,7 @@ impl AuthManager {
         user.locked_until_ts = None;
         revoke_sessions_for(&mut db, &canonical);
         let result = self.create_session(&mut db, &canonical, now)?;
-        self.persist(&mut conn, db)?;
+        self.persist_change(&mut conn, db, &canonical, Action::Password, change)?;
         self.forget_setup_code(&canonical);
         Ok(result)
     }
@@ -1218,6 +1342,41 @@ mod tests {
         (dir, auth)
     }
 
+    #[test]
+    fn account_change_rechecks_target_identity_and_actor_before_commit() {
+        let (_dir, auth) = store();
+        let password = crate::common::random_hex(24);
+        auth.create_user("boss", &password, "admin").unwrap();
+        auth.create_user("reader", &password, "operator").unwrap();
+        let actor = auth.get_user("boss").unwrap();
+        let first = auth.get_user("reader").unwrap();
+        let stale = AccountChange::requested(&actor, Some(&first));
+        auth.delete_user("reader").unwrap();
+        auth.create_user("reader", &password, "operator").unwrap();
+        assert_eq!(
+            auth.delete_user_as("reader", &stale).unwrap_err().code,
+            "AUTH_USER_NOT_FOUND"
+        );
+        let replacement = auth.get_user("reader").unwrap();
+        assert!(replacement.user_id != first.user_id);
+        let pending = AccountChange::requested(&actor, Some(&replacement));
+        auth.set_role("boss", "operator").unwrap();
+        assert_eq!(
+            auth.set_disabled_as("reader", true, &pending).unwrap_err().code,
+            "AUTH_PERMISSION_DENIED"
+        );
+        assert!(!auth.get_user("reader").unwrap().disabled);
+        let conn = auth.writer.lock().unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM account_receipts WHERE change_id IN (?1,?2)",
+                [stale.id(), pending.id()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
     /// Admission stops exactly at each cap, before any write. The snapshot is
     /// filled directly: one scrypt hash, not one per account.
     #[test]
@@ -1463,13 +1622,16 @@ mod tests {
             assert_eq!(checks.replace(0), 1, "{name}");
         }
         for (name, typed) in [("alice", &wrong), ("gone", &password)] {
-            let error = auth.change_password_with(name, typed, &next, unlocked).unwrap_err();
+            let error = auth
+                .change_password_with(name, typed, &next, &AccountChange::local(), unlocked)
+                .unwrap_err();
             assert_eq!(error.code, "AUTH_LOGIN_FAILED", "password change for {name}");
             assert_eq!(checks.replace(0), 1, "password change for {name}");
         }
         auth.login_with("alice", &password, unlocked).unwrap();
         assert_eq!(checks.replace(0), 1, "sign-in");
-        auth.change_password_with("alice", &password, &next, unlocked).unwrap();
+        auth.change_password_with("alice", &password, &next, &AccountChange::local(), unlocked)
+            .unwrap();
         assert_eq!(checks.replace(0), 1, "password change");
     }
 
@@ -1544,7 +1706,9 @@ mod tests {
 
         // A password change whose current password was reset meanwhile.
         let reset = check_then(|| auth.set_password("alice", &third).unwrap());
-        let error = auth.change_password_with("alice", &next, &password, reset).unwrap_err();
+        let error = auth
+            .change_password_with("alice", &next, &password, &AccountChange::local(), reset)
+            .unwrap_err();
         assert_eq!(error.code, "AUTH_LOGIN_FAILED");
         assert_eq!(live_sessions(&auth, "alice"), 0);
         auth.login("alice", &third).expect("the reset password stands");
@@ -1631,7 +1795,7 @@ mod tests {
             authn::verify_password(password, record)
         };
         let error = auth
-            .change_password_with("alice", &next, &password, counted)
+            .change_password_with("alice", &next, &password, &AccountChange::local(), counted)
             .unwrap_err();
         assert_eq!(error.code, "AUTH_ACCOUNT_LOCKED");
         let error = auth.login_with("alice", &next, counted).unwrap_err();
@@ -1653,7 +1817,13 @@ mod tests {
             auth.login("bob", &wrong).unwrap_err();
         };
         let error = auth
-            .change_password_with("bob", &password, &next, check_then(another_failure))
+            .change_password_with(
+                "bob",
+                &password,
+                &next,
+                &AccountChange::local(),
+                check_then(another_failure),
+            )
             .unwrap_err();
         assert_eq!(error.code, "AUTH_ACCOUNT_LOCKED");
         assert_eq!(live_sessions(&auth, "bob"), 0);
@@ -1671,7 +1841,13 @@ mod tests {
             auth.login("carol", &wrong).unwrap_err();
         };
         let error = auth
-            .change_password_with("carol", &password, &password, check_then(another_failure))
+            .change_password_with(
+                "carol",
+                &password,
+                &password,
+                &AccountChange::local(),
+                check_then(another_failure),
+            )
             .unwrap_err();
         assert_eq!(error.code, "AUTH_ACCOUNT_LOCKED");
     }
