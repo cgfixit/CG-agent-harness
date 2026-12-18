@@ -28,6 +28,7 @@ const context = vm.createContext({
   pendingAgentRun:null, shownAgentDiffs:new Map(), reviewedSoulProposal:null,
   currentSession:'fixture-session', sessionGoal:'fixture goal', promptHistory:{},
   sessionSearchQuery:'private transcript query', sessionSearchSeq:7,
+  setComposer(text){context.input.value=text;},
   input:node('input'), loopAuto:false, retryAttachmentIds:null, stopLoop(){}, paintGoalLoop(){}, resetScheduleReview(){++scheduleClears;}, resetNotificationView(){++notificationClears;},
   currentStyle:'off', currentStyleIssue:null, inflightChat:null, sendBtn:{disabled:false},
   isLoopStopCommand:()=>false, AGENT_CLI_TIMEOUT_MS:100, AGENT_STATUS_TIMEOUT_MS:100, AGENT_WRITE_TIMEOUT_MS:100, sys:text=>messages.push(text), table:rows=>JSON.stringify(rows),

@@ -572,7 +572,7 @@ pub async fn clear_attachment_pins(
     .await
 }
 
-/// Saves one submitted composer line for ArrowUp recall in this session,
+/// Saves one submitted prompt for ArrowUp recall in this session,
 /// whatever happened to it. `/api` values and URL userinfo are dropped here as
 /// well as in the console (`sessions::redacted_prompt`).
 pub async fn record_prompt(
@@ -597,7 +597,7 @@ pub async fn record_prompt(
         state
             .store
             .for_owner(&owner)
-            .record_prompt(&session_id, req.text.trim())
+            .record_prompt(&session_id, &req.text)
             .map_err(|e| ApiError::from_err(session_status(&e), &e))
     })
     .await?;

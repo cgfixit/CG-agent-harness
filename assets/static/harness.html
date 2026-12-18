@@ -432,9 +432,16 @@
   #input {
     flex: 1; background: var(--bg-input); border: 1px solid var(--border);
     border-radius: 8px; color: var(--text-primary); padding: 9px 12px;
-    font-family: var(--mono); font-size: var(--fs-body); outline: none;
+    font-family: var(--mono); font-size: var(--fs-body); line-height: 1.5; outline: none;
+    field-sizing: content; min-width: 0; max-height: clamp(3rem, 25vh, 12rem); resize: none;
   }
+  #input::placeholder { white-space: nowrap; text-overflow: ellipsis; }
   #input:focus { border-color: var(--border-focus); }
+  #input[aria-invalid="true"] { border-color: var(--accent-red); }
+  #inputLimit:not(:empty) {
+    padding: 0 16px 8px; color: var(--accent-amber); background: var(--bg-secondary);
+    font-size: var(--fs-small); flex-shrink: 0;
+  }
   #send {
     background: var(--accent-amber); color: #000; border: none; border-radius: 8px;
     padding: 9px 18px; font-family: var(--mono); font-size: var(--fs-small); font-weight: 700;
@@ -611,15 +618,15 @@ dialog p { margin-bottom:12px; }
     .sidebar.memory-review { width: 100%; }
     .header { gap: 8px; padding: 8px 12px; }
     .header-right { width: 100%; margin-left: 0; gap: 8px; }
-    .main { flex-direction: column; }
+    .main { flex-direction: column; overflow-y: auto; }
     .sidebar {
-      width: auto; max-height: 38vh;
+      width: auto; max-height: 38vh; min-height: 6rem; flex-shrink: 1;
       border-right: none; border-bottom: 1px solid var(--border);
     }
-    /* A column flex item defaults to min-height:auto and would refuse to
-       shrink below the stream's content height. */
-    .console { min-height: 0; }
-    .stream { padding: 12px; }
+    /* Reserve space for the editor and feedback even when the sidebar stacks. */
+    .console { flex: 1 0 auto; }
+    .stream { flex: 1 1 0px; min-height: 4rem; padding: 12px; }
+    #input { max-height: clamp(3rem, 50dvh - 15rem, 12rem); }
     .inputbar, .statusbar { padding-left: 12px; padding-right: 12px; }
     .statusbar { flex-wrap: wrap; gap: 8px 12px; }
     .statusbar .spacer { display: none; }
@@ -731,9 +738,9 @@ dialog p { margin-bottom:12px; }
       <div class="inputbar">
         <span class="prompt-sym" aria-hidden="true">❯</span>
         <label class="visually-hidden" for="input">Message the agent, or type a slash command</label>
-        <input id="input" autocomplete="off" spellcheck="false"
-               title="Up/Down: recall the last 50 saved prompts in this session; Down restores your draft"
-               placeholder="message the agent, or /help for commands (↑/↓ history)" />
+        <textarea id="input" rows="1" autocomplete="off" spellcheck="false" aria-describedby="inputLimit"
+                  title="Enter sends. Shift+Enter adds a line. Up and Down at the edges recall your last 50 prompts and restore your draft."
+                  placeholder="Message or /help · Shift+Enter adds a line"></textarea>
         <input id="attach" type="file" multiple accept=".txt,.md,.json,.csv,.log,.docx,.pdf" hidden
                title="attach up to 3 text, DOCX or PDF files (15 MB each) for local chat only; PDF text layer only, no OCR" />
         <button id="attachBtn" type="button" aria-label="Attach files" title="Attach up to 3 text, DOCX or PDF files (15 MB each) for local chat only; PDF text layer only, no OCR">
@@ -741,6 +748,7 @@ dialog p { margin-bottom:12px; }
         </button>
         <button id="send">SEND</button>
       </div>
+      <div id="inputLimit" role="status"></div>
       <div class="statusbar">
         <button class="toggle" type="button" data-insert="/model status" title="insert /model status into an empty composer"><span class="k">provider </span><span class="v" id="sProvider">…</span></button>
         <button class="toggle" type="button" data-insert="/session info" title="insert /session info into an empty composer"><span class="k">session </span><span class="v" id="sSession">none</span></button>
@@ -974,34 +982,58 @@ function setCurrentSession(id) {
   if (id !== currentSession) resetNotesDialog();
   currentSession = id;
 }
+let composerRevision = 0;
 let promptHistory = {session:null, prompts:[], index:0, draft:'', loading:false};
 
-/* Every submitted line is recallable, whatever happened to it: chat turns,
-   slash commands, and lines that were refused or failed. A `set` command keeps
-   only its first three words, so an /api set value never enters history. */
 /* A command copied with its inline-code backticks or quotes, reduced to the
    bare line: "`/api set K v`" -> "/api set K v", "/ api" -> "/api". */
 function bareCommand(text) {
   return text.trim().replace(/^[`'"“‘]+/, '').replace(/[`'"”’]+$/, '').trim().replace(/^\/+\s*/, '/');
 }
+const LINE_BREAK = /[\r\n\u0085\u2028\u2029]/;
+const MAX_MESSAGE_LEN = 32768; // src/server/schemas.rs counts Unicode scalars, not UTF-16 units.
+/* Same refusal set as the parser (is_hidden_format_char and the control-char
+   refusal in src/server/slash.rs). */
+const SLASH_REFUSED_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff\u200b\u180e\u2060-\u2064\u202a-\u202e\u2066-\u2069]/;
+
+function startsSlashCommand(text) {
+  // Only the refusal check looks past hidden prefixes. Dispatch always sees the original.
+  for (const ch of text) {
+    if (ch === '/') return true;
+    if (ch.trim() && !SLASH_REFUSED_CHARS.test(ch)) return false;
+  }
+  return false;
+}
+function messageTooLong(text) {
+  return text.length > MAX_MESSAGE_LEN && (text.length > 2 * MAX_MESSAGE_LEN || Array.from(text).length > MAX_MESSAGE_LEN);
+}
 /* /api, slashed or quoted, may carry a credential; so may a slashless
    "api set|clear" followed by a key name (every managed one has an underscore)
    or a token-like word (12+ characters with a digit). "API set up …" and a
    quoted "/api/chat" path are ordinary chat. sessions::redacted_prompt agrees. */
-function isApiCredentialLine(text) {
-  const line = bareCommand(text);
-  if (/^\/api(\s|$)/i.test(line)) return true;
-  const m = line.match(/^api\s*(set|clear)\b(.*)$/i);
-  return !!m && m[2].trim().split(/\s+/).some(w => w.includes('_') || (w.length >= 12 && /\d/.test(w)));
+function credentialCommand(text) {
+  // Check command heads even in copied lists and blockquotes. Only inspect
+  // their arguments, so a bullet or a YAML key elsewhere is ordinary text.
+  const lines = text.split(LINE_BREAK).map(s => bareCommand(s.replace(/^[\s\p{Cf}>*+_~#-]+/u, ''))).join('\n');
+  if (/^\/\s*api(\s|$)/im.test(lines)) return 'api';
+  for (const [,args] of lines.matchAll(/^api\s*(?:set|clear)\b\s*(.*)$/gim)) {
+    if (args.split(/\s+/).some(w => w.includes('_') || (w.length >= 12 && /\d/.test(w)))) return 'api';
+  }
+  if (/^\/model\s+.*•/im.test(lines)) return 'model';
+  if (/^\/?model\s+(?:use\s+)?.*(?:sk-ant-[a-zA-Z0-9_-]{20,}|xai-[a-zA-Z0-9]{20,}|•{2,})/im.test(lines)) return 'model';
+  return null;
 }
+/* Recall includes failed turns, but never a credential value. */
 function historyLine(text) {
   const line = bareCommand(text);
   const words = line.split(/\s+/);
   const root = words[0].replace(/^\//, '').toLowerCase();
-  if (root === 'model' && words.slice(1).some(word => /sk-ant-[a-zA-Z0-9_-]{20,}|xai-[a-zA-Z0-9]{20,}|•/.test(word))) return '/model use';
+  const credential = credentialCommand(text);
+  if (credential && LINE_BREAK.test(text)) return '';
+  if (credential === 'model') return '/model use';
   /* Keep only the root, set|clear and an UPPER_CASE key name; a value, or a
      token typed where the key name belongs, is dropped. */
-  if (isApiCredentialLine(text)) {
+  if (credential === 'api') {
     const kept = [words[0]];
     if (['set', 'clear'].includes((words[1] || '').toLowerCase())) {
       kept.push(words[1]);
@@ -1010,7 +1042,7 @@ function historyLine(text) {
     return kept.join(' ');
   }
   return stripUrlCredentials(line.startsWith('/') && (words[1] || '').toLowerCase() === 'set' && !COMMANDS.some(([syntax]) => syntax.startsWith('/' + root + ' '))
-    ? words.slice(0, 3).join(' ') : text.trim());
+    ? words.slice(0, 3).join(' ') : text);
 }
 /* https://user:pass@host -> https://host, so a refused line keeps no password. */
 function stripUrlCredentials(line) {
@@ -1056,21 +1088,25 @@ async function recallPrompt(direction) {
   if (history.loading || (direction > 0 && history.index === history.prompts.length)) return;
   if (!history.fetched && currentSession) {
     history.loading = true;
-    const revision = sessionRevision, draft = input.value;
+    const revision = sessionRevision, draftRevision = composerRevision, caret = input.selectionStart;
     try {
       await promptSaves;
       const session = await api('/api/sessions/' + encodeURIComponent(history.session));
-      if (revision !== sessionRevision || history !== promptHistory || history.session !== currentSession || input.value !== draft) return;
+      if (revision !== sessionRevision || history !== promptHistory || history.session !== currentSession ||
+          composerRevision !== draftRevision || input.selectionStart !== caret || input.selectionEnd !== caret) return;
       history.prompts = (session.prompt_history || (session.messages || []).filter(m => m.role === 'user').map(m => m.content)).slice(-50);
       history.fetched = true;
       history.index = history.prompts.length;
-    } catch (error) { sys('Prompt history unavailable: ' + error.message); return; }
+    } catch (error) {
+      if (revision === sessionRevision && history === promptHistory) sys('Prompt history unavailable: ' + error.message);
+      return;
+    }
     finally { history.loading = false; }
   }
   if (!history.prompts.length) return;
   if (history.index === history.prompts.length) history.draft = input.value;
   history.index = Math.max(0, Math.min(history.prompts.length, history.index + direction));
-  input.value = history.index === history.prompts.length ? history.draft : history.prompts[history.index];
+  setComposer(history.index === history.prompts.length ? history.draft : history.prompts[history.index], true);
   input.setSelectionRange(input.value.length, input.value.length);
 }
 let soulEnabled = true;
@@ -2665,7 +2701,7 @@ function commandPrefix(syntax) {
 function commandButton(line, label) {
   const b = document.createElement('button'); b.type = 'button'; b.className = 'cmd-item';
   b.textContent = label || line; b.title = 'Insert into the composer; does not execute';
-  b.addEventListener('click', () => { input.value = line; input.focus(); });
+  b.addEventListener('click', () => { setComposer(line); input.focus(); });
   return b;
 }
 function helpMatches(filter) {
@@ -2866,7 +2902,7 @@ function openCommandHelp(syntax) {
   body.replaceChildren();
   const heading = text => { const h = document.createElement('h3'); h.textContent = text; body.appendChild(h); };
   const para = (text, className) => { const p = document.createElement('p'); if (className) p.className = className; p.textContent = text; body.appendChild(p); return p; };
-  const insertAndClose = line => { input.value = line; dialog.close(); input.focus(); };
+  const insertAndClose = line => { setComposer(line); dialog.close(); input.focus(); };
   heading('Synopsis');
   const pre = document.createElement('pre'); pre.textContent = m.syntax; body.appendChild(pre);
   para('<…> required · […] optional · a|b one of · one line, no control or invisible characters', 'legend');
@@ -2935,7 +2971,7 @@ function renderFamilies(content) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'cmd-tip'; b.title = 'Insert into the composer; does not execute';
     const label = document.createElement('span'); label.className = 's'; label.textContent = tip.label;
     const hint = document.createElement('span'); hint.className = 'd'; hint.textContent = tip.hint; b.append(label, hint);
-    b.addEventListener('click', () => { input.value = tip.insert; input.focus(); });
+    b.addEventListener('click', () => { setComposer(tip.insert); input.focus(); });
     row.append(b, helpButton(tip.key)); tips.appendChild(row);
   });
   content.appendChild(tips);
@@ -3502,7 +3538,7 @@ $('sessionClearConfirm').addEventListener('click', async () => {
     setCurrentSession(null); promptHistory.session = null; promptHistory.prompts = []; sessionGoal = ''; loopAuto = false; cancelAutoLoopStart('');
     refreshMemoryProposals();
     currentStyle = 'off'; currentStyleIssue = null; paintStyle();
-    input.value = '';
+    setComposer('');
     $('sSession').textContent = 'none';
     paintSessionTokens({total:0});
     paintGoalLoop();
@@ -3597,6 +3633,7 @@ async function runSlash(line, webCommand) {
             if (wasSessionless && sub === 'new') adoptPendingHistory(s.session_id);
             else {
               if (wasSessionless) adoptPendingHistory(s.session_id);
+              if (promptHistory.index < promptHistory.prompts.length) setComposer(promptHistory.draft);
               promptHistory = {session:null, prompts:[], index:0, draft:'', loading:false};
             }
             setCurrentSession(s.session_id);
@@ -5536,7 +5573,7 @@ async function finishChat(r, asLoop) {
 }
 
 async function sendChat(text, asLoop, extra) {
-  const revision = sessionRevision;
+  const revision = sessionRevision, draftRevision = composerRevision;
   /* Take the send gate and bind the target session first, then wait for a
      style change issued just before Send to be persisted (or the server
      composes the reply with the old style). A session switch or logout
@@ -5632,6 +5669,7 @@ async function sendChat(text, asLoop, extra) {
       stopLoop('loop stopped — ' + code);
       return null;
     }
+    if (!asLoop && !extra && targetSession === currentSession) restoreUnsentPrompt(text, draftRevision);
     showError(e);
     return null;
   } finally {
@@ -5642,18 +5680,17 @@ async function sendChat(text, asLoop, extra) {
   }
 }
 
-const ATTACHMENT_UPLOAD_TIMEOUT_MS = 180000;
-/* Pending <input type=file> selections belong to the account that made
-   them: drop them on every account transition so a later sign-in cannot
-   upload the previous account's files. */
-function restoreUnsentPrompt(text) {
-  if (!input.value) input.value = text;
+function restoreUnsentPrompt(text, draftRevision) {
+  if (draftRevision === composerRevision && !input.value) setComposer(text);
 }
+
+const ATTACHMENT_UPLOAD_TIMEOUT_MS = 180000;
 /* Attachment ids whose chat turn the server rejected (busy, prompt too
    large, model error). The blobs are already stored and charged to the
    quota, so they ride the next message in the same session instead of being
    lost; any account or session transition drops them. */
 let retryAttachmentIds = null;
+/* Account transitions must discard both uploaded ids and local selections. */
 function clearPendingAttachments() {
   retryAttachmentIds = null;
   if (attachInput) { try { attachInput.value = ''; } catch (e) { /* inert input */ } }
@@ -5714,18 +5751,9 @@ async function previewChatPrompt(extra) {
 }
 
 function isLoopStopCommand(text) {
-  /* Only the exact local cancellation control bypasses slash parsing. */
-  if (!text || text.charAt(0) !== '/' || /\s/.test(text.charAt(1))) return false;
-  /* JS \s splits on U+FEFF; the server does not, so a hidden character never
-     gets this local bypass either. */
-  if (SLASH_REFUSED_CHARS.test(text)) return false;
-  const parts = text.slice(1).split(/\s+/).filter(Boolean);
-  return parts.length === 2 && parts[0].toLowerCase() === 'loop' && parts[1].toLowerCase() === 'stop';
+  /* Check the original separators before trimming whitespace for matching. */
+  return !SLASH_REFUSED_CHARS.test(text) && /^\/loop\s+stop$/i.test(text.trim());
 }
-
-/* Same refusal set as the parser (is_hidden_format_char and the control-char
-   refusal in src/server/slash.rs). */
-const SLASH_REFUSED_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff\u200b\u180e\u2060-\u2064\u202a-\u202e\u2066-\u2069]/;
 
 async function onSend() {
   /* sendBtn.disabled is the console's existing in-flight signal (see
@@ -5735,13 +5763,17 @@ async function onSend() {
      clone/model/verification run for the same staged proposal.
      /loop stop is the exception: it must be accepted while a 27b turn is
      in flight so the operator can halt auto-continue. */
-  const rawText = input.value;
-  const text = rawText.trim();
-  if (!text) return;
+  const text = input.value;
+  if (!checkMessageLength() || !text.trim()) return;
+  const slash = startsSlashCommand(text);
+  if (slash && SLASH_REFUSED_CHARS.test(text)) {
+    sys('slash commands require one line without control or invisible characters; nothing was dispatched');
+    return;
+  }
   if (sendBtn.disabled) {
     if (isLoopStopCommand(text)) {
       rememberPrompt(text);
-      input.value = '';
+      setComposer('');
       /* A routed natural-language search may hold the gate: abort that
          request first (sendMaybeNlSearch reports "search cancelled" and
          releases the gate). requestLoopStop is still needed whenever a model
@@ -5754,56 +5786,53 @@ async function onSend() {
       if (inflightChat || loopState || !hadSearch) {
         requestLoopStop('loop stop requested — aborting the in-flight turn');
       }
-    } else if (/^\/loop\s+auto$/i.test(text) && !SLASH_REFUSED_CHARS.test(text)) {
+    } else if (/^\/loop\s+auto$/i.test(text.trim())) {
       /* Only flips page flags: let this turn finish, then stop or continue. */
-      rememberPrompt(text); input.value = '';
+      rememberPrompt(text); setComposer('');
       await runSlashMaybeFuzzy(text);
     } else if (busyNoticeTurn === undefined) {
       busyNoticeTurn = inflightChat;
-      sys('still working on the current request; your line stays in the box. Press Enter again when it finishes, or /loop stop to abort a reply.');
+      sys('still working on the current request; your draft stays in the box. Press Enter again when it finishes, or /loop stop to abort a reply.');
     }
     return;
   }
-  input.value = '';
-  busyNoticeTurn = undefined;
-  rememberPrompt(text);
-  if (text.startsWith('/')) { await runSlashMaybeFuzzy(rawText); return; }
-  if (isApiCredentialLine(text)) {
-    sys('not sent: this looks like an /api command (without its leading / or wrapped in quotes), and the line may hold a credential, so it did not go to the model. Use the API Keys pane, or retype it as /api set <KEY> <value>.');
+  if (!slash && credentialCommand(text)) {
+    sys('not sent: this draft looks like a credential command. Use the API Keys pane for keys.');
     return;
   }
-  const files = attachInput && attachInput.files ? Array.from(attachInput.files) : [];
+  setComposer('');
+  const draftRevision = composerRevision;
+  busyNoticeTurn = undefined;
+  rememberPrompt(text);
+  if (slash) { await runSlashMaybeFuzzy(text); return; }
+  const selection = attachInput && attachInput.files;
+  const files = selection ? Array.from(selection) : [];
   if (files.length) {
     /* An attached file grounds a model turn; a line with attachments is
        never routed to the listing search. */
     /* Hold the send gate and bind the session for the whole upload-plus-chat
        operation: a large upload must not let a second Enter start another
        send, nor let a session switch redirect the message. */
-    const uploadRevision = sessionRevision, uploadSession = currentSession;
+    const revision = sessionRevision, session = currentSession;
+    const stale = () => revision !== sessionRevision || session !== currentSession;
     sendBtn.disabled = true;
-    let extra;
+    let ids;
     try {
-      extra = { attachment_ids: await uploadChatAttachments(files) };
-      if (attachInput) { attachInput.value = ''; paintAttach(); }
+      ids = await uploadChatAttachments(files);
     } catch (e) {
-      if (uploadRevision === sessionRevision) sendBtn.disabled = false;
-      /* Nothing was sent, so give the typed prompt back instead of leaving
-         only the notice. */
-      restoreUnsentPrompt(text);
-      showError(e);
+      if (!stale()) { restoreUnsentPrompt(text, draftRevision); showError(e); }
       return;
+    } finally {
+      if (revision === sessionRevision && (!ids || stale())) releaseSendGate();
     }
-    if (uploadRevision !== sessionRevision || uploadSession !== currentSession) {
-      if (uploadRevision === sessionRevision) sendBtn.disabled = false;
-      restoreUnsentPrompt(text);
-      sys('the session changed while the files were uploading; the message was not sent (the uploads count toward the home quota until the session is cleared)');
-      return;
-    }
-    const outcome = await sendChat(text, false, extra);
-    if (outcome === null && uploadRevision === sessionRevision && uploadSession === currentSession) {
-      retryAttachmentIds = { session: uploadSession, ids: extra.attachment_ids };
-      restoreUnsentPrompt(text);
-      sys('the turn was not accepted; the ' + extra.attachment_ids.length + ' uploaded attachment(s) stay attached to your next message in this session');
+    if (stale()) return;
+    if (attachInput.files === selection) { attachInput.value = ''; paintAttach(); }
+    const outcome = await sendChat(text, false, { attachment_ids: ids });
+    if (stale()) return;
+    if (outcome === null) {
+      retryAttachmentIds = { session, ids };
+      restoreUnsentPrompt(text, draftRevision);
+      sys('the turn was not accepted; the ' + ids.length + ' uploaded attachment(s) stay attached to your next message in this session');
     } else {
       retryAttachmentIds = null;
     }
@@ -5813,11 +5842,12 @@ async function onSend() {
     const retry = retryAttachmentIds;
     const retryRevision = sessionRevision;
     const outcome = await sendChat(text, false, { attachment_ids: retry.ids });
-    if (outcome !== null || retryRevision !== sessionRevision || retry.session !== currentSession) retryAttachmentIds = null;
-    else restoreUnsentPrompt(text);
+    if (retryRevision !== sessionRevision || retry.session !== currentSession || retryAttachmentIds !== retry) return;
+    if (outcome !== null) retryAttachmentIds = null;
+    else restoreUnsentPrompt(text, draftRevision);
     return;
   }
-  const command = slashlessCommand(text);
+  const command = !LINE_BREAK.test(text) && slashlessCommand(text);
   if (command) {
     const box = document.createElement('div'), note = document.createElement('p');
     note.textContent = command.startsWith('/' + text.trim().split(/\s+/)[0]) ? 'This starts like a command but has no leading /, so it was sent to the model as chat. To run the command instead:'
@@ -5829,6 +5859,8 @@ async function onSend() {
 }
 
 function looksLikeNlSearch(text) {
+  if (LINE_BREAK.test(text)) return false;
+  text = text.trim();
   /* Mirrors src/server/web_intent.rs: command-shaped (optional politeness
      words, then a whole `search` token; `google` is an entity, not a verb)
      plus a balanced quoted term or a `first|top N links|results|hits|pages`
@@ -5848,8 +5880,7 @@ function looksLikeNlSearch(text) {
      search operator (`"Rust", site:github.com`) is not a boundary.
      Punctuation glued to a word
      (`node.js`, `site:x.com`, `AT&T`, `-cats`) or at the very end is not a
-     boundary. A quoted term may span a line break (Shift+Enter), but a line
-     break outside quotes followed by more words is a boundary. Typographic
+     boundary. Multiline input stays in chat, including quoted code. Typographic
      quotes (`“…”`, `‘…’`) are quoted terms like ASCII ones. A
      joiner (`and`, `or`, `plus`) directly between two quoted terms is the
      scaffolding tokenize_unquoted drops (`'alice' and 'Bob Smith'`),
@@ -5932,7 +5963,8 @@ var MAX_WEB_QUERY_LEN = 200;
 
 async function sendMaybeNlSearch(text) {
   if (!looksLikeNlSearch(text)) { await sendChat(text, false); return; }
-  if (Array.from(text).length > MAX_WEB_QUERY_LEN) {
+  const query = text.trim();
+  if (Array.from(query).length > MAX_WEB_QUERY_LEN) {
     sys('search refused: a search request is limited to ' + MAX_WEB_QUERY_LEN + ' characters');
     return;
   }
@@ -5953,7 +5985,7 @@ async function sendMaybeNlSearch(text) {
   inflightSearch = controller;
   let fallbackToChat = false;
   try {
-    const found = await api('/api/web/search', 'POST', { query: text, engine: 'google' }, 190000, null, controller.signal);
+    const found = await api('/api/web/search', 'POST', { query, engine: 'google' }, 190000, null, controller.signal);
     if (revision !== sessionRevision) return;
     if (found && found.results) {
       sys(renderSearchResults(found));
@@ -6001,7 +6033,7 @@ async function sendMaybeNlSearch(text) {
 async function runSlashMaybeFuzzy(text) {
   /* Keep cancellation available during auto-loop cooldown even if parsing
      is unavailable; no other command may bypass the server's parser. */
-  if (isLoopStopCommand(text.trim())) { await runSlash('/loop stop'); return; }
+  if (isLoopStopCommand(text)) { await runSlash('/loop stop'); return; }
   const revision = sessionRevision, review = reviewRevision;
   try {
     const parsed = await api('/api/slash/parse', 'POST', { line: text });
@@ -6042,24 +6074,63 @@ async function runSlashMaybeFuzzy(text) {
 }
 
 /* ── wiring ── */
+function checkMessageLength() {
+  const over = messageTooLong(input.value);
+  if (over !== input.hasAttribute('aria-invalid')) {
+    if (over) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+    $('inputLimit').textContent = over ? 'Shorten this draft to 32,768 characters or fewer to send it.' : '';
+  }
+  return !over;
+}
+
+// Older WebKit lacks field-sizing. Reflow on width changes as well as edits.
+function sizeComposer() {
+  if (CSS.supports('field-sizing', 'content') || !input.clientWidth) return;
+  input.style.height = 'auto';
+  input.style.height = (input.scrollHeight + input.offsetHeight - input.clientHeight) + 'px';
+}
+if (!CSS.supports('field-sizing', 'content')) {
+  let width = 0;
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === width) return;
+    width = entry.contentRect.width;
+    sizeComposer();
+  }).observe(input);
+}
+function updateComposer(recalling) {
+  composerRevision++;
+  if (!recalling) {
+    promptHistory.index = promptHistory.prompts.length;
+    promptHistory.draft = '';
+  }
+  sizeComposer();
+  checkMessageLength();
+}
+function setComposer(text, recalling = false) {
+  input.value = text;
+  updateComposer(recalling);
+  if (text) input.scrollTop = input.scrollHeight;
+}
+
 sendBtn.addEventListener('click', onSend);
 /* Footer items insert their command; like every suggestion, nothing runs until Send. */
 // A footer shortcut fills only an empty composer: a typed draft is never replaced.
-document.querySelectorAll('.statusbar [data-insert]').forEach(b => b.addEventListener('click', () => { if (!input.value.trim()) input.value = b.dataset.insert; input.focus(); }));
-// A single-line input strips newlines during paste, before the parser sees
-// them. Refuse ambiguous slash-command pastes before the browser normalizes them.
+document.querySelectorAll('.statusbar [data-insert]').forEach(b => b.addEventListener('click', () => { if (!input.value.trim()) setComposer(b.dataset.insert); input.focus(); }));
+// Let the textarea preserve ordinary chat. Normalize only a copied slash command.
 input.addEventListener('paste', e => {
   const raw = e.clipboardData && e.clipboardData.getData('text/plain');
   if (!raw) return;
   /* A line copied from a reply's code block carries its line break (and
      sometimes indentation); that edge whitespace is not a second line. */
-  const atStart = !input.value.slice(0, input.selectionStart).trim();
-  const pasted = raw.replace(atStart ? /^[ \t\r\n]+/ : /^[\r\n]+/, '').replace(/[ \t\r\n]+$/, '');
-  const proposed = input.value.slice(0, input.selectionStart) + pasted + input.value.slice(input.selectionEnd);
-  if (/^\s*\//.test(proposed) && SLASH_REFUSED_CHARS.test(proposed)) {
+  const before = input.value.slice(0, input.selectionStart), after = input.value.slice(input.selectionEnd);
+  const pasted = before || after ? raw : raw.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  const proposed = before + pasted + after;
+  if (!startsSlashCommand(proposed)) return;
+  if (SLASH_REFUSED_CHARS.test(proposed)) {
     e.preventDefault();
     sys('slash-command paste refused: use one line without control or invisible characters; nothing was dispatched');
-  } else if (pasted !== raw && /^\s*\//.test(proposed)) {
+  } else if (pasted !== raw) {
     e.preventDefault();
     input.setRangeText(pasted, input.selectionStart, input.selectionEnd, 'end');
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -6068,27 +6139,35 @@ input.addEventListener('paste', e => {
 input.addEventListener('drop', e => {
   const raw = e.dataTransfer && e.dataTransfer.getData('text/plain');
   if (!raw) return;
-  const dropped = raw.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
-  const proposed = input.value + dropped;
-  if (/^\s*\//.test(proposed) && SLASH_REFUSED_CHARS.test(proposed)) {
+  // A native drop may land anywhere. Validate the resulting draft on Send.
+  if (!input.value && startsSlashCommand(raw) && SLASH_REFUSED_CHARS.test(raw)) {
     e.preventDefault();
     sys('slash-command drop refused: use one line without control or invisible characters; nothing was dispatched');
   }
 });
-input.addEventListener('input', () => {
-  promptHistory.index = promptHistory.prompts.length;
-  promptHistory.draft = input.value;
-});
+input.addEventListener('input', () => updateComposer(false));
 const recoverJob = rememberedAgentJob();
 if (recoverJob) sys('retained job: ' + recoverJob + '. Use /agent job ' + recoverJob + ' to resume monitoring.');
 input.addEventListener('keydown', e => {
-  // Ignore Enter while an IME composition is in progress; sending on the
-  // commit keystroke submits a half-typed query.
-  if (e.isComposing) return;
-  if (e.key === 'Enter') onSend();
-  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-    e.preventDefault(); recallPrompt(e.key === 'ArrowUp' ? -1 : 1);
+  // WebKit can report 229 without isComposing on the IME commit keystroke.
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    if (!e.repeat) onSend();
+    return;
   }
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || input.selectionStart !== input.selectionEnd) return;
+  const up = e.key === 'ArrowUp';
+  if (!up && e.key !== 'ArrowDown') return;
+  const caret = input.selectionStart;
+  if (caret !== (up ? 0 : input.value.length)) {
+    // Keep Up at the end of a single visual row. Wrapped rows use native navigation.
+    if (!up || caret !== input.value.length || LINE_BREAK.test(input.value)) return;
+    const style = getComputedStyle(input);
+    if (input.scrollHeight > Math.ceil(parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom))) return;
+  }
+  e.preventDefault();
+  recallPrompt(up ? -1 : 1);
 });
 /* Spend helpers for Analytics' Tokens and cost tab: guarded ledger view; cloud draft counting is an explicit action. */
 function spendSummaryView(data) {
@@ -6110,8 +6189,8 @@ function spendSummaryView(data) {
 }
 let spendPredictionRequest = 0;
 async function predictSpend() {
-  const draft = input.value.trim();
-  if (!draft || draft.startsWith('/')) {
+  const draft = input.value;
+  if (!draft.trim() || startsSlashCommand(draft) || messageTooLong(draft) || credentialCommand(draft)) {
     $('spendPrediction').textContent = 'Type an ordinary chat message, then choose Estimate draft.'; return;
   }
   const request = ++spendPredictionRequest;
@@ -6120,7 +6199,7 @@ async function predictSpend() {
   try {
     const p = await api('/api/spend/predict', 'POST', {message: draft});
     if (request !== spendPredictionRequest || !$('analyticsDialog').open) return;
-    if (input.value.trim() !== draft) { $('spendPrediction').textContent = 'Draft changed. Estimate it again.'; return; }
+    if (input.value !== draft) { $('spendPrediction').textContent = 'Draft changed. Estimate it again.'; return; }
     const amount = typeof p.usd === 'number' && Number.isFinite(p.usd) ? '$' + p.usd.toFixed(6) : 'Unpriced (unknown model rate)';
     const source = p.estimate_source === 'vendor_count' ? 'Provider token estimate; actual usage may differ.' : 'Rough bytes/4 input estimate; may undercount CJK.';
     const gate = p.max_usd_per_call == null ? 'No budget gate configured.' : !p.budget_applies
@@ -6664,7 +6743,7 @@ function resetAccountView() {
   setCurrentSession(null); sessionGoal = ''; loopAuto = false; stopLoop();
   forgetBrowseJob('');
   paintSessionTokens({total:0});
-  $('sSession').textContent = 'none'; input.value = ''; retryAttachmentIds = null;
+  $('sSession').textContent = 'none'; setComposer(''); retryAttachmentIds = null;
   promptHistory = {session:null, prompts:[], index:0, draft:'', loading:false};
   currentStyle = 'off'; currentStyleIssue = null; paintStyle(); sessionRevision++;
   htmlEditorDrafts().clear();

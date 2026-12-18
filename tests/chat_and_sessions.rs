@@ -1444,6 +1444,37 @@ async fn loop_turns_need_a_session_a_goal_and_the_tool_allowlist() {
 }
 
 #[tokio::test]
+async fn prompt_recall_preserves_multiline_text_and_strips_credentials() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let (status, created) = s.post_json("/api/sessions", json!({})).await;
+    assert_eq!(status, 201);
+    let session = format!("/api/sessions/{}", created["session_id"].as_str().unwrap());
+    let save = format!("{session}/prompt-history");
+    let draft = "  review this\n\njobs:\n  verify:\n\tsteps: []\n  \n";
+    let limit = "🌍".repeat(32_768);
+    for text in [
+        draft,
+        "  https://a:b@one.example/x\n\thttps://c:d@two.example/y\n",
+        "/api set GROK_API_KEY fixture-value",
+        &limit,
+    ] {
+        assert_eq!(s.post_json(&save, json!({"text": text})).await.0, 200);
+    }
+    for text in ["  \n\t".to_string(), format!("{limit}x")] {
+        assert_eq!(s.post_json(&save, json!({"text": text})).await.0, 422);
+    }
+    let (status, reopened) = s.get_json(&session).await;
+    assert_eq!(status, 200);
+    let history = reopened["prompt_history"].as_array().unwrap();
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[0], draft);
+    assert!(history[1] == "  https://one.example/x\n\thttps://two.example/y\n");
+    assert!(history[2] == "/api set GROK_API_KEY");
+    assert!(history[3] == limit);
+}
+
+#[tokio::test]
 async fn sessions_routes_round_trip_and_validate_ids() {
     let model = start_mock_model().await;
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;

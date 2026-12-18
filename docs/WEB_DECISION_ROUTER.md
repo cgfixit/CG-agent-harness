@@ -2,10 +2,10 @@
 
 ## Routing design
 
-Loops inherit the [goal's web mode](CONSOLE.md#71-sessions-and-bounded-chat-continuation). Uploaded notes
-withhold search until outside sources are requested. Publication dates come from sources.
-Standalone `/web research` (optional
-[provider discovery](SECURE_RESEARCH.md#fetch-discovery-and-research)) runs separately.
+Loops inherit [goal web mode](CONSOLE.md#71-sessions-and-bounded-chat-continuation). Notes
+withhold search until outside sources are requested. Sources supply publication dates.
+Standalone [research](SECURE_RESEARCH.md#fetch-discovery-and-research) runs separately.
+[Chat observation](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) never changes routing.
 
 Revision comparisons retain dates plus requested issue dates, probabilities and original funder roles.
 Disclosures keep collaboration sentences (up to 600 characters) with actor and capacity context;

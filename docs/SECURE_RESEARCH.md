@@ -96,40 +96,44 @@ Revocation cannot retract text already delivered.
 
 ## Search, fetch and research
 
-`/web search` lists provider results, `/web fetch <URL>` reads,
+`/web search` lists results, `/web fetch <URL>` reads,
 `/web pages` searches permitted pages and `/web research` synthesizes
-(repeat `--url URL` for start pages; [syntax](CONSOLE.md#78-slash-command-quick-reference)).
+([repeat `--url` for seeds](CONSOLE.md#78-slash-command-quick-reference)).
 
 ### Chat web tools
 
-`web_search` and `web_fetch` are the local chat and loop web tools.
-Administrator listing grants (`web.search.result_reads`) and live approval
-of model-composed wildcard or denylist URLs (`web.fetch_provenance`) follow
-[read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback); other
-reads outside URL policy refuse. Empty allowlists, blocks and
-private-address checks apply. `web_search` waits at most
-`web.request_seconds` for a busy search slot (research frees it at synthesis); `/web` commands get `WEB_BUSY`.
+Local chat and loops use `web_search` and `web_fetch`.
+[Read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback)
+governs administrator listing grants (`web.search.result_reads`) and
+composed-URL approvals (`web.fetch_provenance`). Empty allowlists, blocks
+and private-address checks apply. Busy search slots return `WEB_BUSY`
+to `/web`. Chat waits up to `web.request_seconds` (research releases at synthesis).
 
 ### Chat capture for offline evaluation
 
-Restart a disposable single-account macOS/Linux home with
-`web.capture.enabled: true` (ships false). After successful model calls,
-private mode-0600 `data/web-capture/` (128 MiB cap) keeps fitted tool strings,
-restored goal passages, in yara-gate's `capture.jsonl`;
-`pages.jsonl` adds session, turn, read pages' text (4 MiB). Hashes:
-`text_sha256` replay input, `original_sha256` downloaded bytes. Audit: IDs,
-digests, channels, write status. Replay:
-[`convert`](../examples/research_replay/convert.rs),
-[yara-gate#294](https://github.com/cgfixit/yara-gate/issues/294).
+Independent opt-ins for disposable single-account macOS/Linux homes.
+Both ship off and require restart.
+
+- `web.capture.enabled` saves successful calls’ fitted strings and restored
+  passages in mode-0600 `data/web-capture/capture.jsonl`. `pages.jsonl` adds
+  session, turn and extracted pages (4 MiB each, 128 MiB combined).
+  Audit records IDs, hashes, channels and write status.
+  `original_sha256` identifies downloads, `text_sha256` replay input.
+  [Convert](../examples/research_replay/convert.rs) or
+  [replay](https://github.com/cgfixit/yara-gate/issues/294).
+- `web.observe.enabled` queues pre-extraction HTML and delivered strings
+  separately. From source run `python -I scripts/observe-web.py HOME` with yara-gate
+  installed. Trust same-user processes. Audit `web_observation` by turn,
+  channel and SHA-256. Verdicts never gate delivery. See
+  [limits](../scripts/observe-web.py).
 
 ### Google search
 
-`web.search.provider` is restart-only; key changes apply to the next
-search. Public Google needs its search URL permitted (fresh homes seed
-`https://www.google.com/*`); [provider rules](WEB_DECISION_ROUTER.md#provider-selection)
-cover fallback, blocks and caps. The API defaults to permitted page search;
-`engine: "google"` requests listings; in console and CLI a group selects
-page search.
+Restart after changing `web.search.provider`. Keys apply next search.
+Permit public Google’s search URL (seeded `https://www.google.com/*`).
+[Provider rules](WEB_DECISION_ROUTER.md#provider-selection) cover fallback,
+blocks and caps. API defaults to permitted pages, `engine: "google"`
+requests listings. Console/CLI groups select pages.
 
 ### Fetch, discovery and research
 

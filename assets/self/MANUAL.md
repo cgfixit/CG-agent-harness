@@ -356,14 +356,15 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - loop.cooldown_ms: 0–300000
 - web: Bounded public content reads; a fresh home enables web with one seeded allow rule, https://www.google.com/* (public Google search); /web deny removes it. Missing values in existing homes use these…
   - web.capture
+  - web.observe
   - web.chat_tool_calls: 1–30 read-only calls per chat or local /loop turn; web.total_tokens usually binds first
   - web.carry_forward_sources: 0 (off) or 1–50 earlier reads (URL/query only, no page text) listed in web turns, cited when used; reloadable
   - web.goal_web_default: off|fetch|all; restart-only. The mode a /goal gets without --web.
-  - web.fetch_provenance: restart-only; a missing key is also on; false reads as before
 
 ## config: sections and keys (values omitted) (part 4)
 
-- web.response_bytes: 1024–1048576; compressed bodies refused. Shipped 262144 until 2026-11-10: uncompressed, many documentation…
+- web.fetch_provenance: restart-only; a missing key is also on; false reads as before
+  - web.response_bytes: 1024–1048576; compressed bodies refused. Shipped 262144 until 2026-11-10: uncompressed, many documentation…
   - web.pdf_response_bytes: 1024–15728640; an application/pdf body (text layer read locally). A budgeted run reads at most what…
   - web.request_seconds: 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops…
   - web.html_parser_handles: 64–4096; bound open-element/formatting state, restart-only
@@ -374,11 +375,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - web.run_seconds: 1–180
   - web.per_site_pages: 1–20
   - web.pace_ms: 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
-  - web.search_cooldown_public_sec: 60–3600 after public Google WEB_GOOGLE_CHALLENGE or WEB_GOOGLE_BLOCKED
 
 ## config: sections and keys (values omitted) (part 5)
 
-- web.search_cooldown_quota_sec: 0–3600 after SerpAPI or Tavily WEB_SEARCH_QUOTA; 0 waits for the next clock hour (SerpAPI's hourly cap)
+- web.search_cooldown_public_sec: 60–3600 after public Google WEB_GOOGLE_CHALLENGE or WEB_GOOGLE_BLOCKED
+  - web.search_cooldown_quota_sec: 0–3600 after SerpAPI or Tavily WEB_SEARCH_QUOTA; 0 waits for the next clock hour (SerpAPI's hourly cap)
   - web.cache_pages: 1–256; derived cache, oldest documents evicted
   - web.cache_bytes: 1048576–33554432 serialized cache bytes
   - web.subqueries: 1–5 total model-selected subqueries
@@ -389,11 +390,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - web.research_seconds: 10–3600 discovery and planning deadline
   - web.synthesis_seconds: 10–3600 answer deadline, started after discovery; missing keys use 300
   - web.run_limits: #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
-  - web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it…
 
 ## config: sections and keys (values omitted) (part 6)
 
-- web.typed_selection: flag_is_true; restart-only. #772 trial: listings carry candidate ids, and web_select reads, skips or reports…
+- web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it…
+  - web.typed_selection: flag_is_true; restart-only. #772 trial: listings carry candidate ids, and web_select reads, skips or reports…
   - web.stale_seconds: 60–31536000; fetch age, not publication-date verification
   - web.search
   - web.firecrawl
@@ -409,11 +410,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - notifications.enabled
   - notifications.schema_version
   - notifications.destinations: max 8: explicit id, owner, enabled, url, events, use_bearer, rate_per_minute
-  - notifications.webhook_url: legacy global URL must be migrated explicitly; never invent an owner
 
 ## config: sections and keys (values omitted) (part 7)
 
-- notifications.private_url_allowlist: exact URLs only; loopback/RFC1918/ULA require this grant
+- notifications.webhook_url: legacy global URL must be migrated explicitly; never invent an owner
+  - notifications.private_url_allowlist: exact URLs only; loopback/RFC1918/ULA require this grant
   - notifications.queue_capacity: 1–512 retained deliveries; pressure evicts terminal rows before refusing pending work
   - notifications.batch_size: 1–32 metadata events per POST
   - notifications.batch_interval_sec: 1–3600; initial batching delay
@@ -425,13 +426,13 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - notifications.retention_sec: 60–2592000; pending and terminal delivery retention
   - notifications.max_replays: 0–10; explicit owner-confirmed replay cycles
   - notifications.timeout_sec: 1–30, includes DNS and request
-- mcp: External MCP tools. Off until an operator declares servers. Never auto-discover. SSE loopback is an explicit toggle and ships off. MCP tools never appear on /loop. stdio command[0] must be an…
-  - mcp.server
-  - mcp.enabled
 
 ## config: sections and keys (values omitted) (part 8)
 
-- mcp.sse_allow_loopback: explicit permission for declared loopback SSE servers
+- mcp: External MCP tools. Off until an operator declares servers. Never auto-discover. SSE loopback is an explicit toggle and ships off. MCP tools never appear on /loop. stdio command[0] must be an…
+  - mcp.server
+  - mcp.enabled
+  - mcp.sse_allow_loopback: explicit permission for declared loopback SSE servers
   - mcp.timeout_sec: 1–60
   - mcp.max_result_bytes: 1024–262144
   - mcp.servers
@@ -452,13 +453,13 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - logging.request_log
   - logging.audit_file
   - logging.spend_file
-  - logging.max_file_bytes: clamped to 64 KiB–64 MiB; oversized events are dropped
-  - logging.audit_lease_wait_ms: clamped to 0–5000
-  - logging.audit_lease_retry_ms: clamped to 1–1000
 
 ## config: sections and keys (values omitted) (part 9)
 
-- logging.audit_queue_lines: 0, or clamped to 64–65536
+- logging.max_file_bytes: clamped to 64 KiB–64 MiB; oversized events are dropped
+  - logging.audit_lease_wait_ms: clamped to 0–5000
+  - logging.audit_lease_retry_ms: clamped to 1–1000
+  - logging.audit_queue_lines: 0, or clamped to 64–65536
   - logging.audit_fields
 - policy
   - policy.prompt_filter
@@ -481,10 +482,10 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - agentic.deepagent_github
 - unslop
   - unslop.enabled: opt-in planner probe: counts fixed filler phrases, may nudge the next iteration; never rewrites or gates
-  - unslop.metrics_path
 
 ## config: sections and keys (values omitted) (part 10)
 
+- unslop.metrics_path
 - diagnostics: Read-only /diag log inspection. New homes ship logs_enabled as literal true (quoted "true" is off); only admin and auditor accounts may read. An existing home config.yaml is not rewritten. Reads…
   - diagnostics.logs_enabled
   - diagnostics.logs_max_lines: 1–1000 per read
