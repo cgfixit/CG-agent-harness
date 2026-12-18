@@ -615,11 +615,18 @@ fn home_layout_seeds_config_and_registry_once_and_no_skills() {
     assert!(s.web_enabled);
     assert!(HarnessSettings::load(&home).unwrap().web_enabled);
     s.selected_model = "m".into();
-    s.port = 80; // below the floor: ignored on reload
+    s.port = 80; // below the floor: refused on reload, naming the field
+    s.save(&home).unwrap();
+    let err = HarnessSettings::load(&home).unwrap_err();
+    assert_eq!(
+        (err.code.as_str(), &err.details["field"]),
+        ("HARNESS_CONFIG_ERROR", &json!("port"))
+    );
+    s.port = 9000;
     s.save(&home).unwrap();
     let s2 = HarnessSettings::load(&home).unwrap();
     assert_eq!(s2.selected_model, "m");
-    assert_eq!(s2.port, 8790);
+    assert_eq!(s2.port, 9000);
     std::fs::write(home.settings_path(), "[]").unwrap();
     assert_eq!(HarnessSettings::load(&home).unwrap_err().code, "HARNESS_CONFIG_ERROR");
 }
@@ -748,9 +755,10 @@ fn pinned_memory_default_comes_from_config_and_preserves_saved_choices() {
         settings.save(&home).unwrap();
         std::fs::write(home.config_path(), "memory:\n  enabled: true\n").unwrap();
         assert!(!HarnessSettings::load(&home).unwrap().memory_enabled);
-        for legacy in ["{}", "{\"memory_enabled\":\"true\"}"] {
-            std::fs::write(home.settings_path(), legacy).unwrap();
-            assert!(!HarnessSettings::load(&home).unwrap().memory_enabled);
-        }
+        std::fs::write(home.settings_path(), "{}").unwrap();
+        assert!(!HarnessSettings::load(&home).unwrap().memory_enabled);
+        std::fs::write(home.settings_path(), "{\"memory_enabled\":\"true\"}").unwrap();
+        let err = HarnessSettings::load(&home).unwrap_err();
+        assert_eq!(err.details["field"], "memory_enabled");
     }
 }

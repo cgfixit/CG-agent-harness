@@ -336,26 +336,45 @@ impl HarnessSettings {
             return Err(HarnessError::harness_config("harness.json must contain a JSON object")
                 .detail("path", path.display().to_string()));
         }
+        // A present field of the wrong type is refused, naming the field and
+        // never its value; a missing field takes its default.
+        let refuse = |field: &str, expected: &str| {
+            HarnessError::harness_config(format!("harness.json field `{field}` must be {expected}"))
+                .detail("path", path.display().to_string())
+                .detail("field", field)
+        };
+        let flag = |field: &str| {
+            value
+                .get(field)
+                .map(|v| v.as_bool().ok_or_else(|| refuse(field, "true or false")))
+        };
+        let text_of = |field: &str| {
+            value
+                .get(field)
+                .map(|v| v.as_str().ok_or_else(|| refuse(field, "a string")))
+        };
         let mut s = Self::default();
-        if let Some(b) = value.get("soul_enabled").and_then(|v| v.as_bool()) {
-            s.soul_enabled = b;
+        if let Some(b) = flag("soul_enabled") {
+            s.soul_enabled = b?;
         }
-        if let Some(m) = value.get("selected_model").and_then(|v| v.as_str()) {
-            s.selected_model = m.to_string();
+        if let Some(m) = text_of("selected_model") {
+            s.selected_model = m?.to_owned();
         }
-        s.selected_model_config = value
-            .get("selected_model_config")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
-        // Retain existing choices and fail closed for absent or malformed legacy values.
+        s.selected_model_config = match value.get("selected_model_config") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(_) => Some(text_of("selected_model_config").unwrap_or(Ok(""))?.to_owned()),
+        };
+        // INVARIANTS: an absent or invalid legacy `web_enabled` stays off.
         s.web_enabled = value.get("web_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-        if let Some(b) = value.get("memory_enabled").and_then(|v| v.as_bool()) {
-            s.memory_enabled = b;
+        if let Some(b) = flag("memory_enabled") {
+            s.memory_enabled = b?;
         }
-        if let Some(p) = value.get("port").and_then(|v| v.as_u64()) {
-            if p >= MIN_USER_PORT as u64 && p <= u16::MAX as u64 {
-                s.port = p as u16;
-            }
+        if let Some(p) = value.get("port") {
+            s.port = p
+                .as_u64()
+                .filter(|p| (u64::from(MIN_USER_PORT)..=u64::from(u16::MAX)).contains(p))
+                .ok_or_else(|| refuse("port", &format!("an integer {MIN_USER_PORT}-{}", u16::MAX)))?
+                as u16;
         }
         Ok(s)
     }
@@ -391,6 +410,45 @@ pub fn is_loopback_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_settings_fields_are_refused_by_name_never_by_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("h"));
+        home.ensure_layout().unwrap();
+        for (field, raw) in [
+            ("soul_enabled", "\"nope\""),
+            ("soul_enabled", "null"),
+            ("memory_enabled", "\"yes\""),
+            ("selected_model", "7"),
+            ("selected_model_config", "[]"),
+            ("port", "80"),
+            ("port", "70000"),
+            ("port", "\"8790\""),
+            ("port", "8790.5"),
+        ] {
+            std::fs::write(home.settings_path(), format!("{{\"{field}\":{raw}}}")).unwrap();
+            let err = HarnessSettings::load(&home).unwrap_err();
+            assert_eq!(err.code, "HARNESS_CONFIG_ERROR", "{field}");
+            assert!(err.message.contains(&format!("`{field}`")), "{field} is named");
+            assert!(
+                !err.message.contains(raw.trim_matches('"')),
+                "{field}: value never echoed"
+            );
+            assert_eq!(err.details["field"], field);
+            let keys: Vec<&String> = err.details.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["field", "path"], "{field}: no value in details");
+        }
+        // Missing means default; invalid legacy `web_enabled` stays off (INVARIANTS).
+        std::fs::write(
+            home.settings_path(),
+            r#"{"web_enabled":"true","selected_model_config":null,"port":9000,"extra":1}"#,
+        )
+        .unwrap();
+        let loaded = HarnessSettings::load(&home).unwrap();
+        assert!(loaded.soul_enabled && !loaded.web_enabled);
+        assert_eq!((loaded.port, loaded.selected_model_config), (9000, None));
+    }
 
     #[test]
     fn governed_registry_follows_the_configured_path_only_inside_data() {
