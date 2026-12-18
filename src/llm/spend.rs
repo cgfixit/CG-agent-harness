@@ -489,14 +489,26 @@ pub fn append_row_within(path: &Path, record: &Value, retention: bounded_log::Re
             return;
         }
     };
-    let _guard = APPEND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    match bounded_log::append_until(
-        path,
-        &line,
-        retention.max_bytes,
-        Instant::now() + retention.lease_wait,
-        retention.lease_retry,
-    ) {
+    // As `audit::Sink::append`: one non-blocking attempt under the lock, the
+    // wait outside it, so a long configured wait never stalls a short one.
+    let deadline = Instant::now() + retention.lease_wait;
+    let outcome = loop {
+        let attempt = {
+            let _guard = APPEND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            bounded_log::append(path, &line, retention.max_bytes)
+        };
+        match attempt {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(
+                    retention
+                        .lease_retry
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+            other => break other,
+        }
+    };
+    match outcome {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
             tracing::warn!("spend ledger path refused parent-directory components");
@@ -1009,6 +1021,29 @@ mod tests {
         holder.join().unwrap();
         let ledger = std::fs::read_to_string(&path).unwrap_or_default();
         assert_eq!(ledger.lines().count(), 1, "a billed row outwaits a busy lease");
+    }
+
+    #[test]
+    fn a_long_lease_wait_never_holds_the_inline_append_past_its_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spend.jsonl");
+        let lease = crate::common::file_lease::FileLease::acquire(&dir.path().join("spend.jsonl.lock"), true).unwrap();
+        let cfg = AppConfig::from_str("logging:\n  audit_lease_wait_ms: 2000\n", Path::new("config.yaml")).unwrap();
+        let waiting_path = path.clone();
+        let waiting = std::thread::spawn(move || {
+            append_row_within(
+                &waiting_path,
+                &json!({"provider": "grok"}),
+                bounded_log::retention(&cfg),
+            );
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let started = Instant::now();
+        append_row(&path, &json!({"provider": "claude"}), 1 << 20);
+        let inline = started.elapsed();
+        drop(lease);
+        waiting.join().unwrap();
+        assert!(inline < Duration::from_millis(500), "inline append waited {inline:?}");
     }
 
     #[test]
