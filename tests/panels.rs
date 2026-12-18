@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::routing::get;
 use axum::Router;
+use cgagentharness::common::credential_store::{CredentialStore, StoreError};
 use common::*;
 use reqwest::Method;
 use serde_json::json;
@@ -65,7 +66,9 @@ async fn api_keys_panel_writes_dotenv_and_never_returns_values() {
     assert_eq!(row["configured"], true);
     assert_eq!(row["masked"], "••••••••1234");
     assert_eq!(row["source"], "file");
-    assert_eq!(row["pending_restart"], true);
+    let inherited = std::env::var_os("DEEPAGENT_API_KEY").is_some();
+    assert_eq!(row["environment_override"], inherited);
+    assert_eq!(row["pending_restart"], !inherited);
     let env = std::fs::read_to_string(s.home.join(".env")).unwrap();
     assert!(env.contains("export DEEPAGENT_API_KEY='dak-abcdefghijklmnopqrstuvwxyz1234'"));
     assert!(env.contains(r"export CGAGENTHARNESS_API_KEY='it'\''s-a-key-1234567'"));
@@ -152,17 +155,93 @@ async fn api_keys_panel_writes_dotenv_and_never_returns_values() {
     }
 }
 
+#[derive(Default)]
+struct StatusOutage {
+    saved: std::sync::Mutex<Option<String>>,
+    verified: std::sync::atomic::AtomicBool,
+}
+
+impl CredentialStore for StatusOutage {
+    fn get(&self, name: &str) -> Result<Option<String>, StoreError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.verified.load(SeqCst) {
+            return Err(StoreError::Unavailable);
+        }
+        if name != "TAVILY_API_KEY" {
+            return Ok(None);
+        }
+        let saved = self.saved.lock().unwrap().clone();
+        self.verified.store(saved.is_some(), SeqCst);
+        Ok(saved)
+    }
+
+    fn set(&self, _: &str, value: &str) -> Result<(), StoreError> {
+        *self.saved.lock().unwrap() = Some(value.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> Result<(), StoreError> {
+        *self.saved.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn api_keys_panel_failed_refresh_cannot_deny_a_verified_write() {
+    let model = start_mock_model().await;
+    let store = Arc::new(StatusOutage::default());
+    let options = ServerOptions {
+        credential_store: Some(store.clone()),
+        ..ServerOptions::default()
+    };
+    let s = spawn_server(&model.base_url(), options).await;
+    let secret = "synthetic-refresh-value-1234";
+    let (status, saved) = s
+        .post_json("/api/keys", json!({"keys": {"TAVILY_API_KEY": secret}}))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(saved["written"], json!(["TAVILY_API_KEY"]));
+    assert!(store.saved.lock().unwrap().as_deref() == Some(secret));
+    let (status, refreshed) = s.get_json("/api/keys").await;
+    assert_eq!(status, 200);
+    for body in [saved, refreshed] {
+        assert!(!body.to_string().contains(secret));
+        let warning = body["credential_warnings"].to_string();
+        assert!(!warning.contains("not saved"));
+        assert!(warning.contains("unavailable"));
+        let row = body["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == "TAVILY_API_KEY")
+            .unwrap();
+        assert_eq!(row["saved_unknown"], true);
+        assert_eq!(row["active_unknown"], !row["environment_override"].as_bool().unwrap());
+        assert_eq!(row["pending_restart"], false);
+        let startup = body["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == "DEEPAGENT_API_KEY")
+            .unwrap();
+        assert_eq!(startup["saved_unknown"], true);
+        assert_eq!(startup["active_unknown"], false);
+        assert_eq!(startup["pending_restart"], false);
+    }
+    assert!(!s.audit_log().contains(secret));
+}
+
 struct RefuseStore;
 
-impl cgagentharness::common::credential_store::CredentialStore for RefuseStore {
-    fn get(&self, _: &str) -> Result<Option<String>, cgagentharness::common::credential_store::StoreError> {
-        Err(cgagentharness::common::credential_store::StoreError::Unavailable)
+impl CredentialStore for RefuseStore {
+    fn get(&self, _: &str) -> Result<Option<String>, StoreError> {
+        Err(StoreError::Unavailable)
     }
-    fn set(&self, _: &str, _: &str) -> Result<(), cgagentharness::common::credential_store::StoreError> {
-        Err(cgagentharness::common::credential_store::StoreError::Unavailable)
+    fn set(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Err(StoreError::Unavailable)
     }
-    fn delete(&self, _: &str) -> Result<(), cgagentharness::common::credential_store::StoreError> {
-        Err(cgagentharness::common::credential_store::StoreError::Unavailable)
+    fn delete(&self, _: &str) -> Result<(), StoreError> {
+        Err(StoreError::Unavailable)
     }
 }
 

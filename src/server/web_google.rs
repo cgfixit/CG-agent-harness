@@ -11,7 +11,6 @@ use super::web_policy::{canonical_url, error};
 use super::web_provider::{falls_through, hop_budget, plan_hops, timed_hops, Hop, SearchProvider};
 use super::web_search::{parse_html, run_web_cpu, WebTool};
 use crate::common::audit::Audit;
-use crate::common::credential_store::CredentialStore;
 use crate::common::errors::Result;
 
 /// Public Google answers bursts with challenges: chat searches there are at
@@ -701,12 +700,13 @@ impl WebTool {
             }
         }
         let home = self.tools_dir.parent().unwrap_or(&self.tools_dir);
-        match crate::common::credential_store::OsCredentialStore::for_home(home).get(name) {
-            Ok(value) => Ok(value.unwrap_or_default()),
+        let store = crate::common::credential_store::OsCredentialStore::for_home(home);
+        match super::env_keys::stored_provider_key(&store, &home.join(".env"), name) {
+            Ok(value) => Ok(value),
             Err(crate::common::credential_store::StoreError::Unavailable) => Ok(String::new()),
             Err(_) => Err(error(
                 "WEB_SEARCH_KEY_UNAVAILABLE",
-                "Cannot read the saved search key from the OS credential store",
+                "Cannot read the saved search key. Check API Keys for a pending import or store error",
             )),
         }
     }

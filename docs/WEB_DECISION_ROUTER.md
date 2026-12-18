@@ -30,8 +30,9 @@ quota refusals pause a provider (600 seconds; paid quota until the next clock ho
 providers and UTC resets; a URL-policy refusal of the fallback returns the
 keyed failure. Blocks override allow rules. Refusals and `/web status` offer
 `/web unblock` for fully blocked Google. Forced `google-public` offers no key.
-Status shows public Google permission. `search_selection` identifies the primary
-provider and automatic selection. Audit records fallback hops and SerpAPI bursts.
+Status shows public Google permission. `search_selection` identifies primary and
+automatic selection. [Pending imports](INSTALL.md#supported-managed-keys) stay withheld.
+Audit records fallback hops and SerpAPI bursts.
 
 Paid hops reserve units before dispatch in `tools/web_units.sqlite`. Restart-only
 ceilings per home and UTC day ship 30 Tavily credits, 8 SerpAPI searches and 30

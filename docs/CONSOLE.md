@@ -128,7 +128,7 @@ at the last `::`. For web queries, `--` ends flag parsing.
 |---|---|
 | `/agent [help]` | Coding commands and approval: [workflow](CODING_PIPELINE.md#93-run-it-from-the-console) |
 | `/analytics` | Read session, spend and coding analytics. |
-| `/api`, `/api set <KEY> <value>`, `/api clear <KEY>` | Manage a supported credential. |
+| `/api`, `/api set <KEY> <value>`, `/api clear <KEY>` | [Credentials](INSTALL.md#supported-managed-keys). Unknown means unreadable. |
 | `/browse <site> [site ...] <task>`, `/browse cancel` | Administrator browser task on the named sites only, stopped by `cancel`; **Page request details** lists others, and a redirect needs its exact origin granted ([browser use](Browser-Use.md)). |
 | `/clear` | Clear display, staged reviews and continuation. |
 | `/connectors` | Connector catalog; activates nothing |

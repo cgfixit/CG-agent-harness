@@ -768,35 +768,18 @@ fn with_key_store<T>(
 fn key_status(state: &AppState) -> Result<Value, crate::common::errors::HarnessError> {
     let path = state.home.env_path();
     let plaintext = plaintext_keys(state);
-    let (stored, warnings) = if plaintext {
+    let (keys, warnings) = if plaintext {
         (
-            env_keys::read_startup_keys(&path).map_err(|error| {
-                crate::common::errors::HarnessError::new(env_keys::ENV_KEY_ERROR, error.to_string())
-            })?,
+            env_keys::read_status(&path, &state.key_file_sources)?,
             state.credential_warnings.clone(),
         )
     } else {
-        let (stored, store_warning) = with_key_store(state, env_keys::saved_from_store)?;
+        let (keys, store_warnings) = with_key_store(state, |store| {
+            env_keys::store_status(store, &state.key_file_sources, &path)
+        })?;
         let mut warnings = state.credential_warnings.clone();
-        if let Some(warning) = store_warning {
-            warnings.push(warning);
-        }
-        if let Ok(names) = env_keys::legacy_managed_names(&path) {
-            for name in names {
-                if !warnings.iter().any(|warning| warning.contains(&name)) {
-                    warnings.push(crate::common::credential_store::migration_warning(
-                        &name,
-                        crate::common::credential_store::StoreError::Unavailable,
-                    ));
-                }
-            }
-        }
-        (stored, warnings)
-    };
-    let keys = if plaintext {
-        env_keys::read_status(&path, &state.key_file_sources)?
-    } else {
-        env_keys::status_rows(&stored, &state.key_file_sources, true)
+        warnings.extend(store_warnings);
+        (keys, warnings)
     };
     Ok(json!({
         "keys": keys,
@@ -841,7 +824,9 @@ pub async fn api_keys_set(
         let written = if plaintext_keys(&worker) {
             env_keys::update_keys(&path, &req.keys, &req.clear)
         } else {
-            with_key_store(&worker, |store| env_keys::update_os_keys(store, &req.keys, &req.clear))
+            with_key_store(&worker, |store| {
+                env_keys::update_os_keys_at(Some(&path), store, &req.keys, &req.clear)
+            })
         }?;
         Ok::<_, crate::common::errors::HarnessError>(written)
     })
@@ -861,9 +846,17 @@ pub async fn api_keys_set(
         }
     })?;
     let mut out = written;
-    let status = super::structured_memory::off_worker(move || key_status(&state))
+    let worker = Arc::clone(&state);
+    let status = super::structured_memory::off_worker(move || key_status(&worker))
         .await
-        .map_err(|e| ApiError::from_err(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        .unwrap_or_else(|_| {
+            let plaintext = plaintext_keys(&state);
+            json!({
+                "keys": env_keys::unknown_status(&state.key_file_sources, !plaintext),
+                "credential_warnings": ["Update completed. Current credential status is unknown. Refresh API Keys before retrying."],
+                "store": if plaintext { "plaintext-file" } else { crate::common::credential_store::OS_STORE_LABEL },
+            })
+        });
     out["keys"] = status["keys"].clone();
     out["credential_warnings"] = status["credential_warnings"].clone();
     out["store"] = status["store"].clone();

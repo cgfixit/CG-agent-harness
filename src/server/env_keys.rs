@@ -148,7 +148,11 @@ fn parse_env_text(text: &str) -> BTreeMap<String, String> {
 }
 
 pub fn read_startup_keys(path: &Path) -> anyhow::Result<BTreeMap<String, String>> {
-    let keys = parse_env_text(&crate::common::credential_store::read_private_text(path)?);
+    checked_assignments(&crate::common::credential_store::read_private_text(path)?)
+}
+
+fn checked_assignments(text: &str) -> anyhow::Result<BTreeMap<String, String>> {
+    let keys = parse_env_text(text);
     for (name, value) in &keys {
         validate_value(name, value)
             .map_err(|_| anyhow::anyhow!("credential file contains an invalid managed value"))?;
@@ -183,14 +187,30 @@ pub fn status_rows(
     loaded_from_saved: &BTreeSet<String>,
     from_store: bool,
 ) -> Vec<Value> {
+    key_rows(stored, loaded_from_saved, from_store, &BTreeSet::new(), &[])
+}
+
+fn key_rows(
+    stored: &BTreeMap<String, String>,
+    loaded_from_saved: &BTreeSet<String>,
+    from_store: bool,
+    unknown: &BTreeSet<&str>,
+    pending_imports: &[String],
+) -> Vec<Value> {
     let saved_label = if from_store { "os_store" } else { "file" };
     let hot_saved = if from_store { "saved_store" } else { "saved_file" };
     MANAGED_KEYS
         .iter()
         .map(|spec| {
+            let saved_unknown = unknown.contains(spec.name);
             let hot_reload = HOT_RELOAD_KEYS.contains(&spec.name);
             let from_saved = loaded_from_saved.contains(spec.name) || std::env::var_os(spec.name).is_none();
-            let live = if hot_reload && from_saved {
+            let migration_pending = pending_imports.iter().any(|name| name == spec.name);
+            let withheld = migration_pending && hot_reload && from_saved;
+            let active_unknown = saved_unknown && hot_reload && from_saved && !withheld;
+            let live = if withheld {
+                String::new()
+            } else if hot_reload && from_saved {
                 stored.get(spec.name).cloned().unwrap_or_default()
             } else {
                 std::env::var(spec.name).unwrap_or_default().trim().to_string()
@@ -201,6 +221,8 @@ pub fn status_rows(
                 "env"
             } else if !saved.is_empty() {
                 saved_label
+            } else if saved_unknown {
+                "unknown"
             } else {
                 "unset"
             };
@@ -213,13 +235,16 @@ pub fn status_rows(
                 "configured": !value_for_mask.is_empty(),
                 "masked": if value_for_mask.is_empty() { String::new() } else { mask(&value_for_mask) },
                 "source": source,
+                "saved_unknown": saved_unknown,
+                "migration_pending": migration_pending,
+                "active_unknown": active_unknown,
                 "saved_configured": !saved.is_empty(),
                 "saved_masked": if saved.is_empty() { String::new() } else { mask(&saved) },
                 "active_configured": if hot_reload && from_saved { !live.is_empty() } else { active["active_configured"].as_bool().unwrap_or(false) },
                 "active_masked": if live.is_empty() { String::new() } else { mask(&live) },
-                "active_source": if hot_reload && from_saved { hot_saved } else { active["active_source"].as_str().unwrap_or("unset") },
-                "environment_override": !loaded_from_saved.contains(spec.name) && std::env::var_os(spec.name).is_some(),
-                "pending_restart": !hot_reload && saved != live,
+                "active_source": if withheld { "migration_pending" } else if hot_reload && from_saved { hot_saved } else { active["active_source"].as_str().unwrap_or("unset") },
+                "environment_override": !from_saved,
+                "pending_restart": from_saved && !saved_unknown && !migration_pending && !hot_reload && saved != live,
             })
         })
         .collect()
@@ -307,6 +332,8 @@ pub fn update_keys(path: &Path, updates: &BTreeMap<String, String>, clear: &[Str
     if rendered.len() > 65536 {
         return Err(err("credential file exceeds 64 KiB"));
     }
+    // Refuse an unusable file before committing it, while allowing a repair of the bad name.
+    checked_assignments(&rendered).map_err(|e| err(e.to_string()))?;
     write_private_text_atomic(path, rendered.as_bytes())?;
     Ok(result_json(&cleaned, clear, &path.display().to_string()))
 }
@@ -335,11 +362,7 @@ pub fn load_startup(
 ) -> anyhow::Result<StartupKeys> {
     use crate::common::credential_store::{migration_warning, StoreError};
     let text = crate::common::credential_store::read_private_text(path)?;
-    let assignments = parse_env_text(&text);
-    for (name, value) in &assignments {
-        validate_value(name, value)
-            .map_err(|_| anyhow::anyhow!("credential file contains an invalid managed value"))?;
-    }
+    let assignments = checked_assignments(&text)?;
     if allow_plaintext {
         return Ok(StartupKeys {
             values: assignments,
@@ -358,9 +381,10 @@ pub fn load_startup(
                 .to_string(),
         );
     }
+    let unavailable = report.failed.iter().any(|(_, error)| *error == StoreError::Unavailable);
     let failed: BTreeSet<String> = report.failed.into_iter().map(|(name, _)| name).collect();
     let mut values = BTreeMap::new();
-    if !warnings.iter().any(|warning| warning.contains("unavailable")) {
+    if !unavailable {
         for spec in MANAGED_KEYS {
             if failed.contains(spec.name) {
                 continue;
@@ -387,41 +411,104 @@ pub fn load_startup(
     Ok(StartupKeys { values, warnings })
 }
 
-pub fn saved_from_store(
-    store: &dyn crate::common::credential_store::CredentialStore,
-) -> Result<(BTreeMap<String, String>, Option<String>)> {
-    use crate::common::credential_store::{save_refusal, StoreError};
-    let _guard = KEY_MUTATION.lock().map_err(|_| err("credential lock unavailable"))?;
-    let mut saved = BTreeMap::new();
-    for spec in MANAGED_KEYS {
-        match store.get(spec.name) {
-            Ok(Some(value)) => match validate_value(spec.name, &value) {
+#[derive(Default)]
+struct StoreSnapshot {
+    values: BTreeMap<String, String>,
+    unknown: BTreeSet<&'static str>,
+    warning: Option<String>,
+}
+
+fn store_snapshot(store: &dyn crate::common::credential_store::CredentialStore) -> StoreSnapshot {
+    use crate::common::credential_store::StoreError;
+    let mut snapshot = StoreSnapshot::default();
+    for (index, spec) in MANAGED_KEYS.iter().enumerate() {
+        let name = spec.name;
+        match store.get(name) {
+            Ok(Some(value)) => match validate_value(name, &value) {
                 Ok(cleaned) => {
-                    saved.insert(spec.name.to_string(), cleaned);
+                    snapshot.values.insert(name.to_string(), cleaned);
                 }
                 Err(_) => {
-                    return Ok((
-                        saved,
-                        Some(format!(
-                            "{} in the OS credential store is not a valid managed value and was ignored.",
-                            spec.name
-                        )),
-                    ));
+                    snapshot.unknown.insert(name);
+                    snapshot.warning.get_or_insert_with(|| {
+                        format!("{name} in the OS credential store is not a valid managed value and was ignored.")
+                    });
                 }
             },
             Ok(None) => {}
             Err(StoreError::Unavailable) => {
-                return Ok((BTreeMap::new(), Some(save_refusal(StoreError::Unavailable).to_string())))
+                snapshot
+                    .unknown
+                    .extend(MANAGED_KEYS[index..].iter().map(|key| key.name));
+                snapshot.warning =
+                    Some("OS credential store unavailable. Unlock it and refresh to check unknown values.".into());
+                break;
             }
             Err(_) => {
-                return Ok((
-                    saved,
-                    Some(format!("{} could not be read from the OS credential store.", spec.name)),
-                ));
+                snapshot.unknown.insert(name);
+                snapshot
+                    .warning
+                    .get_or_insert_with(|| format!("{name} could not be read from the OS credential store."));
             }
         }
     }
-    Ok((saved, None))
+    snapshot
+}
+
+pub fn saved_from_store(
+    store: &dyn crate::common::credential_store::CredentialStore,
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let _guard = KEY_MUTATION.lock().map_err(|_| err("credential lock unavailable"))?;
+    let snapshot = store_snapshot(store);
+    Ok((snapshot.values, snapshot.warning))
+}
+
+pub(super) fn store_status(
+    store: &dyn crate::common::credential_store::CredentialStore,
+    loaded_from_saved: &BTreeSet<String>,
+    path: &Path,
+) -> Result<(Vec<Value>, Vec<String>)> {
+    let _guard = KEY_MUTATION.lock().map_err(|_| err("credential lock unavailable"))?;
+    let Ok(pending) = legacy_managed_names(path) else {
+        return Ok((
+            unknown_status(loaded_from_saved, true),
+            vec!["Cannot check the private .env for pending imports. Credential status is unknown.".to_string()],
+        ));
+    };
+    let snapshot = store_snapshot(store);
+    let keys = key_rows(&snapshot.values, loaded_from_saved, true, &snapshot.unknown, &pending);
+    let mut warnings: Vec<_> = snapshot.warning.into_iter().collect();
+    for name in pending {
+        warnings.push(format!("{name} remains in the private .env file and may return on restart. Save or clear this key to resolve its pending import."));
+    }
+    Ok((keys, warnings))
+}
+
+/// A later status lookup cannot turn an acknowledged mutation into a refusal.
+pub(super) fn unknown_status(loaded: &BTreeSet<String>, from_store: bool) -> Vec<Value> {
+    let unknown = MANAGED_KEYS.iter().map(|spec| spec.name).collect();
+    key_rows(&BTreeMap::new(), loaded, from_store, &unknown, &[])
+}
+
+/// Exclude unverified imports and do not observe a write halfway through verification.
+pub(super) fn stored_provider_key(
+    store: &dyn crate::common::credential_store::CredentialStore,
+    path: &Path,
+    name: &str,
+) -> std::result::Result<String, crate::common::credential_store::StoreError> {
+    use crate::common::credential_store::StoreError;
+    let _guard = KEY_MUTATION.lock().map_err(|_| StoreError::ReadFailed)?;
+    if legacy_managed_names(path)
+        .map_err(|_| StoreError::ReadFailed)?
+        .iter()
+        .any(|key| key == name)
+    {
+        return Err(StoreError::ReadFailed);
+    }
+    match store.get(name)? {
+        Some(value) => validate_value(name, &value).map_err(|_| StoreError::ReadFailed),
+        None => Ok(String::new()),
+    }
 }
 
 pub fn update_os_keys(
@@ -429,41 +516,41 @@ pub fn update_os_keys(
     updates: &BTreeMap<String, String>,
     clear: &[String],
 ) -> Result<Value> {
-    use crate::common::credential_store::{save_refusal, secret_eq, StoreError, OS_STORE_LABEL};
+    update_os_keys_at(None, store, updates, clear)
+}
+
+/// An explicit, verified panel update supersedes a pending legacy import of the same name.
+/// Never remove unrelated lines or a source that changed while the OS operation ran.
+pub(super) fn update_os_keys_at(
+    path: Option<&Path>,
+    store: &dyn crate::common::credential_store::CredentialStore,
+    updates: &BTreeMap<String, String>,
+    clear: &[String],
+) -> Result<Value> {
+    use crate::common::credential_store::{
+        read_private_text, save_refusal, strip_assignments, update_verified, OS_STORE_LABEL,
+    };
     let cleaned = clean_updates(updates, clear)?;
     let _guard = KEY_MUTATION.lock().map_err(|_| err("credential lock unavailable"))?;
-    let mut prior = Vec::new();
-    for name in cleaned.keys() {
-        prior.push((name.clone(), store.get(name).map_err(|error| err(save_refusal(error)))?));
-    }
-    let mut applied = Vec::new();
-    for (name, secret) in &cleaned {
-        let result = if secret.is_empty() {
-            store.delete(name).map(|()| applied.push(name))
-        } else {
-            store.set(name, secret).and_then(|()| {
-                applied.push(name);
-                match store.get(name) {
-                    Ok(Some(got)) if secret_eq(&got, secret) => Ok(()),
-                    Ok(_) => Err(StoreError::VerifyMismatch),
-                    Err(error) => Err(error),
-                }
-            })
-        };
-        if let Err(error) = result {
-            let mut restored = true;
-            for (prior_name, prior_value) in prior.iter().rev() {
-                if !applied.contains(&prior_name) {
-                    continue;
-                }
-                let undo = match prior_value {
-                    Some(value) => store.set(prior_name, value),
-                    None => store.delete(prior_name),
-                };
-                restored &= undo.is_ok();
-            }
-            let error = if restored { error } else { StoreError::CleanupFailed };
-            return Err(err(save_refusal(error)));
+    let legacy = path
+        .map(|path| {
+            let text =
+                read_private_text(path).map_err(|_| err("Cannot check the private .env for pending imports."))?;
+            let kept = strip_assignments(&text, &cleaned.keys().cloned().collect());
+            Ok::<_, HarnessError>((path, text, kept))
+        })
+        .transpose()?;
+    let changes: Vec<_> = cleaned
+        .iter()
+        .map(|(name, value)| (name.as_str(), (!value.is_empty()).then_some(value.as_str())))
+        .collect();
+    update_verified(store, &changes).map_err(|error| err(save_refusal(error)))?;
+    if let Some((path, text, kept)) = legacy {
+        if text != kept
+            && (read_private_text(path).ok().as_deref() != Some(&text)
+                || write_private_text_atomic(path, kept.as_bytes()).is_err())
+        {
+            return Err(err("OS credential update verified, but the private .env could not be reconciled. A legacy value may return on restart. Check API Keys and the file before retrying."));
         }
     }
     Ok(result_json(&cleaned, clear, OS_STORE_LABEL))
@@ -502,6 +589,33 @@ mod tests {
             self.values.lock().unwrap().remove(name);
             Ok(())
         }
+    }
+
+    #[test]
+    fn invalid_entry_does_not_hide_readable_neighbors() {
+        let invalid = "invalid\nfixture";
+        let next = "synthetic-credential-1221";
+        let store = MemoryStore {
+            values: Mutex::new(BTreeMap::from([
+                ("SERPAPI_API_KEY".into(), invalid.into()),
+                ("TAVILY_API_KEY".into(), next.into()),
+            ])),
+        };
+        let loaded = BTreeSet::from(["SERPAPI_API_KEY".into(), "TAVILY_API_KEY".into()]);
+        let home = tempfile::tempdir().unwrap();
+        let (rows, warnings) = store_status(&store, &loaded, &home.path().join(".env")).unwrap();
+        let warning = &warnings[0];
+        assert!(warning.contains("SERPAPI_API_KEY"));
+        assert!(!warning.contains(invalid) && !warning.contains(next));
+        let row = |name: &str| rows.iter().find(|key| key["name"] == name).unwrap();
+        assert_eq!(row("SERPAPI_API_KEY")["active_unknown"], true);
+        assert_eq!(row("SERPAPI_API_KEY")["saved_unknown"], true);
+        let tavily = row("TAVILY_API_KEY");
+        assert_eq!(tavily["saved_unknown"], false);
+        assert_eq!(tavily["pending_restart"], false);
+        assert_eq!(tavily["saved_masked"], mask(next));
+        assert_eq!(tavily["active_masked"], mask(next));
+        assert!(!tavily.to_string().contains(next));
     }
 
     struct PanicStore;
@@ -581,10 +695,10 @@ mod tests {
             Err(StoreError::Unavailable)
         }
         fn set(&self, _: &str, _: &str) -> std::result::Result<(), StoreError> {
-            Err(StoreError::Unavailable)
+            panic!("unavailable snapshot must prevent mutation")
         }
         fn delete(&self, _: &str) -> std::result::Result<(), StoreError> {
-            Err(StoreError::Unavailable)
+            panic!("unavailable snapshot must prevent mutation")
         }
     }
 
@@ -600,12 +714,16 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// Reads succeed until the first write lands; then every read returns `read_back`.
+    /// Only the first post-write read returns `read_back`; undo can be verified.
     struct ReadBackStore {
         values: Mutex<BTreeMap<String, String>>,
         written: Mutex<bool>,
         read_back: std::result::Result<Option<String>, StoreError>,
         cleanup_fails: bool,
+        read_failed: Mutex<bool>,
+        silent_cleanup: bool,
+        silent_name: &'static str,
+        repeat_read_failure: bool,
     }
 
     impl ReadBackStore {
@@ -618,6 +736,10 @@ mod tests {
                 written: Mutex::new(false),
                 read_back,
                 cleanup_fails: false,
+                read_failed: Mutex::new(false),
+                silent_cleanup: false,
+                silent_name: "GROK_API_KEY",
+                repeat_read_failure: false,
             }
         }
 
@@ -628,23 +750,31 @@ mod tests {
 
     impl CredentialStore for ReadBackStore {
         fn get(&self, name: &str) -> std::result::Result<Option<String>, StoreError> {
-            if *self.written.lock().unwrap() {
+            let mut read_failed = self.read_failed.lock().unwrap();
+            if name == "GROK_API_KEY" && *self.written.lock().unwrap() && (!*read_failed || self.repeat_read_failure) {
+                *read_failed = true;
                 return self.read_back.clone();
             }
             Ok(self.values.lock().unwrap().get(name).cloned())
         }
         fn set(&self, name: &str, value: &str) -> std::result::Result<(), StoreError> {
-            let mut written = self.written.lock().unwrap();
-            if self.cleanup_fails && *written {
+            let failed = *self.read_failed.lock().unwrap();
+            if self.cleanup_fails && failed {
                 return Err(StoreError::WriteFailed);
             }
-            *written = true;
+            if self.silent_cleanup && name == self.silent_name && failed {
+                return Ok(());
+            }
+            *self.written.lock().unwrap() = true;
             self.values.lock().unwrap().insert(name.to_string(), value.to_string());
             Ok(())
         }
         fn delete(&self, name: &str) -> std::result::Result<(), StoreError> {
             if self.cleanup_fails {
                 return Err(StoreError::WriteFailed);
+            }
+            if self.silent_cleanup && name == self.silent_name {
+                return Ok(());
             }
             self.values.lock().unwrap().remove(name);
             Ok(())
@@ -689,6 +819,166 @@ mod tests {
             assert!(error.message.contains("may still be in the OS credential store"));
             assert!(!error.message.contains("not saved"));
             assert!(!error.message.contains(NEW) && !error.message.contains(PRIOR));
+        }
+    }
+    #[test]
+    fn os_save_verifies_silent_undo_failures_and_restores_earlier_batch_keys() {
+        for (silent, silent_name) in [
+            (false, "GROK_API_KEY"),
+            (true, "GROK_API_KEY"),
+            (true, "ANTHROPIC_API_KEY"),
+        ] {
+            for prior in [Some(PRIOR), None] {
+                let mut store = ReadBackStore::new(prior, Err(StoreError::ReadFailed));
+                store.silent_cleanup = silent;
+                store.silent_name = silent_name;
+                store
+                    .values
+                    .lock()
+                    .unwrap()
+                    .insert("ANTHROPIC_API_KEY".into(), PRIOR.into());
+                let mut updates = grok_update();
+                updates.insert("ANTHROPIC_API_KEY".into(), NEW.into());
+                let error = update_os_keys(&store, &updates, &[]).unwrap_err();
+                let values = store.values.lock().unwrap();
+                let expected = if silent && silent_name == "GROK_API_KEY" {
+                    Some(NEW)
+                } else {
+                    prior
+                };
+                assert!(values.get("GROK_API_KEY").map(String::as_str) == expected);
+                assert!(
+                    values.get("ANTHROPIC_API_KEY").map(String::as_str)
+                        == Some(if silent && silent_name == "ANTHROPIC_API_KEY" {
+                            NEW
+                        } else {
+                            PRIOR
+                        })
+                );
+                assert_eq!(error.code, ENV_KEY_ERROR);
+                assert_eq!(error.message.contains("Restoration is uncertain"), silent);
+                assert_eq!(error.message.contains("not saved"), !silent);
+                assert!(!error.message.contains(NEW) && !error.message.contains(PRIOR));
+            }
+        }
+    }
+
+    #[test]
+    fn pending_import_is_withheld_until_explicit_verified_replacement_or_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let name = "TAVILY_API_KEY";
+        let legacy = b"# keep\nexport TAVILY_API_KEY=first\r\nTAVILY_API_KEY=second\nOTHER=value";
+        for clear in [false, true] {
+            write_private_text_atomic(&path, legacy).unwrap();
+            let store = MemoryStore {
+                values: Mutex::new(BTreeMap::from([(name.into(), PRIOR.into())])),
+            };
+            let loaded = BTreeSet::from([name.into()]);
+            let (rows, _) = store_status(&store, &loaded, &path).unwrap();
+            let key = rows.iter().find(|row| row["name"] == name).unwrap();
+            assert_eq!(key["migration_pending"], true);
+            assert_eq!(key["active_configured"], false);
+            assert!(stored_provider_key(&store, &path, name).is_err());
+            let (mut updates, mut clears) = (BTreeMap::new(), Vec::new());
+            if clear {
+                clears.push(name.to_string());
+            } else {
+                updates.insert(name.to_string(), NEW.to_string());
+            }
+            assert!(update_os_keys_at(Some(&path), &DownStore, &updates, &clears).is_err());
+            assert!(std::fs::read(&path).unwrap() == legacy);
+            update_os_keys_at(Some(&path), &store, &updates, &clears).unwrap();
+            assert!(std::fs::read(&path).unwrap() == b"# keep\nOTHER=value");
+            let restarted = load_startup(&path, false, &store).unwrap();
+            assert!(restarted.values.get(name).map(String::as_str) == (!clear).then_some(NEW));
+            assert!(stored_provider_key(&store, &path, name).unwrap() == if clear { "" } else { NEW });
+        }
+    }
+
+    #[test]
+    fn invalid_untouched_plaintext_assignment_refuses_before_commit_but_can_be_repaired() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let invalid = b"DEEPAGENT_API_KEY=''\n";
+        write_private_text_atomic(&path, invalid).unwrap();
+        assert!(update_keys(&path, &grok_update(), &[]).is_err());
+        assert!(std::fs::read(&path).unwrap() == invalid);
+        update_keys(&path, &grok_update(), &["DEEPAGENT_API_KEY".into()]).unwrap();
+        assert!(read_startup_keys(&path)
+            .unwrap()
+            .get("GROK_API_KEY")
+            .is_some_and(|v| v == NEW));
+    }
+
+    #[test]
+    fn os_clear_is_verified_and_restored_when_a_later_save_fails() {
+        let store = ReadBackStore::new(Some(PRIOR), Err(StoreError::ReadFailed));
+        store
+            .values
+            .lock()
+            .unwrap()
+            .insert("ANTHROPIC_API_KEY".into(), PRIOR.into());
+        let error = update_os_keys(&store, &grok_update(), &["ANTHROPIC_API_KEY".into()]).unwrap_err();
+        assert_eq!(error.code, ENV_KEY_ERROR);
+        assert!(store.values.lock().unwrap().values().all(|value| value == PRIOR));
+        assert_eq!(store.values.lock().unwrap().len(), 2);
+
+        let store = MemoryStore {
+            values: Mutex::new(BTreeMap::from([("GROK_API_KEY".into(), PRIOR.into())])),
+        };
+        update_os_keys(&store, &BTreeMap::new(), &["GROK_API_KEY".into()]).unwrap();
+        assert!(store.values.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn os_clear_refuses_an_acknowledged_delete_that_keeps_the_value() {
+        struct NoDelete(MemoryStore);
+        impl CredentialStore for NoDelete {
+            fn get(&self, name: &str) -> std::result::Result<Option<String>, StoreError> {
+                self.0.get(name)
+            }
+            fn set(&self, name: &str, value: &str) -> std::result::Result<(), StoreError> {
+                self.0.set(name, value)
+            }
+            fn delete(&self, _: &str) -> std::result::Result<(), StoreError> {
+                Ok(())
+            }
+        }
+        let store = NoDelete(MemoryStore {
+            values: Mutex::new(BTreeMap::from([("GROK_API_KEY".into(), PRIOR.into())])),
+        });
+        let error = update_os_keys(&store, &BTreeMap::new(), &["GROK_API_KEY".into()]).unwrap_err();
+        assert_eq!(error.code, ENV_KEY_ERROR);
+        assert!(store.get("GROK_API_KEY").unwrap().as_deref() == Some(PRIOR));
+        assert!(!error.message.contains(PRIOR));
+    }
+    #[test]
+    fn failed_startup_import_restores_prior_key_but_withholds_it_and_retains_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        let text = format!("export GROK_API_KEY='{NEW}'\n");
+        write_private_text_atomic(&path, text.as_bytes()).unwrap();
+        let store = ReadBackStore::new(Some(PRIOR), Err(StoreError::ReadFailed));
+        let loaded = load_startup(&path, false, &store).unwrap();
+        assert!(!loaded.values.contains_key("GROK_API_KEY"));
+        assert!(store.grok().as_deref() == Some(PRIOR));
+        assert!(std::fs::read_to_string(path).unwrap() == text);
+        assert!(!loaded.warnings.is_empty());
+        assert!(loaded
+            .warnings
+            .iter()
+            .all(|warning| !warning.contains(NEW) && !warning.contains(PRIOR)));
+    }
+    #[test]
+    fn os_save_reports_uncertainty_when_restoration_cannot_be_read_back() {
+        for prior in [Some(PRIOR), None] {
+            let mut store = ReadBackStore::new(prior, Err(StoreError::Unavailable));
+            store.repeat_read_failure = true;
+            let error = update_os_keys(&store, &grok_update(), &[]).unwrap_err();
+            assert!(store.grok().as_deref() == prior);
+            assert_eq!(error.code, ENV_KEY_ERROR);
+            assert!(error.message.contains("Restoration is uncertain"));
+            assert!(!error.message.contains("not saved"));
         }
     }
 }

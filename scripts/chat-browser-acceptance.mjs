@@ -38,6 +38,7 @@ const CAPS={
 const visibleKeys=['SERPAPI_API_KEY','TAVILY_API_KEY','FIRECRAWL_API_KEY','GH_TOKEN','GROK_API_KEY','ANTHROPIC_API_KEY','CGAGENTHARNESS_WEBHOOK_TOKEN'];
 const hiddenKeys=['CGAGENTHARNESS_API_KEY','DEEPAGENT_API_KEY'];
 const savedKeys=new Map(hiddenKeys.map(name=>[name,'fixture-existing-key-9012']));
+let keyStatusMode='normal';
 let searchFallback=false; // /api/web/search answers as a public-Google hop after a failed Tavily; 'constructor' must not resolve to a label
 let automationFixture=null; // null keeps the unknown-path {} reply for the header feature probes
 let loopFixture=null;
@@ -172,15 +173,25 @@ const server=createServer(async(req,res)=>{
    for(const name of body.clear??[])savedKeys.delete(name);
    for(const [name,value] of Object.entries(body.keys??{}))savedKeys.set(name,value);
   }
+  if(req.method==='POST'&&keyStatusMode.startsWith('failed')){
+   reply({detail:{code:'KEY_SAVE',message:'Credential cleanup failed; saved state may have changed.'}},400);return;
+  }
+  if(req.method!=='POST'&&keyStatusMode==='failed-refresh'){
+   reply({detail:{code:'KEY_STATUS',message:'Credential status unavailable.'}},503);return;
+  }
   const keys=[...visibleKeys,...hiddenKeys].map(name=>{
    const saved=savedKeys.get(name);
    const live=['SERPAPI_API_KEY','TAVILY_API_KEY','FIRECRAWL_API_KEY'].includes(name);
    const masked=saved?'••••••••'+saved.slice(-4):'';
    return {name,label:name,detail:'Fixture credential',saved_configured:!!saved,saved_masked:masked,
-    active_configured:live&&!!saved,active_masked:live?masked:'',active_source:live&&saved?'saved_store':'unset',
-    pending_restart:!live&&!!saved,environment_override:false};
+    active_configured:live&&!!saved,active_masked:live?masked:'',active_source:live?'saved_store':'unset',
+    pending_restart:!live&&!!saved,environment_override:false,
+    ...(keyStatusMode==='pending'?{migration_pending:true,active_source:'migration_pending'}:{}),
+    ...(keyStatusMode==='unknown'?{saved_unknown:true,active_unknown:true}:{}),
+    ...(keyStatusMode==='inherited'?{saved_unknown:true,active_unknown:false,active_configured:true,
+     active_masked:'••••••••env1',active_source:'environment',environment_override:true}:{})};
   });
-  reply({written:Object.keys(body.keys??{}),path:'fixture-store',keys});return;
+  reply({written:Object.keys(body.keys??{}),path:'fixture-store',keys,credential_warnings:keyStatusMode==='unknown'?['Credential status unavailable.']:[]});return;
  }
  if(path==='/api/status'&&authFixture&&(!signedIn||mustChange)){reply({version:'fixture',auth_enabled:true});return;}
  if(path==='/api/status'&&authFixture&&authRole==='auditor'){reply({version:'fixture',auth_enabled:true,model:'mock',provider:'mock',chat_mode:'conversation',soul_enabled:false,memory_enabled:false,chat_tools_available:false,sessions:sessions.size});return;}
@@ -1303,6 +1314,52 @@ try {
   assert.equal(savedKeys.has(name),false);
  }
  assert.deepEqual([...savedKeys.keys()],hiddenKeys,'pane actions preserve existing hidden credentials');
+ const uncertainField=keyField('SERPAPI_API_KEY');
+ const uncertainStatus=`${uncertainField}?.previousElementSibling?.textContent`;
+ const uncertainClear=`[...${uncertainField}.form.querySelectorAll('button')].find(b=>b.textContent==='Clear saved value')`;
+ keyStatusMode='pending';await evaluate('refreshKeys()');
+ assert.equal(await evaluate(uncertainClear+'.disabled'),false,'a pending import can be cleared even when the store is empty');
+ assert.match(await evaluate(uncertainStatus),/pending import/);
+ keyStatusMode='unknown';await evaluate('refreshKeys()');
+ assert.match(await evaluate(uncertainStatus),/Saved: unknown · Active: unknown/);
+ assert.equal(await evaluate(`${uncertainClear}.disabled`),false,'unknown saved state can be explicitly cleared');
+ assert.equal(await evaluate(`${uncertainStatus}.includes('restart needed')`),false);
+ keyStatusMode='inherited';await evaluate('refreshKeys()');
+ assert.match(await evaluate(uncertainStatus),/Saved: unknown · Active: ••••••••env1 \(environment\)/);
+ keyStatusMode='normal';await evaluate('refreshKeys()');
+ keyStatusMode='failed-cleanup';
+ const postCount=()=>requests.filter(([method,path])=>method==='POST'&&path==='/api/keys').length;
+ const beforeFailure=postCount();
+ const otherField=keyField('TAVILY_API_KEY');
+ const busy=await evaluate(`(() => {
+  const first=${uncertainField}, second=${otherField};
+  first.value='fixture-cleanup-1234'; first.form.requestSubmit();
+  document.getElementById('tab-api-keys').click();
+  second.value='fixture-unexpected-1234'; second.form.requestSubmit();
+  return second.disabled;
+ })()`);
+ assert.equal(busy,true,'another key cannot overwrite pending feedback');
+ await until(`${uncertainStatus}?.startsWith('Saved: ••••••••1234')`);
+ assert.equal(postCount(),beforeFailure+1,'one write was sent, with no retry');
+ assert.equal(savedKeys.has('TAVILY_API_KEY'),false);
+ assert.equal(await evaluate(`${uncertainClear}.disabled`),false,'failed cleanup refreshes the changed saved value');
+ assert.equal(await evaluate('document.getElementById("pane-api-keys").textContent.includes("Credential cleanup failed")'),true);
+ keyStatusMode='failed-refresh';
+ await evaluate(`${uncertainField}.value='fixture-cleanup-5678';${uncertainField}.form.requestSubmit()`);
+ await until(`${uncertainStatus}?.startsWith('Saved: unknown')`);
+ assert.equal(await evaluate(`${uncertainClear}.disabled`),false);
+ assert.match(await evaluate(uncertainStatus),/Active: unknown/);
+ assert.equal(await evaluate('document.getElementById("pane-api-keys").textContent.includes("Could not refresh credential status")'),true);
+ keyStatusMode='normal';await evaluate(`${uncertainClear}.click()`);
+ await until(`${uncertainStatus}?.startsWith('Saved: unset')`);
+ keyStatusMode='unknown';
+ await send('/api set SERPAPI_API_KEY fixture-unknown-1234');
+ assert.equal(await evaluate('document.getElementById("stream").textContent.includes("Saved; current credential status is unknown")'),true);
+ await send('/api clear SERPAPI_API_KEY');
+ assert.equal(await evaluate('document.getElementById("stream").textContent.includes("Clear completed; current credential status is unknown")'),true);
+ assert.equal(await evaluate('[...document.querySelectorAll("#stream .msg.sys .body")].filter(p=>p.textContent==="Credential status unavailable.").length>=2'),true,'set and clear both show credential warnings');
+ keyStatusMode='normal';
+
  // /api set takes the value from the operator's line, not the parse echo,
  // and the transcript never prints it (no "normalized:" copy).
  await send('/API  set DEEPAGENT_API_KEY slash-secret-value-4321');

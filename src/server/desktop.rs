@@ -97,7 +97,11 @@ fn start() -> anyhow::Result<()> {
     };
     let key_name = crate::common::apikey::API_KEY_ENV;
     if let Some(key) = hello.initialize_key {
-        if loaded.values.contains_key(key_name) || std::env::var(key_name).is_ok() {
+        // Setup must not overwrite an existing key whose import failed.
+        let pending = !plaintext
+            && super::env_keys::legacy_managed_names(&home.env_path())
+                .map_or(true, |names| names.iter().any(|name| name == key_name));
+        if pending || loaded.values.contains_key(key_name) || std::env::var_os(key_name).is_some() {
             send(
                 json!({"error":"key_exists", "message":"An API key already exists; enter it in the console. Setup will not overwrite it."}),
             )?;
