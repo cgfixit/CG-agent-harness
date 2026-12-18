@@ -1509,6 +1509,7 @@ fn shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed() {
         cfg.flag_is_true("web.search.result_reads.enabled"),
         "web.search.result_reads.enabled must ship true"
     );
+    assert_eq!(cfg.bool_opt("web.observe.enabled"), Some(false));
     // Browser tasks ship on but stay administrator-only and need literal auth.enabled
     // (tests/auth_guards.rs); every takeover approval needs confirm and a reason
     // (tests/secure_portal.rs). Pinned so a flipped default is a visible decision.

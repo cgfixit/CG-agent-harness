@@ -69,6 +69,7 @@ mod web_google;
 pub mod web_index;
 pub mod web_intent;
 pub mod web_ledger;
+mod web_observe;
 pub mod web_policy;
 mod web_provider;
 pub mod web_research;
@@ -450,7 +451,9 @@ pub async fn build_app_with_sources(
         }
     }
     let loops = crate::server::loop_runner::LoopManager::new(&home.root);
+    let observation = (cfg!(unix) && cfg.flag_is_true("web.observe.enabled")).then(web_observe::queue);
     let state = Arc::new(AppState {
+        web_observer: observation.as_ref().map(|(tx, _)| tx.clone()),
         notes: MemoryNotes::new(&home.memory_dir()),
         structured_memory,
         structured_gates: Mutex::new(structured_gates),
@@ -510,6 +513,9 @@ pub async fn build_app_with_sources(
         netconnect_sources,
         netconnect_rate: crate::netconnect::RateBucket::new(),
     });
+    if let Some((_, rx)) = observation {
+        web_observe::start(&state, rx);
+    }
     routes::persona::recover_on_startup(&state)
         .map_err(|e| HarnessError::harness_config(format!("{}: {}", e.code, e.message)))?;
     crate::server::structured_memory_auto::sync_worker(&state);

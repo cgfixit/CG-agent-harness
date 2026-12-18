@@ -126,6 +126,7 @@ pub struct AppState {
     /// Deadline for reading one upload body while holding a permit.
     pub upload_body_timeout: std::time::Duration,
     pub web: WebTool,
+    pub(super) web_observer: Option<super::web_observe::Sender>,
     pub mcp: McpRuntime,
     pub notes: MemoryNotes,
     /// Present only when `structured_memory.enabled` is the literal boolean true.

@@ -489,7 +489,7 @@ pub type SignIn<'a> = Option<(&'a crate::common::auth_store::UserSummary, u64)>;
 /// `authorize_owner`, plus what it cannot see from the account row: a
 /// password reset, or a role change that keeps web access, revokes every
 /// sign-in of the account and leaves it enabled.
-fn authorize_turn(state: &AppState, owner: &str, sign_in: SignIn<'_>) -> Result<()> {
+pub(super) fn authorize_turn(state: &AppState, owner: &str, sign_in: SignIn<'_>) -> Result<()> {
     authorize_owner(state, owner)?;
     if let (Some(auth), Some((account, seen))) = (state.auth.as_ref(), sign_in) {
         if !auth.account_unchanged(account, Some(seen)) {
@@ -909,6 +909,7 @@ async fn run_inner(
     let mut events = Vec::new();
     let capture_enabled = state.cfg.flag_is_true("web.capture.enabled");
     let capture_run = super::web_capture::Run::new(session_id);
+    let collect = capture_enabled || state.web_observer.is_some();
     let mut captures = Vec::new();
     let mut sources = Vec::new();
     let authorized = Authorized::default();
@@ -959,9 +960,13 @@ async fn run_inner(
     // below goes through this snapshot, so the shared tool and the saved policy
     // never see a grant. Without one, a loop run's earlier grants are not
     // applied and evidence read under them fails `restore`'s policy check.
-    let granting = result_reads
+    let mut granting = result_reads
         .then(|| web.for_search_grants(&run_evidence.granted))
         .flatten();
+    if let Some(tx) = &state.web_observer {
+        granting.get_or_insert_with(|| web.clone()).observation =
+            Some(super::web_observe::Turn::new(tx, &capture_run.turn_id, owner, sign_in));
+    }
     let web = granting.as_ref().unwrap_or(web);
     let (mut passages, packet) = if !run_evidence.receipts.is_empty() {
         let saved = run_evidence.clone();
@@ -1132,7 +1137,7 @@ async fn run_inner(
         }
         if fits(&context, cap - plan_reservation)? {
             revision_passages = context["passages"].as_array().unwrap().len();
-            if capture_enabled {
+            if collect {
                 for (shown, passage) in context["passages"].as_array().unwrap().iter().zip(&passages) {
                     captures.push(super::web_capture::Pending {
                         channel: "restored-passages",
@@ -1458,7 +1463,27 @@ async fn run_inner(
                 return Err(err);
             }
         };
-        super::web_capture::delivered(state, &capture_run, std::mem::take(&mut captures)).await;
+        if let Some(turn) = web.observation.as_ref().filter(|_| !captures.is_empty()) {
+            let revision = authorized
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(|a| a.revision.clone());
+            for item in &captures {
+                turn.offer(
+                    item.channel,
+                    item.original_sha256.as_deref(),
+                    revision.as_deref(),
+                    item.text.as_bytes(),
+                );
+            }
+        }
+        if capture_enabled {
+            super::web_capture::delivered(state, &capture_run, std::mem::take(&mut captures)).await;
+        } else {
+            captures.clear();
+        }
         let totals = usage.get_or_insert_with(|| crate::llm::spend::UsageTokens {
             input_tokens: Some(0),
             output_tokens: Some(0),
@@ -1950,7 +1975,7 @@ async fn run_inner(
                                 })
                                 .map(|(mut result, found, page)| {
                                     selected = found;
-                                    fetched_page = capture_enabled.then_some(page);
+                                    fetched_page = collect.then_some(page);
                                     if refresh {
                                         refreshed.extend(canonical);
                                     }
@@ -2100,7 +2125,7 @@ async fn run_inner(
                 events.push(json!({"tool":name,"ok":true,"target":target,"args":call_args,"result":result}));
             }
             let tool = tool_message(id, &result)?;
-            if capture_enabled && result.get("error").is_none() {
+            if collect && result.get("error").is_none() {
                 let channel = match name {
                     "web_search" => Some("search-listing"),
                     "web_fetch" if result["cache_reused"] == true => Some("cached-passages"),
@@ -2118,7 +2143,7 @@ async fn run_inner(
                             .as_ref()
                             .and_then(|page: &super::web_search::Page| page.source_sha256())
                             .map(str::to_owned),
-                        page: fetched_page,
+                        page: if capture_enabled { fetched_page } else { None },
                     });
                 }
             }

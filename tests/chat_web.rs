@@ -2514,6 +2514,86 @@ async fn loop_search_falls_back_from_a_down_tavily_and_audits_the_provider() {
     task.abort();
 }
 
+/// A peer that withholds its first verdict must not hold up chat. Verify the
+/// two distinct inputs against the HTTP response and the model's own request.
+#[cfg(unix)]
+#[tokio::test]
+async fn web_observation_keeps_source_and_model_input_separate() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    const HTML: &[u8] = b"<!--private-marker\xff--><main>CEDAR-27</main>";
+    let url = "http://docs.example/item"; // DevSkim: ignore DS137138 because only the loopback test fixture resolves this URL.
+    let received = Arc::new(Mutex::new(String::new()));
+    let witness = received.clone();
+    let router = common::ollama_router()
+        .route("/item", get(|| async { ([("content-type", "text/html")], HTML) }))
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let witness = witness.clone();
+                async move {
+                    let last = body["messages"].as_array().unwrap().last().unwrap();
+                    if last["role"] == "tool" {
+                        *witness.lock().unwrap() = last["content"].as_str().unwrap().to_owned();
+                        return Json(common::ok_reply("Done", 12, 2));
+                    }
+                    Json(tool_call_reply(
+                        "web_fetch",
+                        &json!({"url":url,"refresh":true}).to_string(),
+                        "read",
+                    ))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this is an ephemeral test listener.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test model runs on loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..common::ServerOptions::default().with("web.observe.enabled", "true")
+        },
+    )
+    .await;
+    assert_eq!(s.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    let peer = UnixListener::bind(s.home.join("data/web-observer.sock")).unwrap();
+    for revoke in [false, true] {
+        let (_, reply) = tokio::time::timeout(
+            Duration::from_secs(5),
+            s.post_json("/api/chat", json!({"message":format!("Read {url}")})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["reply"], "Done");
+        let wire = received.lock().unwrap().clone();
+        assert!(wire.contains("CEDAR-27") && !wire.contains("private-marker"));
+        for (channel, expected) in [("fetch-html", HTML), ("fetched-passages", wire.as_bytes())] {
+            let (mut connection, _) = tokio::time::timeout(Duration::from_secs(3), peer.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut frame = Vec::new();
+            connection.read_to_end(&mut frame).await.unwrap();
+            if revoke && channel == "fetched-passages" {
+                assert!(frame.is_empty(), "revoked while queued");
+                continue;
+            }
+            let mut parts = frame.splitn(2, |b| *b == b'\n');
+            let header: Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
+            assert_eq!(header, json!({"channel":channel,"bytes":expected.len()}));
+            assert_eq!(parts.next().unwrap(), expected);
+            if revoke {
+                assert_eq!(s.post_json("/api/web/deny", json!({"url":url})).await.0, 200);
+            }
+            connection.write_all(b"B").await.unwrap();
+        }
+    }
+    assert!(!s.home.join("data/web-capture").exists());
+    task.abort();
+}
+
 fn tool_call_reply(name: &str, arguments: &str, id: &str) -> Value {
     json!({"model":"mock","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
         "tool_calls":[{"id":id,"type":"function","function":{"name":name,"arguments":arguments}}]}}],

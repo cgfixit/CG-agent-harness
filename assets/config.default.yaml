@@ -174,6 +174,9 @@ web:
   # A failed write leaves the chat reply intact.
   capture:
     enabled: false
+  # Independent, observe-only chat scans over a private Unix socket. Restart required.
+  observe:
+    enabled: false
   chat_tool_calls: 30 # 1–30 read-only calls per chat or local /loop turn; web.total_tokens usually binds first
   carry_forward_sources: 5 # 0 (off) or 1–50 earlier reads (URL/query only, no page text) listed in web turns, cited when used; reloadable
   goal_web_default: all # off|fetch|all; restart-only. The mode a /goal gets without --web.
