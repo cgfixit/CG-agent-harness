@@ -697,8 +697,9 @@ mod tests {
         let setup = std::fs::read_to_string(dir.path().join(authn::SETUP_CODE_FILE)).unwrap();
         let op = super::super::AccountChange::requested(&admin, Some(&admin));
         assert_eq!(schema_version(&db).unwrap(), 1);
+        let wrong = format!("{}!", setup.trim());
         assert!(auth
-            .change_password_as(BOOTSTRAP_USERNAME, "incorrect", &password, &op)
+            .change_password_as(BOOTSTRAP_USERNAME, &wrong, &password, &op)
             .is_err());
         assert_eq!(schema_version(&db).unwrap(), 1);
         // Fail the first receipt's CHECK after the schema and user writes.
