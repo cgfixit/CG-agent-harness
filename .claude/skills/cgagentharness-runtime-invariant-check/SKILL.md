@@ -33,5 +33,5 @@ spend and agentic run records remain shared portal resources.
 Use isolated homes without provider credentials; check Cargo's exit status
 and every failure or skip. Native sandbox tests may need the operator's
 normal terminal, not an outer restricted sandbox; never weaken the profile.
-Fixture tests prove no native GUI or live model behavior. Record tested
+Verify native GUI and live models separately from fixture tests. Record tested
 source, commands, outcomes and unresolved limits.
