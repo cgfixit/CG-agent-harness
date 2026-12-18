@@ -258,11 +258,12 @@ impl JobStore {
             .filter(|j| j.status != RUNNING)
             .map(|j| (j.created_at, j.job_id.clone()))
             .collect();
+        let mut evicted = Vec::new();
         if terminal.len() >= MAX_RETAINED_JOBS {
             let mut sorted = terminal;
             sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             for (_, id) in sorted.iter().take(sorted.len() + 1 - MAX_RETAINED_JOBS) {
-                g.remove(id);
+                evicted.extend(g.remove(id));
             }
         }
         g.insert(
@@ -284,6 +285,10 @@ impl JobStore {
                 if let Some(handle) = job.handle.take() {
                     handle.abort();
                 }
+            }
+            // A refused registration changes nothing: retained jobs stay listed.
+            for job in evicted {
+                g.insert(job.job_id.clone(), job);
             }
             return Err(error);
         }
@@ -624,6 +629,25 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(!marker.exists());
         assert!(store.get("local", &id).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refused_registration_keeps_every_retained_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::open(&dir.path().join("jobs.json")).unwrap();
+        for i in 0..MAX_RETAINED_JOBS {
+            let id = format!("{i:032}");
+            store.insert_running("local", &id, "real-repo-run", idle_handle());
+            store.finish(&id, Ok(json!({})));
+        }
+        std::fs::remove_file(dir.path().join("jobs.json")).unwrap();
+        std::fs::create_dir(dir.path().join("jobs.json")).unwrap();
+        let refused = "f".repeat(32);
+        assert!(store
+            .try_insert_running("local", &refused, "real-repo-run", idle_handle())
+            .is_err());
+        assert_eq!(store.list("local").len(), MAX_RETAINED_JOBS);
+        assert!(store.get("local", &format!("{:032}", 0)).is_some(), "oldest kept");
     }
 
     #[tokio::test]

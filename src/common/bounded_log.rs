@@ -1,6 +1,6 @@
 //! Two-generation JSONL retention, serialized between cooperating writers.
 use super::{config::AppConfig, file_lease::FileLease};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -81,7 +81,7 @@ pub fn append_until(
     }
     let _lease = acquire_lease(&adjacent(path, ".lock"), deadline, retry)?;
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).append(true).read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -93,7 +93,15 @@ pub fn append_until(
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("log is not a regular file"));
     }
-    if file.metadata()?.len().saturating_add(line.len() as u64 + 1) > max_bytes {
+    // A record cut short (ENOSPC, a kill mid-write) leaves no newline; the next
+    // record starts on its own line instead of merging into that one.
+    let mut torn = unterminated(&mut file)?;
+    if file
+        .metadata()?
+        .len()
+        .saturating_add(line.len() as u64 + 1 + u64::from(torn))
+        > max_bytes
+    {
         drop(file);
         let previous = adjacent(path, ".1");
         // Only this documented retention file is removed; the current log
@@ -105,9 +113,26 @@ pub fn append_until(
         }
         std::fs::rename(path, &previous)?;
         file = options.open(path)?;
+        torn = false;
     }
-    file.write_all(line.as_bytes())?;
-    file.write_all(b"\n")
+    // One write per record, so the newline cannot be lost apart from it.
+    let mut record = Vec::with_capacity(line.len() + 2);
+    if torn {
+        record.push(b'\n');
+    }
+    record.extend_from_slice(line.as_bytes());
+    record.push(b'\n');
+    file.write_all(&record)
+}
+
+fn unterminated(file: &mut std::fs::File) -> std::io::Result<bool> {
+    if file.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    let mut last = [0u8; 1];
+    file.seek(SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
 }
 
 #[cfg(test)]
@@ -124,6 +149,17 @@ mod tests {
         assert!(std::fs::metadata(adjacent(&path, ".1")).unwrap().len() <= 32);
         assert!(std::fs::read_to_string(&path).unwrap().contains("19"));
         assert!(append(&path, &"x".repeat(33), 32).is_err());
+    }
+
+    #[test]
+    fn a_torn_tail_never_merges_the_next_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        std::fs::write(&path, "{\"n\":1}").unwrap();
+        append(&path, "{\"n\":2}", 1024).unwrap();
+        append(&path, "{\"n\":3}", 1024).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n");
     }
 
     #[test]

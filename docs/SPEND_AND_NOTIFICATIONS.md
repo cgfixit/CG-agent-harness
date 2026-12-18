@@ -7,7 +7,8 @@
 without message text; failed or cancelled billed calls may appear only there.
 `coverage: "retained_generations"` and `complete` describe retained-file
 parsing; check `files` and `skipped_rows` for gaps. A complete summary can
-still omit old rotations or best-effort writes.
+still omit old rotations or best-effort writes. Cloud rows wait
+`logging.audit_lease_wait_ms` for a busy ledger (cancelled replies 50 ms).
 
 Local usage is unpriced. Missing counts, rates or unknown models are unknown
 USD. Provider-reported Grok cost wins when present. Bundled rates older than
