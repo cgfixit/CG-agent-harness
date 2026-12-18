@@ -80,7 +80,7 @@ pub struct CloudChat {
     client: reqwest::Client,
     inflight: Mutex<BTreeMap<String, CancellationToken>>,
     spend_file: Option<PathBuf>,
-    spend_max_bytes: u64,
+    spend_retention: crate::common::bounded_log::Retention,
     #[cfg(feature = "test-support")]
     test_fixture: bool,
 }
@@ -225,7 +225,7 @@ impl CloudChat {
                 .map_err(|_| HarnessError::config("cannot construct cloud chat client"))?,
             inflight: Mutex::new(BTreeMap::new()),
             spend_file: None,
-            spend_max_bytes: crate::common::bounded_log::limit(cfg),
+            spend_retention: crate::common::bounded_log::retention(cfg),
             #[cfg(feature = "test-support")]
             test_fixture,
         })
@@ -614,10 +614,10 @@ impl CloudChat {
         Ok((reply, spend))
     }
 
-    /// [`Self::record_cloud_spend`] for a reply: the ledger append waits on
-    /// a file lease and syncs the file, so it runs on the blocking pool. The
-    /// caller awaits the returned row, so it is in the ledger before the
-    /// reply returns.
+    /// [`Self::record_cloud_spend`] for a reply: the ledger append waits up to
+    /// `logging.audit_lease_wait_ms` for a file lease and syncs the file, so
+    /// it runs on the blocking pool. The caller awaits the returned row, so it
+    /// is in the ledger before the reply returns.
     fn start_cloud_spend(
         &self,
         config: &ProviderConfig,
@@ -637,9 +637,9 @@ impl CloudChat {
             tokens,
             outcome,
         });
-        let max_bytes = self.spend_max_bytes;
+        let retention = self.spend_retention;
         PendingSpend(Some(tokio::task::spawn_blocking(move || {
-            spend::append_row(&path, &row, max_bytes)
+            spend::append_row_within(&path, &row, retention)
         })))
     }
 
@@ -660,7 +660,7 @@ impl CloudChat {
         let served = body.get("model").and_then(Value::as_str);
         spend::record_direct(
             path,
-            self.spend_max_bytes,
+            self.spend_retention.max_bytes,
             spend::SpendEvent {
                 provider: config.provider.name(),
                 model: &config.model,
