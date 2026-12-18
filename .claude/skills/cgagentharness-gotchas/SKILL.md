@@ -71,8 +71,7 @@ results that look green, or red, for the wrong reason.
   `await github.paginate` call site in `.github/workflows/` at once
   (`pr-template-check.yml`, `review-gate*.yml`); all must read the array directly.
 - **Check before pushing:** run the extracted `github-script` block under
-  stubs (`github`, `context`, `core`) with `listComments` paging by 30 and a
-  marker on page 2.
+  stubs with `listComments` paging by 30 and a marker on page 2.
 
 ## 7. Ephemeral port handed to a child, and `serve` exits **0** when it is taken
 
@@ -92,9 +91,8 @@ results that look green, or red, for the wrong reason.
     reads that file. That suite's credential-disclosure `assertNotIn` checks
     read the child's captured output; truncating erases a leak from a failed
     attempt, and a clean retry passes.
-- **Related discipline:** after fixing one race, re-audit every site you
-  *refactored* too: a second site moved to the shared helper without its retry
-  keeps the bug.
+- After fixing one race, re-audit every site you *refactored* onto the shared
+  helper: one without its retry keeps the bug.
 - **Evidence:** `scripts/test-desktop-backend.py` (`free_port`,
   `await_headless`, `serve_expecting_refusal`); `ModelFixture` and
   `test_unrelated_listener_is_never_adopted` show the keep-the-listener-open
@@ -118,10 +116,9 @@ results that look green, or red, for the wrong reason.
 - **Symptom:** A drift report says "CONSOLE.md line 15 says sessions are
   written to `sessions/*.json`"; the file has no such line. Applying the edit
   fails, or inserts prose at a guessed location.
-- **Wrong fix:** Trust a subagent's line numbers or quoted text as evidence.
 - **Right fix:** Every audited claim is a *hypothesis*. Before editing, `grep`
-  the quoted anchor in the named file; skip the finding if it does not match.
-  Quote code values from `rg`, never from the report.
+  the quoted anchor in the named file; skip it if it does not match. Quote
+  code values from `rg`, never from the report.
 
 ## 10. Memory gate slash aliases are not the config key names
 
@@ -185,5 +182,12 @@ results that look green, or red, for the wrong reason.
   <binary>` before trusting a run. A stale `invariant_guard` reads the other
   tree's files (`CARGO_MANIFEST_DIR`).
 - **Evidence:** 2026-11-27, PR #1205.
+
+## 16. A red Mac E2E `gate` job is not a product failure
+
+- **Symptom:** `macbook-e2e.yml` fails before any test runs.
+- **Right fix:** `gate` refuses an offline `Mac` runner or a rejected
+  `MAC_RUNNER_STATUS_TOKEN` by design. Read its `::error` title; only
+  `verify`/`live` are app evidence.
 
 Skill routing: `cgagentharness-project-guidance`.

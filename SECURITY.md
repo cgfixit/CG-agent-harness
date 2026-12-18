@@ -13,8 +13,10 @@ public-web cache and research controller are local surfaces.
 
 There is no LTS release yet. Fixes land on `main`.
 
-## First thing to do:
-https://github.com/cgfixit/CG-agent-harness/blob/main/INVARIANTS.md and https://codex-best-practices-d67bea.pages.oit.duke.edu/_sources/best-practices/security.md.txt
+## First thing to do
+
+Read [INVARIANTS.md](INVARIANTS.md) and the
+[agent security best practices](https://codex-best-practices-d67bea.pages.oit.duke.edu/_sources/best-practices/security.md.txt).
 
 ## Reporting a vulnerability
 
@@ -59,7 +61,10 @@ The enforcement contracts live in [INVARIANTS.md](INVARIANTS.md):
   fields and anything but GET or HEAD. Assistant replies render as text under a
   CSP with no cross-origin images or connections. A task navigates only to
   URLs it was given or shown, and types only text from its task or page
-  ([#901](https://github.com/cgfixit/CG-agent-harness/issues/901)).
+  ([#901](https://github.com/cgfixit/CG-agent-harness/issues/901)). A
+  `read_only` job never asks to send a held request. The app runs its
+  compiled-in sidecar from the home and refuses a bundled sidecar or lockfile
+  that differs from the build.
 - Native TLS trust is bound to the owned sidecar's exact certificate; no system
   root install or global validation bypass.
 - I6: the HTTP process never calls the agentic pipeline in-process; it
@@ -68,8 +73,12 @@ The enforcement contracts live in [INVARIANTS.md](INVARIANTS.md):
   `deepagent_github.enabled`, `allow_git_write_tools`). Adjacent fields such as
   `mode: write` and `writes_enabled: true` already ship permissive and cannot
   arm writes alone.
+- Cloud chat (Grok, Claude) needs a key and account/provider consent; a turn
+  without consent is refused before it creates a session, and only the new
+  message leaves, redacted.
 - Provider keys live in the OS credential store; environment variables win and
-  the plaintext key file is an opt-in that ships off.
+  the plaintext key file is an opt-in that ships off. Every save or clear is
+  read back; a failed read-back restores the prior value or reports failure.
 - Netconnect is fail-closed and LAN-scoped: every gate ships false, an empty
   `allowed_cidrs` refuses armed tiers, and only the budgeted `diag` probe dials.
 - No push telemetry: `deny.toml` bans such crates; CI runs `cargo deny` and zizmor
@@ -85,9 +94,9 @@ The enforcement contracts live in [INVARIANTS.md](INVARIANTS.md):
 
 Chat sessions, jobs, schedules, research, web selections and structured memory
 are owner-private. Persona, pinned notes, model selection, spend, agentic run
-records and the public-page cache (`tools/web_cache`) remain shared; accounts are not isolated tenants. Recalled facts grant
-no tool, coding or network authority. Auditors see designated redacted status/audit
-information. Filesystem owners can edit configuration, databases and binaries
+records and the public-page cache (`tools/web_cache`) remain shared; accounts
+are not isolated tenants. Recalled facts grant no tool, coding or network
+authority. Auditors see designated redacted status and audit information. Filesystem owners can edit configuration, databases and binaries
 outside the account boundary; malicious same-user filesystem races are not
 covered. Native sandbox limits remain in INVARIANTS.md. See
 [secure research](docs/SECURE_RESEARCH.md) for migration, revocation, TLS recovery

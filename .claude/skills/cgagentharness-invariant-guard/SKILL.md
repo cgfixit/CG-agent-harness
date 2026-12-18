@@ -6,9 +6,8 @@ disable-model-invocation: true
 
 # CG-agent-harness Invariant Guard
 
-Answer one question: do the invariants still hold? Not style, performance or
-roadmap. The checker is the Rust integration tests; a diff to any core path
-(`AGENTS.md` intro) triggers this skill.
+One question: do the invariants still hold? Not style, performance or roadmap.
+The checker is the Rust tests; any core-path diff (`AGENTS.md` intro) triggers it.
 
 ## Workflow
 
@@ -16,8 +15,8 @@ roadmap. The checker is the Rust integration tests; a diff to any core path
    list in `AGENTS.md`. Note I6, guard chain, browser-never-supplies-command,
    write gates, clone jail, judged-before-land, approval binding (including
    `/browse` takeover), secrets redaction, detached-run gates, and
-   weaker-than-name signals. Code wins if
-   prose disagrees — then the doc must be fixed, not the test deleted.
+   weaker-than-name signals. Code wins over prose: fix the doc, never delete
+   the test.
 
 2. **Run the locking tests that apply.** Prefer the narrowest set that covers
    the diff; expand when the change is shared routing/config/security:
@@ -39,7 +38,8 @@ roadmap. The checker is the Rust integration tests; a diff to any core path
    | Write-policy / kill switch | `real_repo_loop::writer_gates_in_order_and_plan_integrity`, `invariant_guard::writer_kill_switch_is_and_not_or`, `write_kill_switch` |
    | Exit codes, `confirm` flag, blank `reason` | `contract_locks` |
    | `/browse` takeover binding | `secure_portal::approving_a_held_request_rechecks_policy_and_expiry_after_the_wait`, `auth_guards::approving_a_held_browser_request_is_refused_while_takeover_is_off`, `src/server/browser_jobs.rs` unit tests; the `browser takeover` fixture and `scripts/browse-console-acceptance.mjs` run in CI (non-root Chrome); the console keeps only the `{session_id, job_id}` pair in `sessionStorage` (`console_asset_is_verbatim_with_both_placeholders`) |
-   | Owner-bound sessions, jobs, schedules | `owner_isolation` |
+   | Owner-bound sessions, jobs, schedules; job file | `owner_isolation`, `agent_jobs::tests::job_file_refuses_symlink_and_fifo` |
+   | Sidecar build match; credential read-back; cloud consent first | `browser_host`, `credential_store` unit tests; `cloud_model_selection` |
    | Git / approval binding | `real_repo_loop::loop_iterates_on_feedback_then_accepts_and_finalizes`, `agentic_foundations::manifest_digest_binds_files_and_head` |
    | Clone / read jail | `agentic_foundations::apply_proposal_refuses_jail_escapes_and_oversize_content`, `read_jail_refuses_symlink_escapes_without_following_the_leaf` |
    | Argv / confirm / run_id | `shim_and_agent_routes` hostile-argv matrix |

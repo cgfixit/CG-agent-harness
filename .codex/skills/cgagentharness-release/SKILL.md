@@ -26,8 +26,8 @@ backend. Check desktop policy and the root and desktop cargo-deny settings.
 
 Launch the bundle with a disposable `CGAGENTHARNESS_HOME`. Record PID and
 listener ownership. Exercise WKWebView and the browser console with setup,
-chat, a guarded action and shutdown. For `/browse`, use a prepared absolute
-`browser.sidecar` path. Report Intel cross-build, Rosetta and native Intel
+chat, a guarded action and shutdown. For `/browse`, run the app's `browser prepare`
+once (the sidecar runs from `<home>/browser`). Report Intel cross-build, Rosetta and native Intel
 evidence separately. Follow operator authority for Rosetta or TCC changes.
 
 Match workflow, source SHA, artifact COMMIT, version and checksum.
