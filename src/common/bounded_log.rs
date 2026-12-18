@@ -90,18 +90,15 @@ pub fn append_until(
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
     let mut file = options.open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(std::io::Error::other("log is not a regular file"));
     }
     // A record cut short (ENOSPC, a kill mid-write) leaves no newline; the next
     // record starts on its own line instead of merging into that one.
-    let mut torn = unterminated(&mut file)?;
-    if file
-        .metadata()?
-        .len()
-        .saturating_add(line.len() as u64 + 1 + u64::from(torn))
-        > max_bytes
-    {
+    let len = meta.len();
+    let mut torn = len > 0 && last_byte(&mut file)? != b'\n';
+    if len.saturating_add(line.len() as u64 + 1 + u64::from(torn)) > max_bytes {
         drop(file);
         let previous = adjacent(path, ".1");
         // Only this documented retention file is removed; the current log
@@ -116,23 +113,14 @@ pub fn append_until(
         torn = false;
     }
     // One write per record, so the newline cannot be lost apart from it.
-    let mut record = Vec::with_capacity(line.len() + 2);
-    if torn {
-        record.push(b'\n');
-    }
-    record.extend_from_slice(line.as_bytes());
-    record.push(b'\n');
-    file.write_all(&record)
+    file.write_all(format!("{}{line}\n", if torn { "\n" } else { "" }).as_bytes())
 }
 
-fn unterminated(file: &mut std::fs::File) -> std::io::Result<bool> {
-    if file.metadata()?.len() == 0 {
-        return Ok(false);
-    }
+fn last_byte(file: &mut std::fs::File) -> std::io::Result<u8> {
     let mut last = [0u8; 1];
     file.seek(SeekFrom::End(-1))?;
     file.read_exact(&mut last)?;
-    Ok(last[0] != b'\n')
+    Ok(last[0])
 }
 
 #[cfg(test)]
