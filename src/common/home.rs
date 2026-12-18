@@ -336,26 +336,48 @@ impl HarnessSettings {
             return Err(HarnessError::harness_config("harness.json must contain a JSON object")
                 .detail("path", path.display().to_string()));
         }
+        // Operator decision 2026-12-18: a malformed field is refused, naming the
+        // field. `null` counts as missing only where the default is off.
+        let refuse = |field: &str, want: &str| {
+            HarnessError::harness_config(format!(
+                "harness.json field {field} must be {want}; fix or delete the field (a missing field uses its default)"
+            ))
+            .detail("path", path.display().to_string())
+            .detail("field", field)
+        };
+        let bool_field = |field: &str, null_is_missing: bool| match value.get(field) {
+            None => Ok(None),
+            Some(serde_json::Value::Null) if null_is_missing => Ok(None),
+            Some(v) => v.as_bool().map(Some).ok_or_else(|| refuse(field, "true or false")),
+        };
         let mut s = Self::default();
-        if let Some(b) = value.get("soul_enabled").and_then(|v| v.as_bool()) {
+        if let Some(b) = bool_field("soul_enabled", false)? {
             s.soul_enabled = b;
         }
-        if let Some(m) = value.get("selected_model").and_then(|v| v.as_str()) {
-            s.selected_model = m.to_string();
+        if let Some(m) = value.get("selected_model") {
+            s.selected_model = m
+                .as_str()
+                .ok_or_else(|| refuse("selected_model", "a string"))?
+                .to_owned();
         }
-        s.selected_model_config = value
-            .get("selected_model_config")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
-        // Retain existing choices and fail closed for absent or malformed legacy values.
+        s.selected_model_config = match value.get("selected_model_config") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(
+                v.as_str()
+                    .ok_or_else(|| refuse("selected_model_config", "a string or null"))?
+                    .to_owned(),
+            ),
+        };
+        // INVARIANTS (web policy): an absent or invalid legacy `web_enabled` stays
+        // off; operator decision 2026-12-18 keeps it out of the refusal above.
         s.web_enabled = value.get("web_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-        if let Some(b) = value.get("memory_enabled").and_then(|v| v.as_bool()) {
-            s.memory_enabled = b;
-        }
-        if let Some(p) = value.get("port").and_then(|v| v.as_u64()) {
-            if p >= MIN_USER_PORT as u64 && p <= u16::MAX as u64 {
-                s.port = p as u16;
-            }
+        s.memory_enabled = bool_field("memory_enabled", true)?.unwrap_or(false);
+        if let Some(p) = value.get("port") {
+            s.port = p
+                .as_u64()
+                .filter(|p| (MIN_USER_PORT as u64..=u16::MAX as u64).contains(p))
+                .ok_or_else(|| refuse("port", &format!("an integer from {MIN_USER_PORT} to {}", u16::MAX)))?
+                as u16;
         }
         Ok(s)
     }
@@ -435,5 +457,65 @@ mod tests {
         ] {
             assert!(!is_loopback_host(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn harness_settings_refuse_malformed_fields_naming_the_field_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path().join("h"));
+        home.ensure_layout().unwrap();
+        let load_err = |text: &str| {
+            std::fs::write(home.settings_path(), text).unwrap();
+            let err = HarnessSettings::load(&home).unwrap_err();
+            assert_eq!(
+                std::fs::read_to_string(home.settings_path()).unwrap(),
+                text,
+                "load never rewrites"
+            );
+            err
+        };
+        // The scan's example: refused at the first malformed field, never echoing a value.
+        let err = load_err(r#"{"soul_enabled":"false","memory_enabled":"yes","port":80,"selected_model":7}"#);
+        assert_eq!(err.code, "HARNESS_CONFIG_ERROR");
+        assert_eq!(err.details["field"], "soul_enabled");
+        assert!(err.message.contains("soul_enabled") && err.message.contains("fix or delete"));
+        assert!(!err.message.contains("false\"") && !err.message.contains("yes"));
+        for (text, field) in [
+            (r#"{"soul_enabled":null}"#, "soul_enabled"),
+            (r#"{"memory_enabled":"yes"}"#, "memory_enabled"),
+            (r#"{"port":80}"#, "port"),
+            (r#"{"port":65536}"#, "port"),
+            (r#"{"port":"8790"}"#, "port"),
+            (r#"{"port":null}"#, "port"),
+            (r#"{"selected_model":7}"#, "selected_model"),
+            (r#"{"selected_model":null}"#, "selected_model"),
+            (r#"{"selected_model_config":1}"#, "selected_model_config"),
+            (r#"{"port":8790.5}"#, "port"),
+        ] {
+            let err = load_err(text);
+            assert_eq!(err.details["field"], field, "{text}");
+            assert!(err.message.contains(field), "{text}");
+            // Details carry the field and path, never the refused value.
+            let keys: Vec<&String> = err.details.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["field", "path"], "{text}");
+        }
+        // Null reads as missing only where the default is off; web_enabled keeps
+        // its documented fail-closed reading of malformed values.
+        std::fs::write(
+            home.settings_path(),
+            r#"{"memory_enabled":null,"selected_model_config":null,"web_enabled":"true","port":1024}"#,
+        )
+        .unwrap();
+        let s = HarnessSettings::load(&home).unwrap();
+        assert!(!s.memory_enabled && !s.web_enabled && s.soul_enabled);
+        assert_eq!((s.port, s.selected_model_config), (1024, None));
+        // A valid model value round-trips; unknown keys stay ignored.
+        std::fs::write(
+            home.settings_path(),
+            r#"{"selected_model_config":"previous","extra":1}"#,
+        )
+        .unwrap();
+        let s = HarnessSettings::load(&home).unwrap();
+        assert_eq!(s.selected_model_config.as_deref(), Some("previous"));
     }
 }

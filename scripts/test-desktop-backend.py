@@ -978,6 +978,33 @@ class DesktopBoundary(unittest.TestCase):
         wrong = self.start(protocol=999)
         self.assertEqual(wrong.hello['error'], 'startup_failed')
 
+    def test_invalid_settings_startup_names_only_the_recovery_field(self):
+        # Use the real child and fresh-home seeding, with no model fixture.
+        # Settings validation fails before startup probes or a listener start.
+        for field in ('soul_enabled', 'memory_enabled', 'port',
+                      'selected_model', 'selected_model_config'):
+            with self.subTest(field=field):
+                home = Path(self.directory.name) / field
+                home.mkdir(mode=0o700)
+                settings = home / 'harness.json'
+                marker = 'private-settings-value-' + secrets.token_hex(16)
+                original = json.dumps({field: {'private': marker}})
+                settings.write_text(original)
+                result = subprocess.run([str(BIN), 'desktop'], cwd='/',
+                    env={'PATH': '/usr/bin:/bin', 'CGAGENTHARNESS_HOME': str(home)},
+                    input=json.dumps({'protocol': 2, 'challenge': 'a' * 64}) + '\n',
+                    capture_output=True, text=True, timeout=STARTUP_TIMEOUT)
+                self.assertEqual(result.returncode, 3)
+                self.assertEqual(settings.read_text(), original)
+                output = result.stdout + result.stderr
+                self.assertFalse(marker in output, 'startup must not disclose settings values')
+                self.assertFalse(str(home) in output, 'startup must not disclose home paths')
+                self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [{
+                    'error': 'startup_failed',
+                    'message': f'Backend startup failed. Fix or delete the {field} field in '
+                               'harness.json (a missing field uses its default), then retry.',
+                }])
+
     def test_retained_runs_reconcile_only_after_worker_lease_releases(self):
         self.enable_plaintext_key_file()
         key = secrets.token_hex(24)
