@@ -260,15 +260,17 @@ impl Embed for Noise {
 /// Fixed before any real-model run; the control's bar is the max over these.
 const NOISE_SEEDS: [u64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
+fn cosine(a: &[f32], b: &[f32]) -> anyhow::Result<f32> {
     let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
     let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
     let denominator = norm(a) * norm(b);
-    if a.len() != b.len() || denominator == 0.0 {
-        0.0
-    } else {
-        dot / denominator
-    }
+    ensure!(
+        dot.is_finite() && denominator.is_finite() && denominator > 0.0,
+        "embed cosine arithmetic is not finite and nonzero"
+    );
+    let score = dot / denominator;
+    ensure!(score.is_finite(), "embed cosine score is not finite");
+    Ok(score)
 }
 
 fn policy() -> anyhow::Result<Policy> {
@@ -383,11 +385,28 @@ fn minilm(pages: &[Page], policy: &Policy, case: &Case, embed: &dyn Embed) -> an
         vectors.len() == texts.len(),
         "embedder returned the wrong number of vectors"
     );
+    // Validate the whole batch before any ranking, including the question.
+    for (i, vector) in vectors.iter().enumerate() {
+        ensure!(!vector.is_empty(), "embeddings[{i}] is empty");
+        ensure!(
+            vector.len() == vectors[0].len(),
+            "embeddings[{i}] dimension differs from embeddings[0]"
+        );
+        ensure!(
+            vector.iter().all(|x| x.is_finite()),
+            "embeddings[{i}] contains a nonfinite component"
+        );
+        let squared_norm: f32 = vector.iter().map(|x| x * x).sum();
+        ensure!(
+            squared_norm.is_finite() && squared_norm > 0.0,
+            "embeddings[{i}] squared norm is not finite and nonzero"
+        );
+    }
     let mut by_cosine: Vec<(usize, f32)> = vectors[1..]
         .iter()
-        .map(|v| cosine(&vectors[0], v))
         .enumerate()
-        .collect();
+        .map(|(i, v)| cosine(&vectors[0], v).map(|score| (i, score)))
+        .collect::<anyhow::Result<_>>()?;
     by_cosine.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     for (rank, (i, _)) in by_cosine.into_iter().enumerate() {
         let lexical = lexical_rank
@@ -890,6 +909,51 @@ mod tests {
         (0..n)
             .map(|i| format!("Widget retry paragraph {i} lists widget retry settings and widget retry defaults.\n"))
             .collect()
+    }
+
+    #[test]
+    fn malformed_embeddings_refuse_the_run_before_a_verdict() {
+        struct Malformed(Vec<f32>, bool);
+        impl Embed for Malformed {
+            fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+                let mut vectors = vec![vec![1.0, 0.0]; texts.len()];
+                let row = if self.1 { 0 } else { vectors.len() - 1 };
+                vectors[row] = self.0.clone();
+                Ok(vectors)
+            }
+
+            fn model(&self) -> Value {
+                json!({"name": "malformed", "digest": "fixture"})
+            }
+        }
+        let corpus = one_case(filler(3), "widget retry", "absent", Kind::Plain);
+        for vector in [
+            vec![],
+            vec![1.0],
+            vec![0.0, 0.0],
+            vec![f32::NAN, 1.0],
+            vec![f32::INFINITY, 1.0],
+            vec![f32::NEG_INFINITY, 1.0],
+            vec![f32::MAX, 1.0],
+            vec![f32::MIN_POSITIVE, 0.0],
+        ] {
+            for question in [true, false] {
+                let error = evaluate(&corpus, Some(&Malformed(vector.clone(), question)))
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.starts_with("embeddings["), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn cosine_preserves_valid_scores_and_refuses_unsafe_arithmetic() {
+        assert_eq!(cosine(&[1.0, 0.0], &[1.0, 0.0]).unwrap(), 1.0);
+        assert_eq!(cosine(&[1.0, 0.0], &[-1.0, 0.0]).unwrap(), -1.0);
+        assert_eq!(cosine(&[1.0, 0.0], &[0.0, 1.0]).unwrap(), 0.0);
+        for value in [0.0, f32::NAN, f32::INFINITY, f32::MAX, f32::MIN_POSITIVE] {
+            assert!(cosine(&[value], &[value]).is_err());
+        }
     }
 
     #[test]
