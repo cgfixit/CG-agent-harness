@@ -40,14 +40,15 @@ Tasks run as detached jobs.
   attributes could not be read ends the task with a handoff.
 - With `browser.takeover.enabled` (shipped true), the job owner can approve
   a mid-action request or a form within 5s of click or Enter.
-  Finish awaits both and in-flight writes.
+  Finish awaits both and in-flight writes. `read_only: true` asks nothing;
+  its holds stay background, never ending the task.
   `POST /api/browser/jobs/{job_id}/approve`
   needs request ID, body SHA-256, confirmation and reason. Approval binds
   method, URL and body under current policy. Waiting ends at
   `browser.takeover.wait_sec` (one per action), the deadline or a `navigate` (held). A
   request Chrome cancels while waiting is
   refused, closes its prompt and is held. Other holds get no prompt.
-  Reloading or reopening its session shows it again (the tab stores only
+  Reopening its session shows it again (the tab stores only
   IDs); restarting resumes nothing.
 - Temporary profiles can survive a kill until the next task or server start.
   Ungranted origins, workers and documents over 16 MiB are blocked.
@@ -59,7 +60,6 @@ Tasks run as detached jobs.
 takeover, and the synchronous route's window refusal and deadline report.
 `scripts/browse-console-acceptance.mjs` drives takeover through the real
 console with a stand-in model.
-Run Chrome fixtures as an unprivileged user with its sandbox on.
 
 ## Roadmap: broader browser use
 

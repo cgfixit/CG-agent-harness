@@ -34,6 +34,11 @@ use crate::shim::ShimError;
 pub struct BrowserRunRequest {
     pub task: String,
     pub origins: Vec<String>,
+    /// A JSON boolean; missing is false. True: no write the model's action
+    /// causes is put to the operator or ends the task; each is held, never
+    /// sent, and listed in the report.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl Validate for BrowserRunRequest {
@@ -210,6 +215,9 @@ async fn prepare(
     if fixture {
         argv.push("--allow-private".into());
     }
+    if req.read_only {
+        argv.push("--read-only".into());
+    }
     Ok(Prepared {
         session,
         grants,
@@ -235,6 +243,7 @@ struct Asked {
     task_sha256: String,
     job: Option<String>,
     account: Option<Account>,
+    read_only: bool,
 }
 
 type ChildResult = Result<(i32, String, String), ShimError>;
@@ -251,6 +260,7 @@ async fn deliver(state: &Arc<AppState>, asked: &Asked, result: ChildResult) -> A
         "model": asked.model,
         "task_sha256": asked.task_sha256,
         "job": asked.job,
+        "read_only": asked.read_only,
         "exit": exit,
     }));
     let (code, stdout, stderr) = result.map_err(|err| match err {
@@ -332,6 +342,7 @@ pub async fn deliver_exited_child(
         task_sha256: String::new(),
         job: None,
         account: None,
+        read_only: false,
     };
     deliver(state, &asked, Ok((exit_code, stdout.into(), String::new()))).await
 }
@@ -356,6 +367,7 @@ pub async fn deliver_exited_child_as(
         task_sha256: String::new(),
         job: None,
         account: Some((user, seen)),
+        read_only: false,
     };
     deliver(state, &asked, Ok((0, stdout.into(), String::new()))).await
 }
@@ -450,6 +462,7 @@ pub async fn run(
         task_sha256,
         job: None,
         account,
+        read_only: req.read_only,
     };
     // Dropping the child future on a lost account kills its process tree.
     let result = tokio::select! {
@@ -490,8 +503,9 @@ pub async fn job_start(
         account,
     } = prepare(&state, user, &req).await?;
     argv.push("--job".into());
-    // Literal true only: a job started without it holds every request, as before.
-    let takeover = state.cfg.flag_is_true("browser.takeover.enabled");
+    // Literal true only: a job started without it holds every request, as
+    // before. A read-only job asks no one.
+    let takeover = state.cfg.flag_is_true("browser.takeover.enabled") && !req.read_only;
     if takeover {
         argv.push(format!(
             "--takeover-wait-sec={}",
@@ -519,6 +533,7 @@ pub async fn job_start(
         task_sha256,
         job: Some(job_id.clone()),
         account,
+        read_only: req.read_only,
     };
     let (id, task_state) = (job_id.clone(), state.clone());
     let work = tokio::spawn(async move {
@@ -557,6 +572,7 @@ pub async fn job_start(
                     "model": asked.model,
                     "task_sha256": asked.task_sha256,
                     "job": asked.job,
+                    "read_only": asked.read_only,
                     "exit": Value::Null,
                     "killed_after_cancel": true,
                 }));
@@ -910,6 +926,23 @@ fn non_public_literal(origin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `read_only` is a JSON boolean or absent (false); a string, even
+    /// `"true"`, is refused at parsing, as every other field is.
+    #[test]
+    fn read_only_is_a_literal_boolean_and_missing_means_off() {
+        let parse = |body: Value| serde_json::from_value::<BrowserRunRequest>(body);
+        let base = json!({"task": "read", "origins": ["https://example.com"]});
+        assert!(!parse(base.clone()).unwrap().read_only);
+        let mut on = base.clone();
+        on["read_only"] = json!(true);
+        assert!(parse(on).unwrap().read_only);
+        for bad in [json!("true"), json!(1), json!(null)] {
+            let mut body = base.clone();
+            body["read_only"] = bad.clone();
+            assert!(parse(body).is_err(), "read_only {bad} was accepted");
+        }
+    }
 
     /// #894: the busy refusal names what holds the model, in fixed words.
     #[test]

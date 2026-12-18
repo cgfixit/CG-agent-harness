@@ -681,7 +681,7 @@ a stored report rechecks the block list.
 
 An administrator can let one held request of their own job be sent (takeover,
 #995), behind literal `browser.takeover.enabled` (ships `true`; restart-only).
-Only a job asks; `/api/browser/run` holds writes. The CDP gate pauses the operator's request; the job
+Only a non-`read_only` job asks; `/api/browser/run` holds writes. The CDP gate pauses the operator's request; the job
 reads `waiting`, showing method, whole URL, content type, size, body SHA-256 and
 a text preview for at most `browser.takeover.wait_sec`.
 `POST /api/browser/jobs/{job_id}/approve` needs that request's id and hash,
