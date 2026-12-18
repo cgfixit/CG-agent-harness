@@ -25,7 +25,7 @@ This manual is static text bundled with the build and indexed at startup. It is 
  `netconnect diag` alone dials, through the budgeted `Dialer`.
 - Exit codes: `agentic`/`netconnect` `0` ok, `2` failed, `3` env/config, `4`
  refused (via the shim: HTTP 200 `ok=false`; shim failures 400/502/504,
- disabled layer 409). `serve`, `account`,
+ disabled-layer banner 409). `serve`, `account`,
  `web`, `tls`, `mcp-key` `1`; hidden `desktop`/`mcp-stdio-worker` `3`;
  `pdf-text-worker` `0` text/`2` refused/`3` environment; `browser`,
  `browser-verify` `0` passed/`2` failed/`3` bad args or config.
