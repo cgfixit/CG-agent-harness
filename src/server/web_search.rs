@@ -590,6 +590,7 @@ impl std::fmt::Debug for PolicySnapshot {
 
 #[derive(Debug, Clone)]
 pub struct WebTool {
+    pub(super) observation: Option<super::web_observe::Turn>,
     pub(super) tools_dir: PathBuf,
     /// Server snapshots share live settings; standalone callers supply their own enablement.
     pub(super) settings: Option<Arc<Mutex<crate::common::home::HarnessSettings>>>,
@@ -667,6 +668,7 @@ impl WebTool {
         let limits = Limits::load(cfg)?;
         Ok(Self {
             tools_dir: tools_dir.into(),
+            observation: None,
             settings: None,
             #[cfg(any(test, feature = "test-support"))]
             test_resolve: None,
@@ -1525,6 +1527,16 @@ impl WebTool {
                 } = if pdf {
                     pdf_in_worker(bytes, &target, deadline, permit).await?
                 } else {
+                    if content_type.contains("html") {
+                        if let Some(turn) = &self.observation {
+                            turn.offer(
+                                if pace.is_some() { "search-html" } else { "fetch-html" },
+                                None,
+                                Some(&policy.revision),
+                                &bytes,
+                            );
+                        }
+                    }
                     extract_in_worker(
                         bytes,
                         content_type.clone(),
