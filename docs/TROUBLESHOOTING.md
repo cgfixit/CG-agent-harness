@@ -2,6 +2,10 @@
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
+| `agentic` or `netconnect` exit code | Child result | `0` ok, `2` failed, `3` env/config, `4` refused; through the shim a non-zero child is HTTP 200 `ok=false`. |
+| Shim HTTP 400, 502, 504 or 409 | Shim failure or a disabled layer | 400/502/504 are shim failures; 409 is the disabled-layer banner. |
+| CLI or hidden child exit code | Per command | `serve`, `account`, `web`, `tls`, `mcp-key`: `1`. `desktop`, `mcp-stdio-worker`: `3`. `pdf-text-worker`: `0` text, `2` refused, `3` environment. |
+| `browser` or `browser-verify` exit code | Fixture or task verdict | `0` passed, `2` failed, `3` bad args or config. |
 | `tag_missing`, unexpected fallback | Inventory lacks the exact tag | Compare `/model` with [Models](MODELS.md); restart re-evaluates fallback. |
 | `CHAT_OTHER_ACCOUNT` | Another account holds the model | Wait. |
 | `HARNESS_LLM_ERROR` | Local endpoint error, truncation or repetition | `/model profile`; `chat_model_call` audit (`finish_reason`, `tools_offered`). |

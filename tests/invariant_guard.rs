@@ -3216,8 +3216,9 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // restated stack details went, every rule stayed; lowered to 1250.
     // why: operator-requested (2026-11-26) 10-20% refresh-and-trim (1241 to 1113 words): restatements the
     // template, CLAUDE.md and INVARIANTS.md already own went, every rule stayed; lowered to 1140.
-    // why: operator-requested (2026-12-18) skills-and-docs sync trimmed it to 1055 words; rounded up to the next 10 so the cut stays cut.
-    ("AGENTS.md", Agent, 1060),
+    // why: operator-requested (2026-12-18) sync trimmed it to about 1015 words (exit codes moved to TROUBLESHOOTING.md);
+    // the operator then raised the cap by 20 (2026-12-18) to 1040.
+    ("AGENTS.md", Agent, 1040),
     // why: the per-session summary moved here from .claude/CLAUDE.md so Claude Code loads one file.
     // why: now `@AGENTS.md` plus Claude-only lines; 183 words, rounded up to the next 100.
     // why: operator-requested (2026-11-22) ~10% trim (377 to 334 words); lowered to 340.
@@ -3420,8 +3421,9 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 1270, within a few words of the file.
     // why: operator-approved (2026-11-17) +100: #961 and #966 each added troubleshooting rows, reaching 1495 of 1470.
     // why: the 2026-12-16 doc sync cut 31 words (585); rounded up to the next 10 so the cut stays cut.
-    // why: operator-requested (2026-12-18) sync trimmed it to 526 words; rounded up to the next 10 so the cut stays cut.
-    ("docs/TROUBLESHOOTING.md", Guide, 530),
+    // why: operator-requested (2026-12-18) sync trimmed it to 526 words; the exit-code rows then moved in from
+    // AGENTS.md, and the operator raised the cap by 200 (2026-12-18) to 790.
+    ("docs/TROUBLESHOOTING.md", Guide, 790),
     // why: operator-requested conversion of the routing research TXT, with implementation and measured limits.
     // why: moved out of docs/learning (operator reading material agents never open) into docs/ on 2026-11-08.
     // why: the 2026-11-11 trim-and-refresh pass cut 928 words net (now 3646); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.

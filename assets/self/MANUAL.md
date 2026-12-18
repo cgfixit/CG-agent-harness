@@ -23,12 +23,7 @@ This manual is static text bundled with the build and indexed at startup. It is 
  `web`, `tls` and `mcp-key` are its CLI faces. `agentic <action>`
  (`src/agentic`) runs only as a child the shim spawns, never in-process.
  `netconnect diag` alone dials, through the budgeted `Dialer`.
-- Exit codes: `agentic`/`netconnect` `0` ok, `2` failed, `3` env/config, `4`
- refused (via the shim: HTTP 200 `ok=false`; shim failures 400/502/504,
- disabled-layer banner 409). `serve`, `account`,
- `web`, `tls`, `mcp-key` `1`; hidden `desktop`/`mcp-stdio-worker` `3`;
- `pdf-text-worker` `0` text/`2` refused/`3` environment; `browser`,
- `browser-verify` `0` passed/`2` failed/`3` bad args or config.
+- Exit codes: the troubleshooting table.
 - State: `~/.CGagentHarness` (`CGAGENTHARNESS_HOME`); coding writes stay in
  clones under `data/agentic/workspaces`. Defaults seed new homes only; an
  existing `config.yaml` is never rewritten.
@@ -244,6 +239,10 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## troubleshooting: symptom to fix
 
+- `agentic` or `netconnect` exit code → `0` ok, `2` failed, `3` env/config, `4` refused; through the shim a non-zero child is HTTP 200 `ok=false`.
+- Shim HTTP 400, 502, 504 or 409 → 400/502/504 are shim failures; 409 is the disabled-layer banner.
+- CLI or hidden child exit code → `serve`, `account`, `web`, `tls`, `mcp-key`: `1`. `desktop`, `mcp-stdio-worker`: `3`. `pdf-text-worker`: `0` text, `2` refused, `3` environment.
+- `browser` or `browser-verify` exit code → `0` passed, `2` failed, `3` bad args or config.
 - `tag_missing`, unexpected fallback → Compare `/model` with Models; restart re-evaluates fallback.
 - `CHAT_OTHER_ACCOUNT` → Wait.
 - `HARNESS_LLM_ERROR` → `/model profile`; `chat_model_call` audit (`finish_reason`, `tools_offered`).
@@ -251,15 +250,15 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/browse` cannot find Playwright → Prepare it: `npm ci` in a clone, `cgagentharness browser prepare` for the app.
 - `BROWSER_AUTH_REQUIRED`, `BROWSER_ORIGIN_BLOCKED` → Enable accounts, sign in as administrator; check `/web status`.
 - `AUTH_REQUIRED`, login refused → Sign in (account caps).
+
+## troubleshooting: symptom to fix (part 2)
+
 - `AUTH_LIMIT` → Check both inventories.
 - `WEB_SEARCH_COOLDOWN` → Provider code and cooldown (providers).
 - `WEB_UNITS_UNAVAILABLE`, `WEB_SEARCH_DAILY_CAP` → Inspect provider and ledger metadata; eligible fallbacks may serve.
 - Home lock or port taken → Quit it, or use another home and port.
 - App waits at startup → Answer macOS prompts; run the whole bundle from Applications.
 - Config change ignored → Check Setup and reloadable limits; a closed window leaves the backend up.
-
-## troubleshooting: symptom to fix (part 2)
-
 - No memory suggestions → **Suggestion activity**, `/api/structured-memory` (memory).
 - Persona or skill missing from chat → `/soul status`, `/skill status`, `/prompt`.
 - Coding check refuses before inference → Cargo verification, execution boundary.
@@ -269,6 +268,9 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `stdio MCP child closed` → Reproduce it (stdio diagnostics).
 - Cloud TLS fails behind inspection → Check OS roots (TLS trust).
 - `DIAG_DISABLED` → Set literal true; restart.
+
+## troubleshooting: symptom to fix (part 3)
+
 - `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since`, `--last`.
 - `DIAG_REFUSED` → Use administrator or auditor.
 - `DIAG_SURFACE_FORBIDDEN` → Use local chat, or `/diag forget`.

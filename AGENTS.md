@@ -21,12 +21,7 @@ checks stated shipped values).
   `web`, `tls` and `mcp-key` are its CLI faces. `agentic <action>`
   (`src/agentic`) runs only as a child the shim spawns, never in-process.
   `netconnect diag` alone dials, through the budgeted `Dialer`.
-- Exit codes: `agentic`/`netconnect` `0` ok, `2` failed, `3` env/config, `4`
-  refused (via the shim: HTTP 200 `ok=false`; shim failures 400/502/504,
-  disabled-layer banner 409). `serve`, `account`,
-  `web`, `tls`, `mcp-key` `1`; hidden `desktop`/`mcp-stdio-worker` `3`;
-  `pdf-text-worker` `0` text/`2` refused/`3` environment; `browser`,
-  `browser-verify` `0` passed/`2` failed/`3` bad args or config.
+- Exit codes: the [troubleshooting](docs/TROUBLESHOOTING.md) table.
 - State: `~/.CGagentHarness` (`CGAGENTHARNESS_HOME`); coding writes stay in
   clones under `data/agentic/workspaces`. Defaults seed new homes only; an
   existing `config.yaml` is never rewritten.
