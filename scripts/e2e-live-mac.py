@@ -48,7 +48,7 @@ HERE = Path(__file__).resolve().parent
 OLLAMA = 'http://127.0.0.1:11434'
 CHROME = Path('/Applications/Google Chrome.app')
 STAGES = {'structured', 'arxiv', 'browse'}
-ARXIV_ID = re.compile(r'arXiv:(\d{4}\.\d{4,5})')
+ARXIV_ID = re.compile(r'(?<![\w.])(\d{4}\.\d{4,5})(?:v\d+)?(?!\w|\.\d)')
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -439,6 +439,88 @@ def structured_memory(run, backend):
     run.check('the applied fact is stored', len(facts.get('facts') or []) >= 1, facts)
 
 
+def first_papers(text):
+    """Keep each listing title with its own ID, even when a title is missing."""
+    records = re.split(r'(?m)^[ \t]*\[\d+\][ \t]+arXiv:(\d{4}\.\d{4,5})\b', text)
+    papers = []
+    for paper, entry in zip(records[1::2], records[2::2]):
+        title = re.search(r'(?m)^[ \t]*Title:[ \t]*(.+)$', entry)
+        papers.append((paper, title[1].strip() if title else ''))
+    return papers[:5]
+
+
+def words(text):
+    return ' '.join(re.findall(r'[^\W_]+', text.casefold()))
+
+
+def entries(answer):
+    """Visible text of numbered items, bullets or table rows, including continuation lines."""
+    text = re.sub(r'\[([^\]\n]+)\]\([^\n)]*\)', r'\1', answer)
+    text = text.replace('**', '').replace('`', '')
+    start = r'(?m)^[ \t]*(?:#{1,6}[ \t]+)?'
+    if re.search(start + r'\d+[.)][ \t]+', text):
+        return re.split(start + r'\d+[.)][ \t]+', text)[1:]
+    if re.search(start + r'[-*+][ \t]+', text):
+        return re.split(start + r'[-*+][ \t]+', text)[1:]
+    return text.splitlines()
+
+
+def missing(text):
+    value = words(text)
+    if value in ('', 'n a', 'na', 'none', 'unknown', 'missing', 'unavailable', 'not available',
+                 'not provided', 'not shown', 'tbd', 'placeholder', 'title', 'channel', 'untitled'):
+        return True
+    return bool(re.fullmatch(r'(?:unknown|missing|no) (?:title|channel|summary|description|reaction|comment|information)\b.*'
+                             r'|(?:video|title|channel|placeholder) \d+', value))
+
+
+def has_prose(text):
+    # A presence check only. Three distinct words exclude empty labels and one-word reactions.
+    text = re.sub(r'^(?:paper summary|summary|reaction|description|what it studies)\b *', '', words(text))
+    return not missing(text) and len(set(re.findall(r'[^\W\d_]+', text))) >= 3
+
+
+def paper_coverage(top, answer):
+    """Score distinct visible IDs, titles paired to those IDs, then summary presence."""
+    listing = dict(top)
+    seen, matched, complete = set(), set(), set()
+    for item in entries(answer):
+        ids = ARXIV_ID.findall(item)
+        if len(ids) != 1 or ids[0] not in listing:
+            continue
+        paper = ids[0]
+        seen.add(paper)
+        title = words(listing[paper])
+        _, found, rest = (' ' + words(ARXIV_ID.sub(' ', item)) + ' ').partition(f' {title} ')
+        if found and not missing(title):
+            matched.add(paper)
+            if rest.strip() != title and has_prose(rest):
+                complete.add(paper)
+    return len(seen), len(matched), len(complete)
+
+
+def video_coverage(answer):
+    """Check fields and distinctness. The browser has no independent video catalogue."""
+    complete = set()
+    for item in entries(answer):
+        item = item.strip().strip('|').strip()
+        if '|' in item:
+            fields = item.split('|')
+        elif re.search(r'(?i)\bchannel\s*:', item):
+            fields = re.split(r'(?i)\b(?:channel|reaction)\s*:', item)
+        else:
+            fields = re.split(r'\s+[-–—]\s+|\s+by\s+|\n', item, maxsplit=2)
+            if len(fields) == 1:
+                fields = item.split(',', 2)
+        if len(fields) != 3:
+            continue
+        title, channel, reaction = (re.sub(r'(?i)^(?:title|channel|reaction)\s*:', '', field.strip(' \n,;–—-'))
+                                    for field in fields)
+        if not missing(title) and not missing(channel) and words(reaction) != words(title) and has_prose(reaction):
+            complete.add((words(title), words(channel)))
+    return len(complete)
+
+
 def arxiv(run, backend, category):
     run.begin(f'arXiv: newest {category} papers')
     url = f'https://arxiv.org/list/{category}/new?skip=0&show=25'
@@ -451,10 +533,9 @@ def arxiv(run, backend, category):
     run.require('the listing was fetched through the allowlist', status == 200 and page.get('status') == 200,
                 (status, page.get('detail'), page.get('status')))
     text = page.get('text') or ''
-    ids = list(dict.fromkeys(ARXIV_ID.findall(text)))
-    titles = [t.strip() for t in re.findall(r'Title:\s*([^\n]+)', text)]
-    run.check('at least five papers listed', len(ids) >= 5, f'{len(ids)} ids')
-    top = [(ids[i], titles[i] if i < len(titles) else '') for i in range(min(5, len(ids)))]
+    top = first_papers(text)
+    run.check('five distinct ID and title pairs in the fetched listing',
+              len(dict(top)) == 5 and all(title for _, title in top), f'{len(top)} entries')
     for arxiv_id, title in top:
         run.log(f'  {arxiv_id}  {title}')
 
@@ -466,9 +547,9 @@ def arxiv(run, backend, category):
     answer = reply.get('reply') or ''
     run.log('model:\n' + answer[:3000])
     run.require('the web turn answered', status == 200 and answer.strip() != '', f'{status} {reply.get("detail")}')
-    found = [i for i, _ in top if i in answer]
-    run.check('the model read the listing (named at least 3 of the top 5 IDs)', len(found) >= 3,
-              f'named {found}', soft=True)
+    ids, titles, complete = paper_coverage(top, answer)
+    run.check('five listing IDs with matching titles and a summary each', complete == 5,
+              f'{ids}/5 IDs, {titles}/5 matching titles, {complete}/5 with summary text (meaning unchecked)', soft=True)
     rows = '\n'.join(f'{n}. [{i}](https://arxiv.org/abs/{i}) {t}' for n, (i, t) in enumerate(top, 1))
     run.notes['arXiv'] = f'Newest in `{category}` (harness fetch):\n\n{rows}\n\nModel summary:\n\n> ' + \
         answer.strip()[:2500].replace('\n', '\n> ')
@@ -502,12 +583,14 @@ def youtube(run, backend, url):
     run.log(f'browser job {job_id} started')
     deadline = time.monotonic() + 1000
     turns = None
+    asked = False
     while time.monotonic() < deadline:
         _, job = backend.call(f'/api/browser/jobs/{job_id}')
         if job.get('turns') != turns:
             turns = job.get('turns')
             run.log(f'browser: status={job.get("status")} turns={turns}')
         if job.get('pending'):
+            asked = True
             run.log('browser: a request is held for the operator; denying it')
             pending = job['pending']
             run.log(f'  held: {pending.get("method")} {str(pending.get("url"))[:120]}')
@@ -531,10 +614,12 @@ def youtube(run, backend, url):
     run.check('the task finished with an answer', report.get('finished') is True and answer.strip() != '',
               report.get('stopped'), soft=True)
     run.check('the job ran read-only', report.get('read_only') is True, report.get('read_only'))
-    run.check('no write was put to the operator', not job.get('pending')
-              and not any('held' in row for row in report.get('for_operator') or []), report.get('for_operator'))
-    numbered = len(re.findall(r'(?m)^\s*(?:\d{1,2}[.)]|[-*])\s+\S', answer))
-    run.check('ten videos listed with reactions', numbered >= 10, f'{numbered} list items', soft=True)
+    run.check('no write was put to the operator', not asked
+              and not any('held' in row or 'approved' in row for row in report.get('for_operator') or []),
+              f'pending observed={asked}, actions={report.get("for_operator")}')
+    complete = video_coverage(answer)
+    run.check('ten distinct title and channel pairs with reaction text', complete >= 10,
+              f'{complete}/10 complete entries (field presence only, content unchecked)', soft=True)
     # not_granted lists origins the page tried and the grant blocked: the
     # guard working, not a leak. The page the task ended on must be granted.
     blocked = report.get('not_granted') or []
@@ -543,7 +628,7 @@ def youtube(run, backend, url):
     final = report.get('final_url') or ''
     run.check('the task stayed on the granted origin',
               not final or final.startswith('https://www.youtube.com/'), final)
-    run.notes['YouTube reactions'] = (f'{report.get("model_calls_with_tools")} model calls; final page '
+    run.notes['YouTube reactions'] = (f'{report.get("model_calls_with_tools")} tool calls; final page '
         f'{report.get("final_url")}; {len(blocked)} other origins blocked by the grant.\n\n' + (answer.strip() or f'_stopped: {report.get("stopped")}_')[:4000])
 
 

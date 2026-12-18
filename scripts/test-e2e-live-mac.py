@@ -1,0 +1,100 @@
+"""Offline fixtures for the live Mac E2E answer checks. No model, sites or desktop required."""
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import unittest
+from unittest.mock import Mock
+
+spec = importlib.util.spec_from_file_location('e2e', Path(__file__).with_name('e2e-live-mac.py'))
+e2e = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(e2e)
+
+TOP = [(f'2612.0000{i}', f'Counting birds on island {i}') for i in range(1, 6)]
+SUMMARY = 'It compares bird counts across seasons.'
+VIDEOS = [f'Garden tour {i} | Growers | I love the spring colours.' for i in range(10)]
+
+
+class Coverage(unittest.TestCase):
+    def test_listing_pairs_do_not_shift_over_a_missing_title(self):
+        text = '\n'.join(f' [{n}] arXiv:{paper} [pdf]\n\nTitle: {title}\nAuthors: J.'
+                         for n, (paper, title) in enumerate(TOP, 1))
+        self.assertEqual(e2e.first_papers(text), TOP)
+        self.assertEqual(e2e.first_papers(text.replace('Title: ' + TOP[0][1], '')),
+                         [(TOP[0][0], '')] + TOP[1:])
+
+    def test_papers_need_visible_whole_ids_matching_titles_and_summary_text(self):
+        items = [f'[{i}](https://arxiv.org/abs/{i}) **{title}** — {SUMMARY}' for i, title in TOP]
+        def grade(rows):
+            return e2e.paper_coverage(TOP, '\n'.join(f'{n}. {s}' for n, s in enumerate(rows, 1)))
+
+        self.assertEqual(grade(items), (5, 5, 5))
+        self.assertEqual(grade(items[:3]), (3, 3, 3))
+        self.assertEqual(grade([items[0]] * 5), (1, 1, 1))
+        self.assertEqual(grade([i for i, _ in TOP]), (5, 0, 0))
+        self.assertEqual(grade([f'{i}9 {t} {SUMMARY}' for i, t in TOP]), (0, 0, 0))
+        self.assertEqual(grade([f'{i} {t}' for i, t in TOP]), (5, 5, 0))
+        for placeholder in ('Summary: N/A', 'Paper summary: not provided', 'Unknown summary here'):
+            self.assertEqual(grade([f'{i} {t} {placeholder}' for i, t in TOP]), (5, 5, 0))
+        self.assertEqual(grade([f'{i} {t} {t}' for i, t in TOP]), (5, 5, 0))
+        self.assertEqual(grade([f'{i} {TOP[(n+1) % 5][1]} {SUMMARY}' for n, (i, _) in enumerate(TOP)]),
+                         (5, 0, 0))
+        table = '\n'.join(f'| arXiv:{i}v2 | {t.upper()} | {SUMMARY} |' for i, t in TOP)
+        self.assertEqual(e2e.paper_coverage(TOP, table), (5, 5, 5))
+
+    def test_videos_need_distinct_entries_including_channel_and_reaction(self):
+        counted = e2e.video_coverage
+        self.assertEqual(counted('\n'.join(f'{n}) {v}' for n, v in enumerate(VIDEOS, 1))), 10)
+        self.assertEqual(counted('\n'.join(f'| {v} |' for v in VIDEOS)), 10)
+        self.assertEqual(counted('- ' + '\n- '.join(VIDEOS[:7])), 7)
+        self.assertEqual(counted('- unknown\n' * 10), 0)
+        self.assertEqual(counted(('- ' + VIDEOS[0] + '\n') * 10), 1)
+        self.assertEqual(counted('1. Title: A walk\nChannel: Outdoors\nReaction: A marvellous rainy day.'), 1)
+        self.assertEqual(counted('1. A walk, Outdoors, A marvellous rainy day.'), 1)
+        self.assertEqual(counted('1. A record by Another Creator — I loved the solo by Casey.'), 1)
+        for item in ('A walk | Outdoors', 'A walk | Unknown | I liked it.', 'A walk | Outdoors | N/A',
+                     'Unknown | Outdoors | I really enjoyed it.', 'A walk | Outdoors | No reaction supplied',
+                     'A walk | Outdoors | nice nice nice', 'A walk | | Great work by the editor.',
+                     'A walk | Unknown channel | Great work by the editor.', 'A walk home | Outdoors | A walk home'):
+            self.assertEqual(counted('1. ' + item), 0, item)
+
+    def test_partial_report_is_a_warning_unless_strict_and_guards_always_fail(self):
+        def run(strict, **override):
+            report = dict(finished=True, answer='- unknown\n' * 10, read_only=True,
+                          final_url='https://www.youtube.com/', for_operator=[])
+            report.update(override)
+            backend = Mock()
+            backend.call.side_effect = [(202, {'job_id': 'fixture'}),
+                                        (200, {'status': 'finished', 'result': {'report': report}})]
+            result = e2e.Run(strict, None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                e2e.youtube(result, backend, 'https://www.youtube.com/')
+            return result
+
+        for strict in (False, True):
+            result = run(strict)
+            self.assertEqual(result.failed, strict)
+            self.assertIn(('FAIL' if strict else 'WARN', '0/10'),
+                          [(status, detail[:4]) for _, _, status, detail in result.rows])
+        self.assertTrue(run(False, read_only=False).failed)
+        self.assertTrue(run(False, final_url='https://elsewhere.example/').failed)
+        self.assertTrue(run(False, for_operator=[{'held': 'POST'}]).failed)
+        self.assertTrue(run(False, for_operator=[{'approved': 'POST'}]).failed)
+
+    def test_grading_uses_this_runs_listing_and_separates_partial_from_full(self):
+        listing = '\n'.join(f'[{n}] arXiv:{i}\nTitle: {t}' for n, (i, t) in enumerate(TOP, 1))
+        for count, strict, expected in ((5, True, 'PASS'), (3, False, 'WARN'), (3, True, 'FAIL')):
+            model = Mock()
+            model.call.side_effect = [(403, {'detail': {'code': 'WEB_HOST_DENIED'}}), (200, {}),
+                                      (200, {'status': 200, 'text': listing}), (200, {}),
+                                      (201, {'session_id': 'fixture'}), (200, {})]
+            model.chat.return_value = (200, {'reply': '\n'.join(f'- {i} {t} — {SUMMARY}' for i, t in TOP[:count])})
+            result = e2e.Run(strict, None)
+            with contextlib.redirect_stdout(io.StringIO()):
+                e2e.arxiv(result, model, 'cs.AI')
+            self.assertEqual(result.rows[-1][2], expected)
+            self.assertIn(f'{count}/5 matching titles', result.rows[-1][3])
+
+
+if __name__ == '__main__':
+    unittest.main()
