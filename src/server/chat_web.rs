@@ -481,6 +481,37 @@ fn final_empty_reply(events: &[Value]) -> String {
     lines.join("\n")
 }
 
+/// Only after the final authority check, for the requesting chat. Keep
+/// the read metadata without the unfinished answer or fetched content.
+fn with_read_diagnostics(
+    mut failure: crate::common::errors::HarnessError,
+    events: &[Value],
+) -> crate::common::errors::HarnessError {
+    let reads: Vec<_> = events
+        .iter()
+        .filter(|event| event["tool"] == "web_fetch" && event["ok"] == true)
+        .map(|event| {
+            let result = &event["result"];
+            json!({
+                "url": result["url"],
+                "args": event["args"],
+                "cache_reused": result["cache_reused"],
+                "already_delivered": result["already_delivered"] == true,
+                "receipts": result["receipts"],
+            })
+        })
+        .collect();
+    if reads.is_empty() {
+        return failure;
+    }
+    let cached = reads.iter().filter(|read| read["cache_reused"] == true).count();
+    failure.message.push_str(&format!(
+        ". Successful web reads: {} ({cached} from cache).",
+        reads.len()
+    ));
+    failure.detail("web_reads", reads)
+}
+
 /// The requesting account and its `AuthManager::sign_in_revocations` count as
 /// the turn began. `None` for a server-run loop turn, which has no requesting
 /// sign-in, and when sign-in is off.
@@ -1521,7 +1552,13 @@ async fn run_inner(
         // `"tool_calls": null` (sent by some servers on a plain answer) is no calls.
         let has_calls = response_has_calls(&response);
         if choice["finish_reason"] != "tool_calls" && !has_calls {
-            let mut reply = parse_chat_response(&response, model)?;
+            let mut reply = parse_chat_response(&response, model).map_err(|failure| {
+                if !loop_turn && failure.details["truncated"] == true {
+                    with_read_diagnostics(failure, &events)
+                } else {
+                    failure
+                }
+            })?;
             if revision_system.is_some() {
                 // The fitted passages are a prefix. In this tools-off turn
                 // their order cannot change, so the visible S identifiers stay bound.
@@ -1975,6 +2012,9 @@ async fn run_inner(
                                 })
                                 .map(|(mut result, found, page)| {
                                     selected = found;
+                                    if !loop_turn {
+                                        evidence::omit_repeat(&mut result, &mut selected, &passages);
+                                    }
                                     fetched_page = collect.then_some(page);
                                     if refresh {
                                         refreshed.extend(canonical);
