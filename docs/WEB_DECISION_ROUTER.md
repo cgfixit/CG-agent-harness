@@ -53,7 +53,9 @@ chat IDs expire each turn; reads recheck authority.
 
 ### Read authority and fallback
 
-Chat asks models to honor source limits and the requested fallback. Verify read receipts independently.
+Chat asks models to honor source limits and requested fallbacks.
+After failed reads, retries distinguish unread URLs from evidence.
+Verify receipts independently.
 
 Admin listings grant exact URLs per turn or `/loop` run (`web.search.result_reads`,
 off only via literal false). `max_urls` defaults to 20. Later rows carry
