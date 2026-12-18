@@ -7,15 +7,19 @@ reply confers no shell, file, account or repository authority.
 
 ### 7.1 Sessions and bounded chat continuation
 
-A session owns its saved goal, transcript, skills, style, pins and selected
-facts. New sessions keep home-wide persona and pinned notes, and the
-account's web selection. Switching stops chat and discards stale replies.
-**Clear my session history** removes owned sessions, attachments and
-uploaded notes after confirmation; derived episodes need a separate choice.
-Private export and backups may outlive deletion. Storage keeps the first
-exchange or summary plus newer whole exchanges (at most 500 messages).
-Composer Up-arrow recall is separate from model history (50 lines).
-Managed-key commands keep only the key name.
+**Enter** sends up to 32,768 Unicode characters. **Shift+Enter** adds a
+line. Multiline chat preserves indentation and skips direct listing search.
+**Up** at the start recalls the last 50 prompts separately from model history.
+**Down** at the end restores your draft after the newest prompt. Managed-key
+commands omit values.
+
+Sessions own their goals, transcripts, skills, styles, pins and selected
+facts. New sessions retain shared persona, pinned notes and account web
+selection. Switching stops chat and discards stale replies.
+**Clear my session history** deletes owned sessions, attachments and
+uploaded notes after confirmation. Episodes require separate consent.
+Backups and exports may persist. Storage retains the first exchange or
+summary plus recent whole exchanges (500 messages maximum).
 
 `/goal [--web off|fetch|all] <text>` saves the goal and mode. Use `off`
 to exclude web tools/context or `fetch` for reads without search.
@@ -61,13 +65,13 @@ turns.
 
 #### Search and export session transcripts
 
-**Search transcripts** (your own sessions) matches queries up to 200 characters as literal
-case-insensitive phrases. The per-owner index reads at most 200 sessions
-and 2,000,000 bytes and returns at most 16 hits, two per session. Memory
-holds at most 32 owners' indexes; clearing history or deleting the account
-drops that owner's. A session or account switch discards stale results.
-**Export .md** writes private Markdown under `exports/` with attachment
-metadata only, keeping each message's trailing newlines. Both are owner-scoped.
+**Search transcripts** matches case-insensitive literal phrases (200 characters
+maximum) in your sessions. Indexes cover up to 200 sessions and
+2,000,000 bytes. Results include ≤16 hits, two per session.
+Memory caches 32 owners' indexes. Clearing history or deleting your
+account evicts yours. Switching sessions or accounts discards stale results.
+**Export .md** privately saves Markdown in `exports/` with trailing
+newlines and attachment metadata only.
 
 ### 7.2 Default soul, effective prompt and persona editing
 
@@ -118,8 +122,8 @@ tool (`diagnostics.model_tool`, ships off):
 
 ### 7.8 Slash-command quick reference
 
-Commands are single lines parsed by the server. Suggestions and composer
-inserts execute nothing. Unknown or malformed fixed commands refuse.
+Commands require one line. The server refuses unknown or malformed
+fixed commands. Suggestions insert text only.
 Exact `/loop stop` can cancel even when the parser is unavailable.
 Memory requires an exact command. `save` and `remember` split the reason
 at the last `::`. For web queries, `--` ends flag parsing.

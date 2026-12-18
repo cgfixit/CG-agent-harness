@@ -238,11 +238,14 @@ fn identity_ok(session: &Session, stem: &str) -> bool {
         }
 }
 
-/// What may be kept of a submitted line: an `/api` line keeps its root,
+/// What may be kept of a submitted prompt. An `/api` command keeps its root,
 /// set|clear and an UPPER_CASE key name (never a value), and URL userinfo is
 /// dropped. The console redacts first; this repeats it for any other caller.
 pub fn redacted_prompt(text: &str) -> String {
     let line = text
+        .split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or_default()
         .trim()
         .trim_start_matches(['`', '\'', '"', '“', '‘'])
         .trim_end_matches(['`', '\'', '"', '”', '’'])
@@ -252,16 +255,19 @@ pub fn redacted_prompt(text: &str) -> String {
         None => line.to_string(),
     };
     let words: Vec<&str> = line.split_whitespace().collect();
-    let lower = line.to_ascii_lowercase();
+    let root = words.first().copied().unwrap_or_default().to_ascii_lowercase();
     let set_or_clear =
         |w: Option<&&str>| w.is_some_and(|w| w.eq_ignore_ascii_case("set") || w.eq_ignore_ascii_case("clear"));
     // A slashless line counts only with a key name (every managed key has an
     // underscore) or a token-like word (12+ characters with a digit), as the
-    // console's isApiCredentialLine does: "API set up …" is chat.
+    // console's credentialCommand does: "API set up …" is chat.
     let credential_like =
         |w: &&str| w.contains('_') || (w.chars().count() >= 12 && w.chars().any(|c| c.is_ascii_digit()));
-    let slashless = lower.starts_with("api") && set_or_clear(words.get(1)) && words.iter().skip(2).any(credential_like);
-    if lower.starts_with("/api") || slashless {
+    let slashless = root.starts_with("api") && set_or_clear(words.get(1)) && words.iter().skip(2).any(credential_like);
+    // Keep the existing conservative rule for misspellings, but a quoted
+    // endpoint such as `/api/chat` is ordinary text.
+    let slashed = root.starts_with("/api") && (!root.starts_with("/api/") || set_or_clear(words.get(1)));
+    if slashed || slashless {
         let mut kept = vec![words[0]];
         if set_or_clear(words.get(1)) {
             kept.push(words[1]);
@@ -276,9 +282,26 @@ pub fn redacted_prompt(text: &str) -> String {
         }
         return kept.join(" ");
     }
-    // scheme://user:pass@host -> scheme://host
-    text.trim()
-        .split(' ')
+    // Also catch a command pasted in a list, blockquote or on a later line.
+    // Treat only the arguments of a slashless command as possible key material.
+    static EMBEDDED_API: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"(?i)(?:^|[\r\n\x85\x{2028}\x{2029}])[\s\p{Cf}`"'“‘>*+_~#-]*"#,
+            r"(?:/+\s*api(?:\s|$)|api\s*(?:set|clear)\b\s*([^\r\n\x85\x{2028}\x{2029}]*))"
+        ))
+        .expect("valid credential command pattern")
+    });
+    if EMBEDDED_API.captures_iter(text).any(|m| {
+        m.get(1)
+            .is_none_or(|args| args.as_str().split_whitespace().any(|word| credential_like(&word)))
+    }) {
+        return "/api".to_string();
+    }
+    // Strip URL userinfo without losing indentation, blank lines or final whitespace.
+    if !text.contains("://") {
+        return text.to_string();
+    }
+    text.split_inclusive(char::is_whitespace)
         .map(|word| match word.split_once("://") {
             Some((scheme, rest)) => {
                 let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -289,8 +312,7 @@ pub fn redacted_prompt(text: &str) -> String {
             }
             None => word.to_string(),
         })
-        .collect::<Vec<_>>()
-        .join(" ")
+        .collect()
 }
 
 /// A `/loop` turn's generated framing, which older logs recorded as typed.
@@ -1425,8 +1447,18 @@ mod prompt_history_tests {
             ("/api set GROK_API_KEY xai-secret", "/api set GROK_API_KEY"),
             ("`/api set GH_TOKEN ghp_x`", "/api set GH_TOKEN"),
             ("/ api set fake-token-not-a-key-name", "/api set"),
+            ("/apii set EXAMPLE_KEY fixture", "/apii set EXAMPLE_KEY"),
             ("api set SERPAPI_API_KEY k", "api set SERPAPI_API_KEY"),
             ("api set xai-1234567890abcdef", "api set"),
+            ("example\n  `/ api set GROK_API_KEY fixture-value`", "/api"),
+            ("Review\n> /api set GROK_API_KEY fixture-value", "/api"),
+            ("Review\n- `/api set GROK_API_KEY fixture-value`", "/api"),
+            ("Review\n\u{200b}/api set GROK_API_KEY fixture-value", "/api"),
+            ("example\napi set\nGROK_API_KEY fixture-value", "/api"),
+            (
+                "example\nAPI set up for webhooks: how?",
+                "example\nAPI set up for webhooks: how?",
+            ),
             ("API set up for webhooks: how?", "API set up for webhooks: how?"),
             ("API gateway vs service mesh?", "API gateway vs service mesh?"),
             (
@@ -1435,6 +1467,13 @@ mod prompt_history_tests {
             ),
         ] {
             assert_eq!(redacted_prompt(typed), kept, "{typed}");
+        }
+        for prose in [
+            "Here is config_file:\nAPI set up for webhooks: how?",
+            "API set up for webhooks: how?\nconfig_file: example.yaml",
+            "`/api/chat` endpoint\n  should this fail?",
+        ] {
+            assert_eq!(redacted_prompt(prose), prose);
         }
         assert!(is_loop_framing("Loop turn 2 of 5. Session goal: hvac"));
         store.clear().unwrap();

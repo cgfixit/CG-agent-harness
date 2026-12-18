@@ -103,10 +103,11 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
  const tuneBusy=()=>refusal('CHAT_BUSY',{busy:'model_tune'});
  // chat(box): what POST /api/chat does on each call; status(box): what GET /api/status answers.
  function waitFixture(auto,chat,status){
-  const box={clock:0,posts:0,polls:0,notices:[],stops:[],errors:[],refreshes:0,sessionRevision:1,currentSession:'s',inflightChat:null,lastStatus:null,
+  const box={composerRevision:0,clock:0,posts:0,polls:0,notices:[],stops:[],errors:[],refreshes:0,sessionRevision:1,currentSession:'s',inflightChat:null,lastStatus:null,
    loopState:{remaining:1,total:1,auto,stop:false},sendBtn:{disabled:false},stream:{setAttribute(){},removeAttribute(){},scrollTop:0,scrollHeight:0},
    AbortController,awaitStyleWrites:async()=>{},user(){},agent(){},releaseSendGate(){},apiRetryDelay:()=>0,modelEndpoint:()=>'',
    finishChat:async r=>r.reply};
+  box.input={value:''}; box.setComposer=text=>{box.input.value=text;};
   box.Date={now:()=>box.clock};
   box.elapsed=0;
   box.performance={now:()=>box.elapsed};
@@ -174,6 +175,10 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
  }
  const ordinary=waitFixture(false,()=>{throw tuneBusy();},()=>({}));
  assert.equal(await ordinary.sendChat('hello',false),null);assert.equal(ordinary.posts,1,'ordinary chat still refuses busy at once');
+ assert.equal(ordinary.input.value,'hello','recover the refused chat for editing');
+ const edited=waitFixture(false,box=>{box.composerRevision++;throw tuneBusy();},()=>({}));
+ await edited.sendChat('refused',false);
+ assert.equal(edited.input.value,'','a late refusal must not undo a newer edit, even an empty one');
  assert.equal(ordinary.polls,0);assert.deepEqual(ordinary.stops,[]);assert.deepEqual(ordinary.errors,['CHAT_BUSY']);assert.ok(ordinary.loopState);
  // The rate-limit wait keeps its rule: unattended loops wait, attended loops stop.
  const rateLimitedOnce = (code, wait) => box => {

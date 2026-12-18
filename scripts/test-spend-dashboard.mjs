@@ -46,7 +46,7 @@ let calls = 0;
 const predictionContext = vm.createContext({input, $: id => elements[id], api: async (path, method, body) => {
   assert.equal(path, '/api/spend/predict'); assert.equal(method, 'POST'); assert.equal(body.message, 'a draft'); ++calls; return response;
 }});
-vm.runInContext(between('let spendPredictionRequest =', '/* End spend helpers. */'), predictionContext);
+vm.runInContext(between('function bareCommand(', 'function historyLine(') + between('let spendPredictionRequest =', '/* End spend helpers. */'), predictionContext);
 await predictionContext.predictSpend();
 assert.match(elements.spendPrediction.textContent, /\$0.010000.*may undercount CJK.*generation would be refused/);
 assert.equal(elements.predictSpend.disabled, false);
@@ -56,9 +56,10 @@ assert.match(elements.spendPrediction.textContent, /<script>literal model<\/scri
 response = {...response, usd:null, budget_applies:false};
 await predictionContext.predictSpend();
 assert.match(elements.spendPrediction.textContent, /Unpriced.*cap does not apply/);
-input.value = '/agent private instruction';
-await predictionContext.predictSpend();
-assert.equal(calls, 3);
+for (input.value of ['/agent private instruction', 'draft\n/api set GROK_API_KEY example', 'x'.repeat(32769)]) {
+  await predictionContext.predictSpend();
+  assert.equal(calls, 3);
+}
 let complete;
 predictionContext.api = () => new Promise(resolve => { complete = resolve; });
 input.value = 'a draft';

@@ -75,6 +75,7 @@ const gatePayload=()=>({
 const fixtureNotes = [];
 let delayedNotesList;
 const server=createServer(async(req,res)=>{
+ req.setEncoding('utf8'); // A multibyte character can straddle HTTP chunks.
  let data=''; for await (const chunk of req) data+=chunk;
  const path=req.url;
  const body=data && path !== '/api/notes-corpus' ? JSON.parse(data) : {};
@@ -1090,7 +1091,13 @@ try {
  mode='delay';const generation=send('/loop');await until('!!inflightChat');
  const beforeHelpStop=requests.filter(r=>r[1]==='/api/chat/cancel').length;
  for(const command of ['/loop stop --help','/ loop stop'])await send(command);
- // A text input strips newlines, so exercise that raw wrapper input directly.
+ // A trailing line break or hidden prefix cannot turn into a local control after trimming.
+ const autoBefore=await evaluate('loopAuto');
+ for(const command of ['/loop stop\n','\ufeff/loop stop','/loop auto\n','/loop\nstop','still\ntyping']){
+  await send(command);assert.equal(await evaluate('input.value'),command);
+ }
+ assert.equal(await evaluate('loopAuto'),autoBefore);
+ // Also exercise the raw slash wrapper without the composer.
  slashMode='error';await evaluate('runSlashMaybeFuzzy('+JSON.stringify('/\nloop stop')+')');slashMode='dispatch';
  // JS \s splits on U+FEFF but the parser does not: hidden characters never earn the local stop bypass.
  for(const code of [0xfeff,0x200b,0x202e])await evaluate('runSlashMaybeFuzzy('+JSON.stringify('/loop'+String.fromCharCode(code)+'stop')+')');
@@ -1257,6 +1264,104 @@ try {
  await evaluate('renderChatWebTools([{tool:"web_fetch",ok:true,result:{url:"https://veeam.com/kb1",source_chars:123,notice:"Fetched fixture page"}},{tool:"web_search",ok:false,code:"WEB_GOOGLE_CHALLENGE",message:"Google requires interaction"}])');
  assert.ok(await evaluate('document.getElementById("stream").innerText.includes("WEB_GOOGLE_CHALLENGE")'));
  assert.ok(!requests.some(r=>r[0]==='POST' && ['/api/agent/jobs','/api/agent/run'].includes(r[1])),'chat and skill staging never execute coding work');
+ // #1418: drive the actual editor and inspect the requests, including failed sends.
+ {
+  const draft='  Can you comment this workflow?\n\nname: Mac checks\non:\n  workflow_dispatch:\njobs:\n  verify:\n    steps:\n      - run: echo ready\n  \n';
+  const lastChat=()=>requests.filter(r=>r[1]==='/api/chat').at(-1)[2].message;
+  const enter=async(shift=false)=>{
+   const params={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,modifiers:shift?8:0};
+   await call('Input.dispatchKeyEvent',{type:'keyDown',...params,text:'\r'});
+   await call('Input.dispatchKeyEvent',{type:'keyUp',...params});
+  };
+  const edit=async text=>{
+   await evaluate('input.focus();input.select()');
+   await call('Input.insertText',{text});
+  };
+  await send('/session new');
+  await edit('one');
+  const oneRow=await evaluate('input.offsetHeight'), prior=chatCount();
+  await enter(true);
+  assert.equal(await evaluate('input.value'),'one\n','Shift+Enter inserts a newline');
+  for(const event of [{isComposing:true},{keyCode:229},{repeat:true}]){
+   await evaluate('input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",cancelable:true,...'+JSON.stringify(event)+'}))');
+   assert.equal(await evaluate('input.value'),'one\n','composition and repeat keep the draft');
+  }
+  assert.equal(chatCount(),prior);
+  // A native drop happens at the pointer, not necessarily after existing text.
+  await edit('/help');
+  const point=await evaluate('(()=>{const r=input.getBoundingClientRect();return {x:r.x+15,y:r.y+21}})()');
+  for(const type of ['dragEnter','dragOver','drop']){
+   await call('Input.dispatchDragEvent',{type,...point,data:{items:[{mimeType:'text/plain',data:draft}],dragOperationsMask:1}});
+  }
+  assert.equal(await evaluate('input.value'),draft+'/help');
+  await edit(draft);
+  assert.ok(await evaluate('input.offsetHeight')>oneRow);
+  await evaluate('input.setSelectionRange(5,5)');await arrow('ArrowUp');
+  assert.equal(await evaluate('input.value'),draft,'navigation in the draft never recalls');
+  await evaluate('input.select()');await arrow('ArrowDown');
+  assert.equal(await evaluate('input.value'),draft,'selection is not recall');
+  mode='failure';await enter();await until('!sendBtn.disabled');
+  assert.equal(lastChat(),draft);
+  assert.equal(await evaluate('input.value'),draft,'an unaccepted turn remains editable');
+  mode='normal';await evaluate('sendBtn.click()');await until('!sendBtn.disabled');
+  assert.equal(lastChat(),draft);assert.equal(chatCount(),prior+2);
+  assert.equal(await evaluate('input.offsetHeight'),oneRow);
+  await evaluate('promptSaves');
+  assert.equal(requests.filter(historySave).at(-1)[2].text,draft);
+  // The fixture serves saved prompts explicitly. The real store is exercised in chat_and_sessions.
+  sessions.get(await evaluate('currentSession')).prompt_history=[requests.filter(historySave).at(-1)[2].text];
+  // A stale lookup cannot overwrite the editor after the user types and clears a newer draft.
+  await evaluate(`
+   window.recallFetch=window.fetch;
+   window.fetch=(url,opts)=>{
+    if(String(url)!=="/api/sessions/"+currentSession || window.releaseLookup)return recallFetch(url,opts);
+    return new Promise(resolve=>{
+     window.releaseLookup=()=>resolve(new Response(JSON.stringify({prompt_history:["stale"]}),{headers:{"Content-Type":"application/json"}}));
+    });
+   };
+   input.focus();
+   window.loadingRecall=recallPrompt(-1);
+   true
+  `);
+  await until('!!window.releaseLookup');
+  await edit('newer');
+  await edit('');
+  await evaluate('window.fetch=recallFetch;releaseLookup();window.loadingRecall');
+  assert.equal(await evaluate('input.value'),'','clearing a newer edit retires the previous recall');
+  const unsent='  pending\n\ndraft\n';
+  await edit(unsent);await evaluate('input.setSelectionRange(0,0)');await arrow('ArrowUp');
+  assert.equal(await evaluate('input.value'),draft);
+  await arrow('ArrowDown');assert.equal(await evaluate('input.value'),unsent);
+
+  await edit('🌍'.repeat(32768)+'x');
+  await enter();await evaluate('sendBtn.click()');
+  assert.equal(await evaluate('input.value.length'),65537,'the editor must not clip over-limit input');
+  assert.ok(await evaluate('input.getAttribute("aria-invalid")==="true" && $("inputLimit").textContent.includes("32,768")'));
+  assert.equal(chatCount(),prior+2);
+  await call('Emulation.setDeviceMetricsOverride',{width:360,height:640,deviceScaleFactor:1,mobile:true});
+  assert.ok(await evaluate('$("inputLimit").getBoundingClientRect().bottom<=innerHeight'),'limit feedback fits small windows');
+  await call('Emulation.clearDeviceMetricsOverride');
+  await evaluate('input.setRangeText("",65536,65537);input.dispatchEvent(new Event("input"))');
+  assert.ok(await evaluate('!input.hasAttribute("aria-invalid") && !$("inputLimit").textContent'));
+  await enter();await until('!sendBtn.disabled');
+  assert.ok(lastChat()==='🌍'.repeat(32768),'32,768 non-BMP characters fit');
+
+  await evaluate('promptSaves');
+  const at=requests.length;
+  for(const text of ['/agent\nconfirm yes','/loop stop\n','\u0085/help','first\n/api set TEST_KEY synthetic',
+                     'review\n> /api set TEST_KEY synthetic','first\n- `/api set TEST_KEY synthetic`',
+                     'before\n\u200b/api set TEST_KEY synthetic','api set\nTEST_KEY synthetic','model use\n••••••••1234']){
+   await send(text);
+   assert.ok(await evaluate('input.value')===text,'a refused multiline draft stays editable');
+  }
+  await evaluate('promptSaves');
+  assert.equal(requests.slice(at).some(r=>r[0]==='POST'),false,'no history, command, search or chat for blocked input');
+  for(const text of ['search\n"rust"','Review this\nModel requirements\n• macOS\n• Linux','API set up for webhooks: how?\nconfig_file: demo.yaml']){
+   await send(text);assert.equal(lastChat(),text,'ordinary multiline input stays in chat');
+  }
+  assert.equal(requests.slice(at).some(r=>r[1]==='/api/web/search'),false);
+ }
+
  // The real browser must execute the minimal-status login and key editor flows.
  const signedOutMark=requests.length;
  authFixture=true;automationFixture={notifications:true,agentic:true};await afterLoad(()=>call('Page.reload',{ignoreCache:true}));
@@ -1372,6 +1477,29 @@ try {
  assert.equal(await evaluate('promptHistory.prompts.some(p=>p.includes("slash-secret-value-4321"))'),false);
  await send('/api clear DEEPAGENT_API_KEY');
  assert.equal(savedKeys.has('DEEPAGENT_API_KEY'),false);
+ // Keep a real selection and upload pending over an account transition. Only
+ // the upload response is substituted, so logout and login still use the server.
+ const pickFile=name=>evaluate('(()=>{const dt=new DataTransfer();dt.items.add(new File(["sample"],'+JSON.stringify(name)+'));attachInput.files=dt.files;paintAttach();})()');
+ const holdUpload=async()=>{
+  await pickFile('prior.txt');
+  await evaluate(`
+   window.baseFetch=window.fetch;
+   window.fetch=(url,opts)=>String(url)==="/api/chat/attachments"
+    ? new Promise(resolve=>{window.uploadReply=resolve}) : baseFetch(url,opts);
+  `);
+  await evaluate('input.value="prior account\\n  unsent";window.uploadTurn=onSend();true');
+  await until('!!window.uploadReply');
+ };
+ const finishUpload=async ok=>{
+  await pickFile('next.txt');
+  const chats=chatCount();
+  await evaluate('uploadReply(new Response(JSON.stringify({attachments:[{id:"previous"}]}),{status:'+(ok?200:422)+',headers:{"Content-Type":"application/json"}}));window.fetch=baseFetch;window.uploadTurn');
+  assert.equal(chatCount(),chats,'no late chat');
+  assert.ok(await evaluate('!input.value && !retryAttachmentIds && attachInput.files[0]?.name==="next.txt"'),'stale upload cannot restore text, ids or clear a new file');
+  await evaluate('window.uploadReply=null;clearPendingAttachments()');
+ };
+ await holdUpload();
+
  // A rejected history request from the previous account must not render its already-loaded proposals into the next account.
  memoryOwnerFixture={owner:'user_prior',facts:[],proposals:[{id:'proposal_prior_owner',revision:'revision_prior',action:'add',category:'insight',content:'PRIVATE_PRIOR_OWNER_PROPOSAL',status:'pending'}]};
  holdMemoryHistory=true;const historyRequestSeen=new Promise(resolve=>{memoryHistoryHeld=resolve;});
@@ -1385,6 +1513,7 @@ try {
  // Login must refresh the retained active pane without another tab click or slash command.
  await until('document.getElementById("pane-memory").textContent.includes("NEXT_OWNER_PROPOSAL") && document.getElementById("pane-memory").textContent.includes("NEXT_OWNER_FACT")');
  assert.equal(await evaluate('document.getElementById("pane-memory").classList.contains("active")'),true,'successful login reloads the retained Memory tab');
+ await finishUpload(true);
  rejectHeldMemoryHistory();await evaluate('window.oldMemoryLoad');
  assert.equal(await evaluate('document.getElementById("pane-memory").textContent.includes("PRIVATE_PRIOR_OWNER_PROPOSAL")'),false,'old-account history failure cannot reveal its captured proposals after account switch');
  assert.ok(await evaluate('document.getElementById("pane-memory").textContent.includes("NEXT_OWNER_PROPOSAL")'));
@@ -1398,6 +1527,7 @@ try {
  await until('document.getElementById("stream").innerText.includes("fact_labeled_saved")');
  await send('/memory proposals');
  await until('document.getElementById("pane-memory").textContent.includes("Saved facts (2)")');
+ await holdUpload();
  await evaluate('currentSession="session_fixture_prior";sessionGoal="Prior goal";document.getElementById("input").value="unsent draft"');
  // The follow-up whoami probe also fails here, so the reset must not depend on it.
  signedIn=false;logoutStatus=401;whoamiDrop=true;
@@ -1417,6 +1547,7 @@ try {
  logoutStatus=200;const factsBeforeRelogin=factReads();
  await evaluate('document.getElementById("hAuthUser").value="admin";document.getElementById("hAuthPass").value="browser-fixture-password";document.getElementById("hAuthLogin").click()');
  await until('document.getElementById("hAuthLoginBox").hidden');
+ await finishUpload(false);
  // Logout cleared the old view above; successful login now reloads the retained
  // Memory tab through the current account instead of leaving it empty.
  await until('document.getElementById("pane-memory").textContent.includes("Saved facts (2)") && !memoryRefreshBusy');
@@ -1474,7 +1605,7 @@ try {
  assert.equal(await evaluate('document.getElementById("passwordDialog").open'),false);
  assert.equal(await evaluate('document.getElementById("sProvider").textContent'),'sign in');
  assert.equal(pageErrors.length,0,'page must not throw: '+pageErrors.join('; '));
- console.log(JSON.stringify({passed:true,coverage:['complete alphabetical command menu and matching help; staging without execution','a manual loop turn waits out the model speed measurement, honors /loop stop, and ordinary chat names the measurement','folded command families and per-command manual that only inserts','parser refusal and outage never dispatch raw commands; exact cancellation remains available','incremental SSE with split UTF-8 and provisional-text cleanup','Google and page search routing','web tool sources and failures','SerpAPI key masked save and clear','minimal anonymous status','direct first-run password setup without implicit login; protected replacement and lock/reopen','API Keys catalog save/clear/masked status','auditor login with narrowed sessions pane and restricted status','logout clears UI','fresh transcript','full session restore without duplication','last 50 prompt recall, draft restoration and per-session isolation','late reply session isolation','staged approval reset','goal coding staging','refresh recovery','no implicit confirmation','prompt skill selection/clear','fixed check staging/refusal','persona editor','preview without write','explicit save confirmation','prompt viewer','unset persona diagnostics','first session','goal set/show/clear','manual continuation','unbounded /status and /loop notices clear when finite; warning never blocks','goal text in /loop','auto start after a 5 s countdown and its cancellation','auto cooldown stop','generation cancellation','session switch','Sessions-pane transcript search (text-only, stale-safe) and clicked-row Markdown export','repeat stop','GOAL_DONE advisory','aggregate budget','rate limit','model failures','no agent execution','/browse file-like first site shown and run only on the repeated line','all memory gate slash mappings on and off','memory remember confirmation and reason','memory pending proposal Apply/Reject with reason and revision','memory store-closed refusal','memory facts listing, status alias and owner counts; Apply names the fact store','rejected logout resets the transcript, Memory pane and active session like a successful logout, even when the follow-up probe fails','memory search candidates only','memory retrieve force-include','header buttons follow account state and feature probes','Estimate draft inside Analytics','exfiltration-shaped reply, inserted markup and preview HTML reach no collector under the shipped CSPs']}));
+ console.log(JSON.stringify({passed:true,coverage:['multiline editing, IME, Unicode limit, retry, busy and account switch','complete alphabetical command menu and matching help; staging without execution','a manual loop turn waits out the model speed measurement, honors /loop stop, and ordinary chat names the measurement','folded command families and per-command manual that only inserts','parser refusal and outage never dispatch raw commands; exact cancellation remains available','incremental SSE with split UTF-8 and provisional-text cleanup','Google and page search routing','web tool sources and failures','SerpAPI key masked save and clear','minimal anonymous status','direct first-run password setup without implicit login; protected replacement and lock/reopen','API Keys catalog save/clear/masked status','auditor login with narrowed sessions pane and restricted status','logout clears UI','fresh transcript','full session restore without duplication','last 50 prompt recall, draft restoration and per-session isolation','late reply session isolation','staged approval reset','goal coding staging','refresh recovery','no implicit confirmation','prompt skill selection/clear','fixed check staging/refusal','persona editor','preview without write','explicit save confirmation','prompt viewer','unset persona diagnostics','first session','goal set/show/clear','manual continuation','unbounded /status and /loop notices clear when finite; warning never blocks','goal text in /loop','auto start after a 5 s countdown and its cancellation','auto cooldown stop','generation cancellation','session switch','Sessions-pane transcript search (text-only, stale-safe) and clicked-row Markdown export','repeat stop','GOAL_DONE advisory','aggregate budget','rate limit','model failures','no agent execution','/browse file-like first site shown and run only on the repeated line','all memory gate slash mappings on and off','memory remember confirmation and reason','memory pending proposal Apply/Reject with reason and revision','memory store-closed refusal','memory facts listing, status alias and owner counts; Apply names the fact store','rejected logout resets the transcript, Memory pane and active session like a successful logout, even when the follow-up probe fails','memory search candidates only','memory retrieve force-include','header buttons follow account state and feature probes','Estimate draft inside Analytics','exfiltration-shaped reply, inserted markup and preview HTML reach no collector under the shipped CSPs']}));
  }
 } finally {
  if(ws)ws.close();chrome.kill('SIGTERM');await new Promise(r=>{chrome.once('exit',r);setTimeout(r,2000);});server.closeAllConnections();server.close();collector.closeAllConnections();collector.close();await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200});

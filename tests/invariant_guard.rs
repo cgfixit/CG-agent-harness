@@ -1084,6 +1084,13 @@ fn duplicated_constants_still_agree() {
         shipped.str_or("agentic.gh_min_version", ""),
         format!("{major}.{minor}.{patch}")
     );
+    assert!(
+        cgagentharness::server::console::HARNESS_HTML.contains(&format!(
+            "const MAX_MESSAGE_LEN = {};",
+            cgagentharness::server::schemas::MAX_MESSAGE_LEN
+        )),
+        "console MAX_MESSAGE_LEN drifted from server::schemas::MAX_MESSAGE_LEN"
+    );
     // The console caps the goal box with its own copy of the server's ceiling.
     assert!(
         cgagentharness::server::console::HARNESS_HTML.contains(&format!(
