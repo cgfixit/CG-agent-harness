@@ -27,6 +27,9 @@
 //!   model that ran as `embed_model` (`name` and the embedder's `digest` from
 //!   `/api/tags`), at the top and in `summary.minilm`; a model the embedder
 //!   does not list is refused before any scoring.
+//!   Each reply must give one nonempty vector per input, with the same
+//!   dimension within the batch and finite, nonzero norms in f32. An invalid
+//!   row stops the run without a report. Orthogonal vectors can score zero.
 //!
 //! Corpus: `{version: 1, cases: [{id, text, question, follow_up, gold: [{id,
 //! kind, quote}]}]}`, where `kind` is `negation`, `exception`, `number` or
@@ -260,15 +263,36 @@ impl Embed for Noise {
 /// Fixed before any real-model run; the control's bar is the max over these.
 const NOISE_SEEDS: [u64; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-    let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let denominator = norm(a) * norm(b);
-    if a.len() != b.len() || denominator == 0.0 {
-        0.0
-    } else {
-        dot / denominator
+/// Row zero is the question. A malformed reply must not become a tied
+/// ranking, since passage order would then decide which evidence wins.
+fn cosine_scores(query: &[f32], passages: &[Vec<f32>]) -> anyhow::Result<Vec<(usize, f32)>> {
+    let norm = |row: usize, v: &[f32]| -> anyhow::Result<f32> {
+        ensure!(!v.is_empty(), "embeddings[{row}] is empty");
+        ensure!(
+            v.len() == query.len(),
+            "embeddings[{row}] differs in length from embeddings[0]"
+        );
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        ensure!(
+            n.is_finite() && n > 0.0,
+            "embeddings[{row}] needs a finite, nonzero norm"
+        );
+        Ok(n)
+    };
+    let query_norm = norm(0, query)?;
+    let mut scores = Vec::with_capacity(passages.len());
+    for (i, passage) in passages.iter().enumerate() {
+        let denominator = query_norm * norm(i + 1, passage)?;
+        let dot: f32 = query.iter().zip(passage).map(|(x, y)| x * y).sum();
+        let score = dot / denominator;
+        ensure!(
+            denominator.is_finite() && score.is_finite(),
+            "embeddings[{}] has an undefined cosine",
+            i + 1
+        );
+        scores.push((i, score));
     }
+    Ok(scores)
 }
 
 fn policy() -> anyhow::Result<Policy> {
@@ -383,11 +407,7 @@ fn minilm(pages: &[Page], policy: &Policy, case: &Case, embed: &dyn Embed) -> an
         vectors.len() == texts.len(),
         "embedder returned the wrong number of vectors"
     );
-    let mut by_cosine: Vec<(usize, f32)> = vectors[1..]
-        .iter()
-        .map(|v| cosine(&vectors[0], v))
-        .enumerate()
-        .collect();
+    let mut by_cosine = cosine_scores(&vectors[0], &vectors[1..])?;
     by_cosine.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     for (rank, (i, _)) in by_cosine.into_iter().enumerate() {
         let lexical = lexical_rank
@@ -985,6 +1005,36 @@ mod tests {
         let mut text: String = seed.chars().cycle().take(1199).collect();
         text.push('\n');
         text
+    }
+
+    #[test]
+    fn malformed_embeddings_stop_the_report_even_with_the_right_row_count() {
+        struct BadRow(usize, Vec<f32>);
+
+        impl Embed for BadRow {
+            fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+                let mut rows = vec![vec![1.0, 0.0]; texts.len()];
+                rows[self.0] = self.1.clone();
+                Ok(rows)
+            }
+
+            fn model(&self) -> Value {
+                json!({"name": "fixture", "digest": "d"})
+            }
+        }
+
+        let corpus = one_case("Open weekdays.".into(), "When is it open?", "weekdays", Kind::Plain);
+        for invalid in [
+            BadRow(0, vec![]),
+            BadRow(0, vec![0.0, 0.0]),
+            BadRow(1, vec![1.0]),
+            BadRow(1, vec![0.0, -0.0]),
+            BadRow(1, vec![1.0, f32::NAN]),
+            BadRow(1, vec![f32::MAX, 0.0]),
+        ] {
+            let error = evaluate(&corpus, Some(&invalid)).unwrap_err().to_string();
+            assert!(error.contains(&format!("embeddings[{}]", invalid.0)), "{error}");
+        }
     }
 
     #[test]
