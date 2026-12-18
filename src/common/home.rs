@@ -348,21 +348,20 @@ impl HarnessSettings {
                 .get(field)
                 .map(|v| v.as_bool().ok_or_else(|| refuse(field, "true or false")))
         };
-        let text_of = |field: &str| {
-            value
-                .get(field)
-                .map(|v| v.as_str().ok_or_else(|| refuse(field, "a string")))
-        };
         let mut s = Self::default();
         if let Some(b) = flag("soul_enabled") {
             s.soul_enabled = b?;
         }
-        if let Some(m) = text_of("selected_model") {
-            s.selected_model = m?.to_owned();
+        if let Some(m) = value.get("selected_model") {
+            s.selected_model = m
+                .as_str()
+                .ok_or_else(|| refuse("selected_model", "a string"))?
+                .to_owned();
         }
         s.selected_model_config = match value.get("selected_model_config") {
             None | Some(serde_json::Value::Null) => None,
-            Some(_) => Some(text_of("selected_model_config").unwrap_or(Ok(""))?.to_owned()),
+            Some(serde_json::Value::String(name)) => Some(name.clone()),
+            Some(_) => return Err(refuse("selected_model_config", "a string or null")),
         };
         // INVARIANTS: an absent or invalid legacy `web_enabled` stays off.
         s.web_enabled = value.get("web_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -420,6 +419,7 @@ mod tests {
             ("soul_enabled", "\"nope\""),
             ("soul_enabled", "null"),
             ("memory_enabled", "\"yes\""),
+            ("memory_enabled", "null"),
             ("selected_model", "7"),
             ("selected_model_config", "[]"),
             ("port", "80"),
@@ -448,6 +448,11 @@ mod tests {
         let loaded = HarnessSettings::load(&home).unwrap();
         assert!(loaded.soul_enabled && !loaded.web_enabled);
         assert_eq!((loaded.port, loaded.selected_model_config), (9000, None));
+        std::fs::write(home.settings_path(), r#"{"selected_model_config":"previous"}"#).unwrap();
+        assert_eq!(
+            HarnessSettings::load(&home).unwrap().selected_model_config.as_deref(),
+            Some("previous")
+        );
     }
 
     #[test]
