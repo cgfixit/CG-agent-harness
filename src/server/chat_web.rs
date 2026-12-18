@@ -441,7 +441,7 @@ const GRANTED_SEARCH_NOTICE: &str =
 /// model: the same request answered 0 of 5 times without this note and 5 of 5
 /// with it (issue #772). It lives in this turn's request only, never in the
 /// session.
-pub(crate) const ANSWER_NOW: &str = "Harness note, not a new user turn: no web tools are available for the rest of this turn. Answer the question above now in plain text, from the tool results above and your own knowledge. Cite only URLs that appear in those results, and say plainly what could not be read.";
+pub(crate) const ANSWER_NOW: &str = "Harness note, not a new user turn: no web tools are available for the rest of this turn. Answer now in plain text. Respect the user's source limits and fallback. Cite only URLs in successful results. If required evidence is missing, say so instead of filling the gap from memory.";
 
 /// The reply the harness writes when the model returned no text on a call
 /// that offered no tools, after the one retry. It lists what the turn's web
@@ -1743,7 +1743,7 @@ async fn run_inner(
                 messages.push(tool_message(
                     id,
                     &json!({"error":"WEB_TOOL_LIMIT","message":message,
-                        "notice":"No web tools remain this turn. Answer from the results above, and say what could not be read."}),
+                        "notice":"No web tools remain. Respect the user's source limits and fallback."}),
                 )?);
                 continue;
             }
@@ -1809,7 +1809,7 @@ async fn run_inner(
                             name,
                             args,
                             Some(Ok(json!({"decision":"insufficient_signal",
-                                "notice":"Web use ends for this turn. Answer with what you have and say what is missing."}))),
+                                "notice":"Web use ends here. Respect the user's source limits and fallback."}))),
                         )
                     }
                 }
@@ -2089,8 +2089,7 @@ async fn run_inner(
                     result
                 }
                 Err(failure) => {
-                    let mut notice =
-                        "This call returned no evidence. Answer from the other results, or say what could not be read.";
+                    let mut notice = "This call returned no evidence.";
                     let mut message = failure.message.clone();
                     if name == "web_fetch" {
                         message = fetch_failure_message(&failure);
@@ -2098,7 +2097,7 @@ async fn run_inner(
                             && super::web_policy::canonical_url(&target)
                                 .is_ok_and(|url| run_evidence.refused(url.as_str(), &failure, web.firecrawl.enabled))
                         {
-                            notice = "This call returned no evidence, and the site's answer is final: a read of this URL again in this run gets the same answer, so do not retry it. Answer from the other results, or say what could not be read.";
+                            notice = "This call returned no evidence. This URL will give the same answer in this run. Do not retry it.";
                             if let Some(id) = run_id {
                                 state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
                             }
@@ -2107,6 +2106,7 @@ async fn run_inner(
                     events.push(
                         json!({"tool":name,"ok":false,"target":target,"args":call_args,"code":failure.code,"message":message}),
                     );
+                    let notice = format!("{notice} If this was the only allowed source, your entire reply must be the requested fallback (default: one word, unavailable). Stop. No explanation, outside facts or links. Otherwise use other permitted evidence.");
                     json!({"error":failure.code,"message":message,"notice":notice})
                 }
             };
