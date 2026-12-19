@@ -4,8 +4,8 @@
 //! body over `web.response_bytes`, or a PDF (operator decision, 2026-11-10: the
 //! last two were honest failures before), and only for exact reads: `/web fetch`, the chat `web_fetch` tool and batch reads,
 //! never discovery, crawl or search. The URL is authorized first and must come
-//! back unchanged: a redirect anywhere is refused, as for the pinned fetch. The
-//! URL leaves the machine, so each read is counted against
+//! back unchanged. We refuse a changed URL from Firecrawl and skip fallback after
+//! a local redirect. The URL leaves the machine, so each read is counted against
 //! `web.firecrawl.max_per_hour`.
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
