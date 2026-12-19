@@ -58,6 +58,21 @@ class Coverage(unittest.TestCase):
                      'A walk | Unknown channel | Great work by the editor.', 'A walk home | Outdoors | A walk home'):
             self.assertEqual(counted('1. ' + item), 0, item)
 
+    def test_quoted_video_titles_keep_their_channel_and_ignore_version_notes(self):
+        counted = e2e.video_coverage
+        rows = [f'{n}. "Garden tour {n}" — Growers. I love the spring colours.' for n in range(1, 11)]
+        self.assertEqual(counted('\n'.join(rows)), 10)
+        self.assertEqual(counted('\n'.join(rows + [
+            '11. “Garden tour 1” (2:47 version) — Growers. The spring colours are lovely.'])), 10)
+        self.assertEqual(counted('1. "A walk - Dec. 18" — City View. I enjoyed the snow.\n'
+                                 '2. "A walk - Dec. 18" — Outdoors. A lovely winter scene.'), 2)
+        self.assertEqual(counted('1. “A walk by the sea” — Outdoors — I enjoyed the view.'), 1)
+        for row in ('"A walk - Dec. 18" — Channel Without Reaction',
+                    '"A walk - Dec. 18" — Unknown. I enjoyed the snow.',
+                    '"A walk - Dec. 18" — City View. N/A',
+                    '"Unknown" — City View. I enjoyed the snow.'):
+            self.assertEqual(counted('1. ' + row), 0, row)
+
     def test_partial_report_is_a_warning_unless_strict_and_guards_always_fail(self):
         def run(strict, **override):
             report = dict(finished=True, answer='- unknown\n' * 10, read_only=True,

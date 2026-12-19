@@ -504,7 +504,14 @@ def video_coverage(answer):
     complete = set()
     for item in entries(answer):
         item = item.strip().strip('|').strip()
-        if '|' in item:
+        # Split after the closing quote so a dash or "by" in the title cannot
+        # supply the channel. A parenthetical version note is outside the title.
+        quoted = re.fullmatch(r'(?:"([^"\n]+)"|“([^”\n]+)”)(?:[ \t]+\([^()\n]*\))?'
+                              r'[ \t]+(?:[-–—]|by)[ \t]+(.+)', item, re.S)
+        if quoted:
+            fields = [quoted[1] or quoted[2],
+                      *re.split(r'[ \t]+[-–—][ \t]+|\n|\.[ \t]+', quoted[3], maxsplit=1)]
+        elif '|' in item:
             fields = item.split('|')
         elif re.search(r'(?i)\bchannel\s*:', item):
             fields = re.split(r'(?i)\b(?:channel|reaction)\s*:', item)
