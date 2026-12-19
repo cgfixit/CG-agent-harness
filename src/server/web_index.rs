@@ -12,7 +12,7 @@ use tantivy::{doc, Index};
 use tokio::time::Instant;
 
 use super::web_policy::{canonical_url, error, valid_group, Policy};
-use super::web_search::{Page, WebTool, MAX_CACHE_PAGES};
+use super::web_search::{reserve_request, Page, ReserveHop, WebTool, MAX_CACHE_PAGES};
 use crate::common::audit::Audit;
 use crate::common::errors::Result;
 use crate::server::retrieval_ranking::{PreparedQuery, RankedCandidate, CANDIDATE_LIMIT};
@@ -202,6 +202,8 @@ pub fn select_by_score(pool: Vec<Passage>, limit: usize) -> Vec<Passage> {
 #[derive(Debug, Default, Serialize)]
 pub struct Coverage {
     pub searched: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redirects: Vec<Value>,
     pub skipped: Vec<Value>,
     pub refused: Vec<Value>,
     pub failed: Vec<Value>,
@@ -218,6 +220,7 @@ pub(super) struct ExactReadScope<'a> {
     pub group: Option<&'a str>,
     pub deadline: Instant,
     pub audit: &'a Audit,
+    pub direct_fetch: bool,
 }
 
 impl WebTool {
@@ -543,19 +546,17 @@ impl WebTool {
         Ok(coverage)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn crawl_get(
+    /// Each GET spends another page and another slot at its own origin.
+    /// No body is read from a redirect, so the byte reservation is unchanged.
+    fn reserve_get(
         &self,
-        url: &str,
-        group: Option<&str>,
+        url: &url::Url,
         deadline: Instant,
         coverage: &mut Coverage,
         counts: &mut BTreeMap<String, usize>,
         last: &mut BTreeMap<String, Instant>,
-        quiet: bool,
-        fallback: Option<&Audit>,
-    ) -> Option<Page> {
-        let origin = canonical_url(url).ok()?.origin().ascii_serialization();
+    ) -> Result<Option<Instant>> {
+        let origin = url.origin().ascii_serialization();
         let budget = if coverage.requests >= self.limits.pages {
             Some("page_limit")
         } else if coverage.charged_bytes + self.limits.response_bytes > self.limits.run_bytes {
@@ -567,24 +568,49 @@ impl WebTool {
         };
         if let Some(reason) = budget {
             coverage.budget_exhausted = Some(reason.into());
-            return None;
+            return Err(error("WEB_RUN_BUDGET", "batch request budget exhausted"));
         }
         let count = counts.entry(origin.clone()).or_default();
         if *count >= self.limits.per_site_pages {
-            coverage.skipped.push(json!({"url":url,"code":"WEB_SITE_LIMIT"}));
-            return None;
+            return Err(error("WEB_SITE_LIMIT", "per-site page limit reached"));
         }
+        let now = Instant::now();
         if let Some(previous) = last.get(&origin) {
             let ready = *previous + Duration::from_millis(self.limits.pace_ms);
             if ready >= deadline {
                 coverage.budget_exhausted = Some("deadline".into());
-                return None;
+                return Err(error("WEB_TIMEOUT", "request deadline exceeded"));
             }
-            tokio::time::sleep_until(ready).await;
+            if ready > now {
+                return Ok(Some(ready));
+            }
         }
         *count += 1;
         coverage.requests += 1;
-        last.insert(origin, Instant::now());
+        last.insert(origin, now);
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn crawl_get(
+        &self,
+        url: &str,
+        group: Option<&str>,
+        deadline: Instant,
+        coverage: &mut Coverage,
+        counts: &mut BTreeMap<String, usize>,
+        last: &mut BTreeMap<String, Instant>,
+        quiet: bool,
+        exact: Option<&ExactReadScope<'_>>,
+    ) -> Option<Page> {
+        let left = self.limits.run_bytes.saturating_sub(coverage.charged_bytes);
+        let mut reserve = |to: &url::Url| self.reserve_get(to, deadline, coverage, counts, last);
+        if let Err(e) = reserve_request(&canonical_url(url).ok()?, &mut reserve).await {
+            if e.code == "WEB_SITE_LIMIT" {
+                coverage.skipped.push(json!({"url":url,"code":e.code}));
+            }
+            return None;
+        }
         // One cache entry: a file read, a parse, a hash and a policy load, so
         // off the async worker. A failed read is no cache entry, as before.
         let cached = {
@@ -596,11 +622,11 @@ impl WebTool {
         };
         // Only exact batch reads (`fetch_many`) may use the Firecrawl fallback; discovery never does.
         // It may spend what the run has left, so a second read cannot overrun `web.run_bytes`.
-        let left = self.limits.run_bytes.saturating_sub(coverage.charged_bytes);
         let read = async {
-            match fallback {
-                Some(audit) => {
-                    self.get_or_fallback(url, group, cached.as_ref(), audit, Some(left))
+            match exact {
+                Some(scope) => {
+                    let gate: Option<&mut ReserveHop<'_>> = if scope.direct_fetch { Some(&mut reserve) } else { None };
+                    self.get_or_fallback(url, group, cached.as_ref(), scope.audit, Some(left), gate)
                         .await
                 }
                 None => self.get(url, group, cached.as_ref(), self.pdf_cap(Some(left))).await,
@@ -608,6 +634,9 @@ impl WebTool {
         };
         match tokio::time::timeout_at(deadline, read).await {
             Ok(Ok(page)) => {
+                if page.url != url {
+                    coverage.redirects.push(json!({"from":url, "to":page.url}));
+                }
                 coverage.transferred_bytes += page.transfer_bytes;
                 coverage.charged_bytes += page.transfer_bytes;
                 Some(page)
@@ -625,7 +654,7 @@ impl WebTool {
                         .and_then(Value::as_u64)
                         .map_or(one, |charged| charged as usize),
                     // A run deadline can cut off a PDF read past `response_bytes`: charge its cap.
-                    _ if fallback.is_some() && self.firecrawl.enabled => self.pdf_cap(Some(left)).max(one) + one,
+                    _ if exact.is_some() && self.firecrawl.enabled => self.pdf_cap(Some(left)).max(one) + one,
                     _ => self.pdf_cap(Some(left)).max(one),
                 };
                 let mut row = json!({"url":url});
@@ -683,6 +712,7 @@ impl WebTool {
             group,
             deadline: start + Duration::from_secs(self.limits.run_seconds),
             audit,
+            direct_fetch: true,
         };
         let (pages, mut coverage) = self.read_exact_pages(&_guard, scope, || Ok(())).await?;
         if let Some(first) = pages.first().cloned() {
@@ -698,9 +728,14 @@ impl WebTool {
             }
         }
         coverage.elapsed_ms = start.elapsed().as_millis();
+        let scope = if coverage.redirects.is_empty() {
+            "Exact requested URLs only."
+        } else {
+            "Redirects are listed in coverage. Cite the final URLs."
+        };
         Ok(
             json!({"pages":pages,"coverage":coverage,"complete":pages.len()==targets.len(),
-            "notice":"Exact requested URLs only. /web inject selects the first successful page; use /web research to synthesize multiple sources."}),
+            "notice":format!("{scope} /web inject selects the first successful page; use /web research to synthesize multiple sources.")}),
         )
     }
 
@@ -719,10 +754,7 @@ impl WebTool {
             ));
         }
         let ExactReadScope {
-            urls,
-            group,
-            deadline,
-            audit,
+            urls, group, deadline, ..
         } = scope;
         let mut coverage = Coverage::default();
         let mut counts = BTreeMap::new();
@@ -740,7 +772,7 @@ impl WebTool {
                     &mut counts,
                     &mut last,
                     false,
-                    Some(audit),
+                    Some(&scope),
                 )
                 .await
             {

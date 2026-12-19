@@ -151,7 +151,7 @@ fn web_err(e: &HarnessError) -> ApiError {
         "WEB_DNS" => "The host did not resolve to a usable public address. Check the exact host (www and apex are distinct).",
         "WEB_FETCH_FAILED" => "The page could not be fetched (connection, TLS or HTTP error). Nothing was saved.",
         "WEB_TIMEOUT" => "The read did not finish within web.request_seconds. Nothing was saved; retry or pick a smaller page.",
-        "WEB_REDIRECT_REFUSED" => "The site redirected, and redirects are refused. Allow and fetch the final URL directly.",
+        "WEB_REDIRECT_REFUSED" => "This redirect was refused. Check the final URL and its permission before fetching it directly.",
         "WEB_POLICY_UNAVAILABLE" => "The shared URL policy file is missing or unreadable, so web reads are refused. An administrator's /web allow creates it; an unreadable file is never reset.",
         "WEB_POLICY_CHANGED" => "The URL policy changed during this request; nothing was delivered. Retry.",
         "WEB_BAD_QUERY" => "The query, result count or --group was refused. Use 1–200 characters with searchable words (research: 1–2,000), --count 1–10 and a group /web status lists.",

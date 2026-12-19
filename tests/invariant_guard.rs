@@ -1479,6 +1479,7 @@ fn shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed() {
         // sends URLs to api.firecrawl.dev, the budget cap must not trust bytes/4
         // estimates, and the LM Studio failover is a second local endpoint.
         "web.firecrawl.enabled",
+        "web.follow_permitted_redirects",
         "models.cloud_chat.budget_on_heuristic",
         "models.local_llm.fallback.enabled",
     ] {

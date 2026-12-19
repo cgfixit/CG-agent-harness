@@ -165,7 +165,7 @@ at the last `::`. For web queries, `--` ends flag parsing.
 | `/web allow`, `deny`, `mode allowlist\|denylist`, `block`, `unblock` | Administrator [URL policy](SECURE_RESEARCH.md#web-permissions); denylist needs confirmation |
 | `/web check <URL> [URL ...] [--group name]` | Exact permission diagnostic, with no network request or grant |
 | `/web search [--count 1..10] [--engine google\|pages] [--group name] <query>` | Google listings by default; a group selects permitted-page search |
-| `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget` | Read, search or [research](SECURE_RESEARCH.md#fetch-discovery-and-research) permitted pages; inspect or cancel owned jobs; select or drop an extract |
+| `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget` | [Read, search or research](SECURE_RESEARCH.md#fetch-discovery-and-research) permitted URLs. Check redirects in coverage. Manage owned jobs and extracts |
 
 `/agent checks` lists fixed check profiles: `cargo-test`, `cargo-fmt`,
 `cargo-clippy`, `pytest` and `ruff`. Arbitrary shell commands are not accepted.

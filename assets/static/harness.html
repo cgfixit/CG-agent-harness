@@ -1359,7 +1359,7 @@ function errorCopy(e, raw) {
   if (code === 'WEB_HOST_DENIED') return { title: 'This address is not allowed', action: '/web check <url> shows which rule would match; www and apex hosts differ. Only an administrator can add a rule (/web allow).' };
   if (code === 'WEB_BLOCKED') return { title: 'This address is on the block list', action: '/web status lists blocked rules; an administrator can remove one with /web unblock.' };
   if (code === 'WEB_TIMEOUT') return { title: 'The web request timed out', action: 'Nothing was saved. Retry, or ask for less: a smaller page or a narrower question.' };
-  if (code === 'WEB_REDIRECT_REFUSED') return { title: 'The site redirected, and redirects are refused', action: 'Allow and read the final address directly.' };
+  if (code === 'WEB_REDIRECT_REFUSED') return { title: 'This redirect was refused', action: 'Check the final address and its permission before reading it directly.' };
   if (code === 'WEB_DNS') return { title: "That host name didn't resolve", action: 'Check the exact host; www and apex are different hosts.' };
   if (code === 'WEB_SEARCH_PROVIDER') return { title: 'No search provider answered', action: 'Nothing was made up. /web status shows the providers and their keys; retry in a moment, or add a key in API Keys.' };
   if (code === 'WEB_SEARCH_QUOTA' || code === 'WEB_SEARCH_DAILY_CAP') return { title: 'The search allowance is used up', action: 'No fallback answered. /web status shows the providers; retry later or add another key in API Keys.' };
@@ -1658,9 +1658,21 @@ function renderWebStatus(data) {
 
 function renderWebCoverage(coverage = {}) {
   const box=document.createElement('div'), p=document.createElement('p');
-  p.textContent=(coverage.searched||[]).length+' pages read · '+(coverage.refused||[]).length+' refused · '+(coverage.failed||[]).length+' failed · '+(coverage.skipped||[]).length+' skipped · '+(coverage.unvisited||[]).length+' unvisited'+(coverage.budget_exhausted ? ' · limit: '+coverage.budget_exhausted : '');
+  const count=(coverage.searched||[]).length, redirects=coverage.redirects||[];
+  p.textContent=count+(count===1?' page read':' pages read')+(redirects.length?' ('+redirects.length+' via redirect)':'')+' · '+(coverage.refused||[]).length+' refused · '+(coverage.failed||[]).length+' failed · '+(coverage.skipped||[]).length+' skipped · '+(coverage.unvisited||[]).length+' unvisited'+(coverage.budget_exhausted ? ' · limit: '+coverage.budget_exhausted : '');
   box.appendChild(p);
+  const refused=(coverage.failed||[]).find(row=>row?.code==='WEB_REDIRECT_REFUSED');
+  if (refused) {
+    const hint=document.createElement('p'), copy=errorCopy(refused,'');
+    hint.textContent=copy.title+'. '+copy.action;
+    box.appendChild(hint);
+  }
   const details=document.createElement('details'), summary=document.createElement('summary'); summary.textContent='Coverage details'; details.appendChild(summary);
+  for (const page of redirects) {
+    const path=document.createElement('p');
+    path.textContent=page.from+' → '+page.to;
+    details.appendChild(path);
+  }
   const rows=[];
   for (const kind of ['searched','refused','failed','skipped','unvisited']) for (const row of coverage[kind]||[]) rows.push([kind,typeof row==='string' ? row : row.url||row.rule_id||'',typeof row==='object' ? row.code||'' : '']);
   details.appendChild(table(rows,['outcome','URL / rule','reason'])); box.appendChild(details); return box;
@@ -4238,7 +4250,14 @@ async function runSlash(line, webCommand) {
         }
         if (sub === 'fetch') {
           const result = await api('/api/web/fetch', 'POST', body, 190000);
-          for (const page of result.pages || []) sys((page.text || '').slice(0,2000),page.url+' · '+(page.chars||0)+' source chars'+(page.via === 'firecrawl' ? ' · read via Firecrawl' : '')+' · preview limited to 2,000 chars');
+          for (const page of result.pages || []) {
+            // Keep source text, passage offsets and the preview limit intact.
+            let preview=(page.text || '').slice(0,2000);
+            if (page.content_type==='text/html' || page.content_type==='application/xhtml+xml') {
+              preview=preview.replace(/^[ \t]+$/gm,'').replace(/\n{3,}/g,'\n\n');
+            }
+            sys(preview,page.url+' · '+(page.chars||0)+' source chars'+(page.via === 'firecrawl' ? ' · read via Firecrawl' : '')+' · preview limited to 2,000 chars');
+          }
           sys(renderWebCoverage(result.coverage),result.notice);
           break;
         }

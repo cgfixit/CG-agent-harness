@@ -714,6 +714,46 @@ impl Policy {
         Ok(target)
     }
 
+    /// Direct page reads only. Neither a temporary search grant nor denylist
+    /// mode gives a server permission to choose the next request. A wildcard
+    /// may cover the original request, never the server's choice of URL.
+    pub(super) fn redirect_target(&self, from: &Url, location: &str, group: Option<&str>) -> Option<Url> {
+        use url::Position;
+
+        if from.scheme() != "https"
+            || location.is_empty()
+            || location.len() > MAX_URL_BYTES
+            || location.trim() != location
+            || self.blocks(from)
+        {
+            return None;
+        }
+        // Preserve the spelling until canonical_url has checked it. Url::join
+        // alone would silently remove ambiguous dot segments and backslashes.
+        let absolute = if location.starts_with("//") {
+            format!("https:{location}")
+        } else if location.starts_with('/') {
+            format!("{}{location}", &from[..Position::BeforePath])
+        } else if location.starts_with('?') {
+            format!("{}{location}", &from[..Position::AfterPath])
+        } else if location.split(['/', '?', '#']).next()?.contains(':') {
+            location.to_string()
+        } else if location.starts_with('#') {
+            return None;
+        } else {
+            let (directory, _) = from[..Position::AfterPath].rsplit_once('/')?;
+            format!("{directory}/{location}")
+        };
+        let to = canonical_url(&absolute).ok()?;
+        let mut rules = self.rules.iter().filter(|r| group.is_none_or(|g| r.group == g));
+        (to.scheme() == "https"
+            && &to != from
+            && !self.blocks(&to)
+            && rules.clone().any(|r| r.permits(from))
+            && rules.any(|r| r.names_exactly(&to)))
+        .then_some(to)
+    }
+
     /// Authorize reading an origin's `/robots.txt` when any rule in the group
     /// covers that origin, even a path-restricted one. Robots text feeds only
     /// the allow/deny decision; discovery never caches it as evidence. Only the
@@ -746,6 +786,68 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permitted_redirects_require_saved_rules_in_scope_and_respect_blocks() {
+        let start = canonical_url("https://example.org/start").unwrap();
+        let end = "https://www.example.org/article?lang=en";
+        let mut policy = Policy::empty();
+        policy.mode = Mode::Denylist;
+        policy.granted = std::sync::Arc::new([start.to_string(), end.to_string()].into());
+        assert!(policy.redirect_target(&start, end, None).is_none());
+        for rule in ["https://example.org/*", "https://www.example.org/*"] {
+            policy.rules.push(Rule::new(rule, "docs", &[]).unwrap());
+        }
+        assert!(policy.redirect_target(&start, end, None).is_none());
+        policy.rules.push(Rule::new(end, "other", &[]).unwrap());
+        assert!(policy.redirect_target(&start, end, Some("docs")).is_none());
+        policy.rules.push(Rule::new(end, "docs", &[]).unwrap());
+        assert_eq!(
+            policy.redirect_target(&start, end, Some("docs")),
+            canonical_url(end).ok()
+        );
+        assert!(policy.redirect_target(&start, &end.replace("en", "fr"), None).is_none());
+        policy.blocked.push(Rule::new(end, BLOCKED_GROUP, &[]).unwrap());
+        assert!(policy.redirect_target(&start, end, None).is_none());
+        policy.blocked.clear();
+        policy.rules.retain(|r| r.pattern == end);
+        assert!(policy.redirect_target(&start, end, None).is_none());
+    }
+
+    #[test]
+    fn permitted_redirects_keep_https_and_canonical_path_and_query_identity() {
+        let start = canonical_url("https://example.org/kb/start").unwrap();
+        let end = canonical_url("https://example.org/kb/article?version=2").unwrap();
+        let mut policy = Policy::empty();
+        let plain = end.as_str().replacen("https:", "http:", 1);
+        for rule in [start.as_str(), end.as_str(), &plain] {
+            policy.rules.push(Rule::new(rule, "docs", &[]).unwrap());
+        }
+        for location in [
+            "article?version=2",
+            "/kb/article?version=2#here",
+            "//example.org/kb/article?version=2",
+        ] {
+            assert_eq!(policy.redirect_target(&start, location, None).as_ref(), Some(&end));
+        }
+        assert!(policy
+            .redirect_target(&canonical_url(&plain).unwrap(), end.as_str(), None)
+            .is_none());
+        for bad in [
+            &plain[..],
+            "",
+            "#fragment",
+            start.as_str(),
+            " article?version=2",
+            "x/../article?version=2",
+            "/kb/%2e/article?version=2",
+            "///example.org/kb/article?version=2",
+            "//@example.org/kb/article?version=2",
+            "/kb/article?version=2&extra=1",
+        ] {
+            assert!(policy.redirect_target(&start, bad, None).is_none());
+        }
+    }
 
     #[test]
     fn read_authority_separates_listed_exact_and_composed_reads() {
