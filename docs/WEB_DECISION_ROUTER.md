@@ -53,14 +53,16 @@ chat IDs expire each turn; reads recheck authority.
 
 ### Read authority and fallback
 
-An administrator's own listings grant exact result URLs for the turn or
-`/loop` run under `web.search.result_reads` (off only via literal false);
-`max_urls` ships 20, later rows carry `needs_url_permission`, and `arxiv_pdf`
-adds a listed abstract's PDF. Operators use URL policy only. A model-composed
-URL that only a wildcard rule or denylist mode allows needs live administrator
-approval (`web.fetch_provenance`); `/loop`, JSON and other-role turns get
-`WEB_FETCH_COMPOSED`. Grant scope, rechecks and what counts as composed follow
-[content permission](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
+Chat asks models to honor source limits and requested fallbacks.
+After failed reads, retries distinguish unread URLs from evidence.
+Verify receipts independently.
+
+Admin listings grant exact URLs per turn or `/loop` run (`web.search.result_reads`,
+off only via literal false). `max_urls` defaults to 20. Later rows carry
+`needs_url_permission`. `arxiv_pdf` adds listed abstracts' PDFs. Operators need URL policy.
+Composed URLs relying on wildcards or denylist mode require live admin approval
+[`web.fetch_provenance`](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
+`/loop`, JSON and other roles get `WEB_FETCH_COMPOSED`.
 
 Opt-in Firecrawl retries exact URLs after 403, 429, 503,
 oversize bodies, thin script shells (text under 200 characters and 5% of markup),
