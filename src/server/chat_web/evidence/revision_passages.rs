@@ -15,14 +15,9 @@ impl RevisionPassages {
     pub(in crate::server::chat_web) fn deliver(&mut self, result: &mut Value, selected: Vec<Passage>) -> Vec<Passage> {
         const PER_RECORD: usize = 3;
         const PER_RUN: usize = 6;
-        let mut fitted = result["text"].as_str().unwrap_or("");
+        let fitted = result["text"].as_str().unwrap_or("");
         let mut admitted = Vec::new();
-        for p in selected {
-            let Some(rest) = fitted.strip_prefix(&p.text) else {
-                break;
-            };
-            fitted = rest.strip_prefix("\n\n").unwrap_or("");
-
+        for p in super::fitted_passages(fitted, selected) {
             if !self.spans.iter().any(|(url, id)| url == &p.url && id == &p.id) {
                 if self.spans.len() >= PER_RUN
                     || self.spans.iter().filter(|(url, _)| url == &p.url).count() >= PER_RECORD
