@@ -20,9 +20,9 @@ Task text travels in a private file, hashed for audit.
 ARIA observations carry expiring refs, 40 elements and 4,000 characters.
 `observe` supports `page` and `find`. A tuned window too small for the task
 returns `409 BROWSER_WINDOW` before launch. Shipped limits are 12 turns and
-300 seconds, with 20 seconds reserved to report. A deadline reached on a
-later model call returns the partial report with `finished: false` and
-`report.stopped`. Three consecutive failures end a task. A tab or
+300 seconds, reserving 20 seconds to report. Turn exhaustion or a later
+model timeout returns a partial report with `finished: false` and the reason
+in `report.stopped`. Three consecutive failures stop the task. A tab or
 cross-site frame stuck in a script costs each action a bounded wait.
 Tasks run as detached jobs.
 
