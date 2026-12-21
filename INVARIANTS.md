@@ -154,7 +154,7 @@ rereads the session and role before use (`auth::SessionRecheck`). Handler-level 
 rejects a new ad-hoc comparison until its PR pins it. Storing `auditor` upgrades schemas 1–2 to 3.
 At open, retired `audit` (disabled) and `portal_auditor` become `auditor`,
 revoking sessions and retaining each user ID until `auth.role_migrated` lands.
-The first committed portal account change requires schema 4. Older
+The first committed portal account change upgrades the store to schema 4. Older
 binaries refuse it. Downgrade requires a pre-upgrade backup. A fresh
 `admin` signs in with a one-time code in the owner-only `<home>/setup-code`
 (never shipped or rendered); older `admin`/`admin` and pending-password
