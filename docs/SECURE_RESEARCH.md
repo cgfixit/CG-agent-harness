@@ -6,13 +6,11 @@ keep theirs ([installation](INSTALL.md),
 
 ## Accounts and roles
 
-The private `<home>/setup-code` bootstraps `admin`; replace it with a
-password (>=12 characters). Bootstrap sessions allow only identity,
-password change and logout. Administrators manage accounts in **USERS**.
-Password reset, role change, disablement and deletion revoke sessions and
-stop the account's running chat turn (401 `AUTH_REQUIRED`); a cloud turn
-rechecks account and consent before counting tokens and before generating.
-The last enabled administrator cannot be removed, disabled or demoted.
+Replace the private `<home>/setup-code` for `admin` with a password (12+ characters).
+Bootstrap allows identity, password change and logout only. Admins manage
+accounts in **USERS**. Reset, role change, disablement and deletion revoke
+sessions and stop chat (401 `AUTH_REQUIRED`). Cloud rechecks account and
+consent before token counts and generation. The last enabled admin cannot be removed, disabled or demoted.
 
 | Role | Capabilities |
 |---|---|
@@ -20,24 +18,27 @@ The last enabled administrator cannot be removed, disabled or demoted.
 | `operator` | Local chat, permitted web, owned sessions/jobs/schedules/notes, coding and permitted MCP |
 | `auditor` | Own local chat and prompt preview, audit and `/diag`; excludes memory, attachments, cloud, web and loops |
 
-Own-password change needs the current password and revokes old
-sessions. A password, role, disable or delete change is audited and clears
-the account's staged `/diag` state only once SQLite commits, even if the
-client disconnects; a failed commit keeps that state. Check timed-out writes before retrying.
+Changing your password requires the current one and revokes old sessions.
+These changes clear staged `/diag` excerpts only after commit, even on
+disconnect. Check timed-out writes before retrying.
 [Managed keys](INSTALL.md#supported-managed-keys) grant no account access.
-Unreadable saved values show as unknown.
+Unreadable values show as unknown.
 
 ### Account storage and recovery
 
-`auth.sqlite3` stores accounts and hashed session tokens; preserve it
-with `auth.initialized` during offline recovery. A missing initialized
-database, bad schema or unsafe file refuses startup. Legacy
-`auth.json` migration keeps a backup. Sign-in failures for valid nonexistent names
-persist too (HMAC-keyed, capped at 16,384 names), keeping lockout across restarts.
-`auth.session` sets idle and absolute expiry and the per-account cap. A
-sign-in past `max_per_account` (shipped 8) ends that account's oldest-used
-session and logs `account.session_evicted`. Capacity refusals return
-409 `AUTH_LIMIT`.
+Back up `auth.sqlite3` and `auth.initialized` offline before upgrading.
+The first portal account mutation commits schema 4. Older builds require
+restoring the backup, losing later changes. Unsafe, corrupt or missing
+initialized stores refuse startup. Legacy `auth.json` migration keeps a backup.
+
+`account_receipts` retains the latest 4096 creates, deletes, role changes,
+enables, disables and password changes/resets by ID. JSONL can lose events. Inspect locally
+with `sqlite3 -readonly auth.sqlite3 'SELECT * FROM account_receipts ORDER BY seq DESC LIMIT 20'`.
+
+Lockouts persist even for unknown names (16,384 HMACs).
+`auth.session` sets idle/absolute expiry and `max_per_account` (8).
+Overflow ends the least-recently-used session (`account.session_evicted`).
+Capacity refusals return 409 `AUTH_LIMIT`.
 
 ### Session ownership and legacy adoption
 

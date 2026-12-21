@@ -151,11 +151,11 @@ access until the table names it. Roles are parsed once at the gate; unknown
 stored roles fail closed. A body that arrives after the gate
 rereads the session and role before use (`auth::SessionRecheck`). Handler-level role checks call
 `common::authz` helpers (`grants_stored`, `is_role`); the invariant guard
-rejects a new ad-hoc comparison until its PR pins it. Storing `auditor` first moves a
-version 1 or 2 account database to schema 3, which older binaries refuse;
-retired `audit` (left disabled) and `portal_auditor` fold into `auditor` at open,
-revoking their sessions and logging one `auth.role_migrated` event per
-account (user id); the store keeps each report until that row is written. A fresh
+rejects a new ad-hoc comparison until its PR pins it. Storing `auditor` upgrades schemas 1–2 to 3.
+At open, retired `audit` (disabled) and `portal_auditor` become `auditor`,
+revoking sessions and retaining each user ID until `auth.role_migrated` lands.
+The first committed portal account change upgrades the store to schema 4. Older
+binaries refuse it. Downgrade requires a pre-upgrade backup. A fresh
 `admin` signs in with a one-time code in the owner-only `<home>/setup-code`
 (never shipped or rendered); older `admin`/`admin` and pending-password
 homes rotate to one at startup. Until replaced, any client (console, HTTP, CLI)
@@ -578,18 +578,19 @@ stored as a SHA-256 hash or, with `logging.audit_fields.include_query_hash:
 false`, omitted; never raw. `logging.audit_file` stays home-relative: absolute,
 `..` and root- or prefix-component paths fall back to `logs/audit.jsonl`.
 
-Server audit lines go through one ordered writer thread behind a bounded queue
-(`logging.audit_queue_lines`, default 4096; 0 appends inline). A full queue
-does not block. A refused record merges into `<audit file>.gaps` (0600).
-`/api/status` and `/api/diag` show `audit_gap`, and the next process loads it.
-Sign-in, account create, role, disable, delete, keys and adoption return
-`AUDIT_NOT_RECORDED` and do not commit. Role, disable and delete require
-`<event>_requested`; after SQLite, best-effort `<event>` (committed) or
-`<event>_failed`. Queue acceptance is not durability: gaps show in
-`audit_gap`; a missing outcome means unknown. The server
-flushes (at most 10 s) before an agentic child, `GET /api/audit`,
-`GET /api/diag/read`, and Ctrl-C/SIGTERM or desktop shutdown. An expired
-flush does not stop the spawn.
+One ordered server writer drains `logging.audit_queue_lines` (4096,
+0 inline). Full queues refuse immediately. Refusals update
+`<audit file>.gaps` (0600), reloaded as `audit_gap` on `/api/status` and
+`/api/diag`. Crashes can lose accepted lines silently. Sign-in, keys,
+adoption and account create/delete/role/disable/enable require admission
+(`AUDIT_NOT_RECORDED` on refusal). Those five changes require
+`<event>_requested` before mutation, then best-effort `<event>` or
+`<event>_failed`. They and password changes/resets commit a
+`change_id` receipt atomically in `auth.sqlite3` (latest 4096).
+Records contain actor/target IDs, timestamp, action, and role/disabled transitions. No credentials.
+Password JSONL is best effort. Only committed changes clear staged diagnostics. Flush waits ≤10 s
+before agentic spawn (timeout permits spawn), `GET /api/audit`,
+`GET /api/diag/read`, Ctrl-C/SIGTERM and desktop shutdown.
 
 - Locked by: `tests/common_layer.rs`, `tests/panels.rs`, `tests/chat_and_sessions.rs`,
   `src/common/audit.rs` units,

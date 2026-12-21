@@ -598,26 +598,45 @@ async fn a_password_reset_or_change_drops_staged_diag_state() {
         let owner = staged_owner(&s, name);
         assert!(s.state.diag.staged(&owner).is_some() && s.state.diag.last(&owner).is_some());
         let fresh = cgagentharness::common::random_hex(24);
-        let (status, body) = if reset {
-            json_call(
-                &s,
+        let db = rusqlite::Connection::open(s.home.join("auth.sqlite3")).unwrap();
+        let (caller, path, payload, action, actor) = if reset {
+            (
                 &boss,
-                Method::POST,
-                &format!("/api/auth/users/{name}/password"),
-                Some(json!({"password": fresh})),
+                format!("/api/auth/users/{name}/password"),
+                json!({"password":fresh}),
+                "password_reset",
+                auth.get_user("ops-boss").unwrap().user_id,
             )
-            .await
         } else {
-            json_call(
-                &s,
+            (
                 &cookie,
-                Method::POST,
-                "/api/auth/password",
-                Some(json!({"current_password": password, "password": fresh})),
+                "/api/auth/password".to_string(),
+                json!({"current_password":password, "password":fresh}),
+                "password_change",
+                owner.clone(),
             )
-            .await
         };
-        assert_eq!(status, 200, "{name}: {body}");
+        let change = || call(&s, caller, Method::POST, &path, Some(payload.clone()));
+        let count = || {
+            db.query_row(
+                "SELECT count(*) FROM account_receipts WHERE target_id=?1 AND actor_id=?2 AND action=?3",
+                [&owner, &actor, action],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        db.execute_batch(FAIL_RECEIPT).unwrap();
+        let (status, _) = answered(&s, change().await).await;
+        db.execute_batch("DROP TRIGGER refuse_receipt;").unwrap();
+        assert_eq!((status, count()), (503, 0));
+        assert!(s.state.diag.staged(&owner).is_some());
+        assert!(
+            auth.login(name, &password).is_ok(),
+            "the previous password remains valid"
+        );
+        let (status, _) = answered(&s, change().await).await;
+        assert_eq!((status, count()), (200, 1));
+        assert!(auth.login(name, &fresh).is_ok());
         assert!(
             s.state.diag.staged(&owner).is_none(),
             "{name}: the staged excerpt survived"
@@ -1297,6 +1316,117 @@ async fn a_long_diag_session_is_compacted_to_the_web_budget_and_keeps_its_tools(
     mock.abort();
 }
 
+// Fail after the account and session rows have been rewritten, before commit.
+const FAIL_RECEIPT: &str = "CREATE TRIGGER refuse_receipt BEFORE INSERT ON account_receipts
+    BEGIN SELECT RAISE(ABORT, 'injected'); END;";
+
+#[tokio::test]
+async fn account_creation_and_password_reset_have_receipts_independent_of_the_log_writer() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("auth.enabled", "true")
+            .with("logging.audit_queue_lines", "64"),
+    )
+    .await;
+    let admin = account(&s, "creator", "admin").await;
+    let manager = s.state.auth.as_ref().unwrap();
+    let actor = manager.get_user("creator").unwrap().user_id;
+    let db = rusqlite::Connection::open(s.home.join("auth.sqlite3")).unwrap();
+    let version = || {
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(version(), 1, "sign-in alone must not block downgrade");
+    let password = cgagentharness::common::random_hex(24);
+    let create = || {
+        call(
+            &s,
+            &admin,
+            Method::POST,
+            "/api/auth/users",
+            Some(json!({"username":"Fresh", "password":password, "role":"operator"})),
+        )
+    };
+    let count = || {
+        db.query_row(
+            "SELECT count(*) FROM account_receipts WHERE actor_id=?1",
+            [&actor],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let fill = || {
+        let paused = s.state.audit.pause_writer_for_test();
+        for _ in 0..s.state.cfg.limit("logging.audit_queue_lines") {
+            assert!(s.state.audit.log(json!({"event":"test_queue_fill"})));
+        }
+        paused
+    };
+    s.state.audit.flush();
+    let paused = fill();
+    let response = create().await;
+    drop(paused);
+    let (status, body) = answered(&s, response).await;
+    assert_eq!((status, code(&body).as_str()), (503, "AUDIT_NOT_RECORDED"));
+    assert!(manager.get_user("fresh").is_none());
+    assert_eq!((count(), version()), (0, 1));
+
+    db.execute_batch(FAIL_RECEIPT).unwrap();
+    let (status, _) = answered(&s, create().await).await;
+    db.execute_batch("DROP TRIGGER refuse_receipt;").unwrap();
+    assert_eq!((status, count(), version()), (503, 0, 1));
+    assert!(manager.get_user("fresh").is_none());
+    assert!(audit_rows(&s, "account.user_created").is_empty());
+
+    let paused = s.state.audit.pause_writer_for_test();
+    let response = create().await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        count(),
+        1,
+        "a second connection sees the receipt before the log can flush"
+    );
+    assert_eq!(version(), 4, "the first committed portal change excludes older writers");
+    let target = manager.get_user("fresh").unwrap().user_id;
+    let id: String = db
+        .query_row(
+            "SELECT change_id FROM account_receipts WHERE actor_id=?1 AND target_id=?2 AND action='create'
+         AND old_role IS NULL AND new_role='operator'",
+            [&actor, &target],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(paused);
+    s.state.audit.flush();
+    assert_eq!(audit_rows(&s, "account.user_created")[0]["change_id"], id);
+    let paused = fill();
+    let dropped = s.state.audit.dropped();
+    let response = call(
+        &s,
+        &admin,
+        Method::POST,
+        "/api/auth/users/fresh/password",
+        Some(json!({"password":cgagentharness::common::random_hex(24)})),
+    )
+    .await;
+    drop(paused);
+    assert_eq!(response.status(), 200);
+    assert!(s.state.audit.dropped() > dropped);
+    assert_eq!(count(), 2);
+    let action: String = db
+        .query_row(
+            "SELECT action FROM account_receipts WHERE target_id=?1 ORDER BY seq DESC LIMIT 1",
+            [&target],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(action, "password_reset");
+    s.state.audit.flush();
+    assert!(audit_rows(&s, "account.password_reset").is_empty());
+}
+
 /// The real account routes must keep the staged excerpt on admission or
 /// SQLite refusal and record a completion only for a committed change.
 #[cfg(unix)]
@@ -1358,6 +1488,15 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         let original = Some(("auditor", was_disabled));
         let path = format!("/api/auth/users/{username}{suffix}");
         let change = || call(&s, &admin, method.clone(), &path, detail.clone());
+        let actor = auth.get_user("ops-admin").unwrap().user_id;
+        let receipts = || {
+            db.query_row(
+                "SELECT count(*) FROM account_receipts WHERE actor_id=?1 AND target_id=?2",
+                [&actor, &owner],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
         let check_persistence = |expected: Option<(&str, bool)>| {
             let user = auth.get_user(&username);
             let memory_matches = user.as_ref().map(|user| (user.role.as_str(), user.disabled)) == expected;
@@ -1406,6 +1545,7 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         check_persistence(original);
         excerpt_preserved();
         assert!(events().is_empty(), "{name} records no accepted event");
+        assert_eq!(receipts(), 0);
 
         db.execute_batch(
             "CREATE TRIGGER fail_account_writes BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'injected'); END;",
@@ -1425,6 +1565,15 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         assert_eq!(failure_rows[1]["event"], failed);
         assert!(failure_rows[1]["code"].is_string());
 
+        assert_eq!(receipts(), 0);
+        assert_eq!(failure_rows[0]["change_id"], failure_rows[1]["change_id"]);
+        db.execute_batch(FAIL_RECEIPT).unwrap();
+        let (status, _) = answered(&s, change().await).await;
+        db.execute_batch("DROP TRIGGER refuse_receipt;").unwrap();
+        assert_eq!((status, receipts()), (503, 0));
+        check_persistence(original);
+        excerpt_preserved();
+
         let (status, _) = answered(&s, change().await).await;
         assert_eq!(status, 200, "{name} commits once SQLite accepts writes");
         check_persistence(committed);
@@ -1434,12 +1583,34 @@ async fn an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_exc
         );
         assert!(s.state.diag.last(&owner).is_none(), "{name} clears the last read");
         let rows = events();
-        assert_eq!(rows.len(), 4, "{name} records one completion after the retry");
+        assert_eq!(rows.len(), 6, "{name} records one completion after the retry");
         assert_eq!(rows[2]["event"], requested);
-        assert_eq!(rows[3]["event"], event);
+        assert_eq!(rows[3]["event"], failed);
+        assert_eq!(rows[4]["event"], requested);
+        assert_eq!(rows[5]["event"], event);
+        assert_eq!(receipts(), 1);
+        let id: String = db
+            .query_row(
+                "SELECT change_id FROM account_receipts WHERE actor_id=?1 AND target_id=?2 AND action=?3
+             AND old_role=?4 AND old_disabled=?5 AND new_role IS ?6 AND new_disabled IS ?7",
+                rusqlite::params![
+                    actor,
+                    owner,
+                    name,
+                    "auditor",
+                    was_disabled,
+                    committed.map(|c| c.0),
+                    committed.map(|c| c.1)
+                ],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(rows[3]["change_id"], id);
+        assert_eq!(rows[4]["change_id"], id);
+        assert_eq!(rows[5]["change_id"], id);
         if let Some(detail) = detail.as_ref().and_then(Value::as_object) {
             for (key, value) in detail {
-                assert_eq!(&rows[3][key], value, "{name} records {key}");
+                assert_eq!(&rows[5][key], value, "{name} records {key}");
             }
         }
     }
