@@ -112,16 +112,16 @@ to `/web`. Chat waits up to `web.request_seconds` (research releases at synthesi
 
 ### Chat capture for offline evaluation
 
-Independent opt-ins for disposable single-account macOS/Linux homes.
-Both ship off and require restart.
+Independent, off-by-default options for disposable single-account macOS/Linux homes.
+Restart required.
 
-- `web.capture.enabled` saves successful calls’ fitted strings and restored
-  passages in mode-0600 `data/web-capture/capture.jsonl`. `pages.jsonl` adds
-  session, turn and extracted pages (4 MiB each, 128 MiB combined).
-  Audit records IDs, hashes, channels and write status.
-  `original_sha256` identifies downloads, `text_sha256` replay input.
-  [Convert](../examples/research_replay/convert.rs) or
-  [replay](https://github.com/cgfixit/yara-gate/issues/294).
+- `web.capture.enabled` saves fitted strings and restored passages in
+  `data/web-capture/capture.jsonl` (0600). `pages.jsonl` adds session, turn
+  and extracted pages (4 MiB each, 128 MiB combined). Audit records IDs,
+  hashes, channels and write status. `original_sha256` identifies downloads,
+  `text_sha256` [replay input](https://github.com/cgfixit/yara-gate/issues/294).
+  [Conversion](../examples/research_replay/convert.rs) accepts page-only captures.
+  [Scripted replay](../examples/research_replay.rs) needs a listing.
 - `web.observe.enabled` queues pre-extraction HTML and delivered strings
   separately. From source run `python -I scripts/observe-web.py HOME` with yara-gate
   installed. Trust same-user processes. Audit `web_observation` by turn,

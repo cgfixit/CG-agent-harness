@@ -2768,6 +2768,83 @@ async fn a_remembered_refusal_yields_to_the_cache_and_the_current_policy() {
     fixture.abort();
 }
 
+/// Exercise the model boundary on a neutral 404. The scripted reply cannot
+/// establish that a live model follows the instruction.
+#[tokio::test]
+async fn a_failed_sole_source_keeps_the_requested_fallback_and_no_read_credit() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let hits = reads.clone();
+    let origin = Router::new().route(
+        "/document",
+        get(move || async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            (axum::http::StatusCode::NOT_FOUND, "upstream-body-marker")
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the origin binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, origin).await.unwrap() });
+    let url = "http://docs.example/document"; // DevSkim: ignore DS137138 because the missing route resolves only to the loopback fixture.
+    let model = common::start_mock_model().await;
+    model.set_reply(json!([
+        tool_call_reply("web_fetch", &json!({"url":url}).to_string(), "sole"),
+        common::ok_reply("unavailable", 20, 1)
+    ]));
+    let server = common::spawn_server(
+        &model.base_url(),
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..common::ServerOptions::default()
+        },
+    )
+    .await;
+    assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    let question =
+        format!("Read {url} once. Use only this URL. Which planet has the most mass? If missing, reply only with the word unavailable.");
+    let (status, reply) = server.post_json("/api/chat", json!({"message":question})).await;
+    assert_eq!(status, 200);
+    assert_eq!(reply["reply"], "unavailable");
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(reply["web_tools"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["web_tools"][0]["ok"], false);
+    assert_eq!(reply["web_tools"][0]["code"], "WEB_FETCH_FAILED");
+    let request = model.last_request().unwrap();
+    assert!(request.get("tools").is_none());
+    assert_eq!(request["tool_choice"], "none");
+    let messages = request["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|m| m["role"] == "system"
+        && m["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("source limits") && s.contains("requested fallback"))));
+    assert!(messages.iter().any(|m| m["role"] == "user" && m["content"] == question));
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "tool");
+    let error: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+    assert_eq!(error["error"], "WEB_FETCH_FAILED");
+    assert!(!last["content"].as_str().unwrap().contains("upstream-body-marker"));
+    assert!(error["message"].as_str().unwrap().contains("404"));
+    assert!(error.get("text").is_none());
+    let notice = error["notice"].as_str().unwrap();
+    assert!(notice.contains("only allowed source") && notice.contains("requested fallback"));
+    assert!(notice.contains("other permitted evidence"));
+    let sid = reply["session_id"].as_str().unwrap();
+    let (_, session) = server.get_json(&format!("/api/sessions/{sid}")).await;
+    assert_eq!(session["web_sources"][0]["failures"], 1);
+    assert_eq!(session["web_sources"][0]["last_code"], "WEB_FETCH_FAILED");
+    let audit: Vec<Value> = server
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    assert!(audit
+        .iter()
+        .any(|e| e["event"] == "tool_broker_decision" && e["tool"] == "web_fetch" && e["allowed"] == true));
+    assert!(audit
+        .iter()
+        .any(|e| e["event"] == "web_decision" && e["action"] == "answer_local_or_gap" && e["reads"] == 0));
+    task.abort();
+}
+
 /// A `/web fetch` refusal carries the site's status and the fallback's code to
 /// the console, so it can say "HTTP 403" instead of a generic error; numbers
 /// and code names only, never the site's body.
@@ -4211,6 +4288,102 @@ async fn listing_fixture_with_results(
     (address, reads, task)
 }
 
+#[tokio::test]
+async fn listing_title_survives_navigation_and_a_new_cached_focus_can_still_add_evidence() {
+    let url = "http://docs.example/catalog"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+    let title = "Solar Winds Above a Quiet Coast";
+    let noise = "Search results and article titles, sort by date or filter the records.\n".repeat(64);
+    let appendix = "Appendix: equipment inventory and maintenance intervals.\n".repeat(52);
+    let page = format!("{noise}\n1\nCite\n\n{title}\nExample Journal\nSnippet: The Perfect Article Title for Solar Wind Search Results.\n{noise}\n{appendix}\nmagnetometer calibration notes");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let hits = reads.clone();
+    let origin = Router::new().route(
+        "/catalog",
+        get(move || {
+            hits.fetch_add(1, Ordering::SeqCst);
+            let body = page.clone();
+            async move { body }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, origin).await.unwrap() });
+    let model = common::start_mock_model().await;
+    let server = listing_spawn(&model, address, common::ServerOptions::default()).await;
+    assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    let fetch = |focus: &str, id: &str| {
+        tool_call_reply(
+            "web_fetch",
+            &json!({"url":url, "query":focus, "refresh":false}).to_string(),
+            id,
+        )
+    };
+    let first = "article titles in the search results for solar wind";
+    let second = "article titles in the solar wind search results";
+    let answer = format!("{title} — {url}");
+    model.set_reply(json!([
+        fetch(first, "one"),
+        fetch(second, "repeat"),
+        fetch("magnetometer", "different"),
+        common::ok_reply(&answer, 30, 6)
+    ]));
+    let (status, reply) = server
+        .post_json(
+            "/api/chat",
+            json!({"message":format!("Give an article title from the search results on {url}")}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(reply["reply"], answer);
+    let calls = reply["web_tools"].as_array().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0]["result"]["cache_reused"], false);
+    let text = calls[0]["result"]["text"].as_str().unwrap();
+    assert!(text.contains(title), "the first result title is missing");
+    assert!(
+        !text.contains("magnetometer"),
+        "unexpected focus overlap: {}",
+        calls[0]["result"]["receipts"]
+    );
+    let repeated = &calls[1]["result"];
+    assert_eq!(repeated["cache_reused"], true);
+    assert_eq!(repeated["already_delivered"], true);
+    assert_eq!(repeated["receipts"], json!([]));
+    assert_eq!(repeated["text"], "");
+    assert_eq!(calls[2]["result"]["cache_reused"], true);
+    assert!(calls[2]["result"]["text"].as_str().unwrap().contains("magnetometer"));
+    let mut cut = common::ok_reply("unfinished-model-marker", 41, 64);
+    cut["choices"][0]["finish_reason"] = json!("length");
+    let before = model.requests.lock().unwrap().len();
+    model.set_reply(json!([fetch(second, "again"), cut]));
+    let (status, error) = server
+        .post_json(
+            "/api/chat",
+            json!({"message":format!("Read {url} and give one result title")}),
+        )
+        .await;
+    assert_eq!(status, 502);
+    let details = &error["detail"]["details"];
+    assert_eq!(details["truncated"], true);
+    assert_eq!(details["finish_reason"], "length");
+    assert_eq!(details["completion_tokens"], 2 + 64, "tool call and truncated answer");
+    let read = &details["web_reads"][0];
+    assert_eq!(read["url"], url);
+    assert_eq!(read["args"]["query"], second);
+    assert_eq!(read["cache_reused"], true);
+    assert!(!read["receipts"].as_array().unwrap().is_empty());
+    let request = model.last_request().unwrap();
+    assert!(request["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .contains(title));
+    assert!(!error.to_string().contains(title));
+    assert!(!error.to_string().contains("unfinished-model-marker"));
+    assert_eq!(model.requests.lock().unwrap().len(), before + 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    task.abort();
+}
+
 /// A server whose public search is `listing_fixture`, with no URL rule yet.
 async fn listing_spawn(
     model: &common::MockModel,
@@ -4307,10 +4480,9 @@ async fn an_empty_final_reply_after_a_search_and_a_refused_read_is_retried_once_
         assert!(retry.get("tools").is_none(), "the retry offers no tools: {retry}");
         let note = retry["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(note["role"], "user");
-        assert!(
-            note["content"].as_str().unwrap().contains("no web tools are available"),
-            "{note}"
-        );
+        let content = note["content"].as_str().unwrap();
+        assert!(content.contains("no web tools are available"), "{note}");
+        assert!(content.contains("source limits") && !content.contains("your own knowledge"));
     }
     // Both calls of the final step are billed, and the note is not stored.
     assert_eq!(reply["usage"]["prompt_tokens"], 10 + 10 + 20 + 30, "{reply}");
@@ -5795,6 +5967,8 @@ async fn each_local_model_call_records_tool_offer_and_finish_reason_without_text
         )
         .await;
     assert_ne!(status, 200, "a truncated reply is never accepted: {body}");
+    assert!(body["detail"]["details"].get("web_reads").is_none());
+    assert!(!body.to_string().contains("Juniper. Juniper."));
     let offered = model.last_request().unwrap()["tools"].as_array().map_or(0, Vec::len);
     assert!(offered > 0, "the fixture must offer web tools");
     let (_, sessions) = s.get_json("/api/sessions").await;
