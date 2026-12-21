@@ -46,7 +46,7 @@ Fresh configuration requires `auth.enabled: true` and `tls.enabled: true`; exist
 
 ## invariant: Public web evidence requires current content permission
 
-Fresh homes enable web and seed only `https://www.google.com/*` for public search. Other reads need administrator permission or an administrator's own listing (`web.search.result_reads`, below). `/web deny` removes even the seed. Empty allowlists refuse reads (`WEB_ALLOWLIST_EMPTY`). Only administrators can confirm block-list mode (`/api/web/mode`, `confirm: true`), permitting unblocked public URLs. Named groups always require matching allow rules. Blocks override both modes across HTTP and HTTPS and match target…
+Fresh homes enable web and seed only `https://www.google.com/*`. Other reads need administrator permission or, on an administrator's own turn, a listing from that turn's search (`web.search.result_reads`). `/web deny` removes the seed. Empty allowlists refuse reads (`WEB_ALLOWLIST_EMPTY`). Only administrators can confirm block-list mode (`/api/web/mode`, `confirm: true`), permitting unblocked public URLs. Named groups always require matching allow rules. Blocks override both modes across HTTP and HTTPS and match…
 
 ## invariant: The browser never supplies a command
 

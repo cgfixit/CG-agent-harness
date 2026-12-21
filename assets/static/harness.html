@@ -4250,14 +4250,7 @@ async function runSlash(line, webCommand) {
         }
         if (sub === 'fetch') {
           const result = await api('/api/web/fetch', 'POST', body, 190000);
-          for (const page of result.pages || []) {
-            // Keep source text, passage offsets and the preview limit intact.
-            let preview=(page.text || '').slice(0,2000);
-            if (page.content_type==='text/html' || page.content_type==='application/xhtml+xml') {
-              preview=preview.replace(/^[ \t]+$/gm,'').replace(/\n{3,}/g,'\n\n');
-            }
-            sys(preview,page.url+' · '+(page.chars||0)+' source chars'+(page.via === 'firecrawl' ? ' · read via Firecrawl' : '')+' · preview limited to 2,000 chars');
-          }
+          for (const page of result.pages || []) sys((page.text || '').slice(0,2000),page.url+' · '+(page.chars||0)+' source chars'+(page.via === 'firecrawl' ? ' · read via Firecrawl' : '')+' · preview limited to 2,000 chars');
           sys(renderWebCoverage(result.coverage),result.notice);
           break;
         }

@@ -232,9 +232,9 @@ See [migration and operation](docs/SECURE_RESEARCH.md).
 
 ## Public web evidence requires current content permission
 
-Fresh homes enable web and seed only `https://www.google.com/*` for public
-search. Other reads need administrator permission or an administrator's own
-listing (`web.search.result_reads`, below). `/web deny` removes even the seed.
+Fresh homes enable web and seed only `https://www.google.com/*`.
+Other reads need administrator permission or, on an administrator's own
+turn, a listing from that turn's search (`web.search.result_reads`). `/web deny` removes the seed.
 Empty allowlists refuse reads (`WEB_ALLOWLIST_EMPTY`). Only administrators
 can confirm block-list mode (`/api/web/mode`, `confirm: true`), permitting
 unblocked public URLs. Named groups always require matching allow rules.
@@ -261,8 +261,9 @@ fixture resolvers. TLS uses bundled roots. Proxies, automatic redirects,
 retries, compression and reuse stay off. Headers, bodies and concurrency are bounded.
 Restart-only `web.follow_permitted_redirects` (default off) permits `web_fetch`
 and direct `/web fetch` up to three HTTPS redirects (301/302/303/307/308).
-Saved allow rules must cover every URL in scope and name each destination
-exactly. Loops, downgrades and ambiguous locations refuse. No grant,
+Saved in-group allow rules, not search grants or block-list mode, cover every
+URL and name destinations exactly. Each hop reloads policy, DNS/public-IP.
+Loops, downgrades and ambiguous locations refuse. No grant,
 validator or Firecrawl fallback transfers. Every GET shares one deadline
 including queueing, DNS and extraction. Chat charges each attempt. Batches
 pace and count each. Only the final page supplies evidence.
