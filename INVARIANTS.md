@@ -154,11 +154,11 @@ access until the table names it. Roles are parsed once at the gate; unknown
 stored roles fail closed. A body that arrives after the gate
 rereads the session and role before use (`auth::SessionRecheck`). Handler-level role checks call
 `common::authz` helpers (`grants_stored`, `is_role`); the invariant guard
-rejects a new ad-hoc comparison until its PR pins it. Storing `auditor` first moves a
-version 1 or 2 account database to schema 3, which older binaries refuse;
-retired `audit` (left disabled) and `portal_auditor` fold into `auditor` at open,
-revoking their sessions and logging one `auth.role_migrated` event per
-account (user id); the store keeps each report until that row is written. A fresh
+rejects a new ad-hoc comparison until its PR pins it. Storing `auditor` upgrades schemas 1–2 to 3.
+At open, retired `audit` (disabled) and `portal_auditor` become `auditor`,
+revoking sessions and retaining each user ID until `auth.role_migrated` lands.
+The first committed portal account change upgrades the store to schema 4. Older
+binaries refuse it. Downgrade requires a pre-upgrade backup. A fresh
 `admin` signs in with a one-time code in the owner-only `<home>/setup-code`
 (never shipped or rendered); older `admin`/`admin` and pending-password
 homes rotate to one at startup. Until replaced, any client (console, HTTP, CLI)
@@ -235,13 +235,13 @@ See [migration and operation](docs/SECURE_RESEARCH.md).
 
 ## Public web evidence requires current content permission
 
-Fresh web settings are enabled with one seeded allow rule, `https://www.google.com/*`,
-so public Google search listings work before any grant; every other content read
-needs an administrator's grant or, on an administrator's own turn, a listing from that turn's search (`web.search.result_reads`, below), `/web deny` removes the seed like any rule, and a
-home whose rules are all removed refuses reads (`WEB_ALLOWLIST_EMPTY`). Only an administrator's confirmed switch
-(`/api/web/mode`, `confirm: true`) selects block-list mode, which reads any
-public URL no blocked rule covers; a named group still narrows to its allow
-rules. Blocked rules cover HTTP and HTTPS and win in both modes, and match
+Fresh homes enable web and seed only `https://www.google.com/*`.
+Other reads need administrator permission or, on an administrator's own
+turn, a listing from that turn's search (`web.search.result_reads`). `/web deny` removes the seed.
+Empty allowlists refuse reads (`WEB_ALLOWLIST_EMPTY`). Only administrators
+can confirm block-list mode (`/api/web/mode`, `confirm: true`), permitting
+unblocked public URLs. Named groups always require matching allow rules.
+Blocks override both modes across HTTP and HTTPS and match
 target and pattern with unreserved escapes decoded, `;` parameters dropped,
 `/` runs merged (RFC 3986 6.2.2.2; Tomcat, nginx defaults): `/priv%61te/`,
 `/private;x/`, `//private/` stay covered; path case is kept. Private
@@ -249,9 +249,8 @@ addresses stay refused, with no exception for any search provider. Existing choi
 `web_enabled` stays off. `tools/web_allowlist.json` is versioned and bounded by
 restart-only `web.max_rules` (default 256); over-cap, malformed, missing,
 unreadable or partially invalid policy refuses access.
-Exact HTTP(S) rules retain scheme, port, path and query identity.
-Only explicit `*.host` and `/path/*` rules broaden scope. Path wildcards include
-query strings; exact rules retain exact query identity. Encoded query data cannot
+Exact rules preserve scheme, host, port, path and query.
+Only `*.host` and `/path/*` broaden scope. Path wildcards include queries. Encoded query data cannot
 alter host/path, and encoded path separators, dots, spaces and `%` stay refused. Legacy rows authorize
 only their stored fetch target, never old host aliases or implicit descendants.
 Wildcard grants can send arbitrary query data to the allowed site: an accepted
@@ -259,13 +258,18 @@ single-operator residual that prompt framing does not prevent; exact URL grants
 restrict queries. Injected extracts are bounded, fenced and labeled untrusted,
 their instructions denied authority, which does not prove a model ignores them.
 
-The fetcher resolves once, rejects mixed/special-use answers, then pins
-Reqwest to validated addresses with a refusing fallback. One lookup
-(`common::dns`) serves every pinned client and keeps at most 32 answers; a
-larger answer is refused. Fixture resolvers that skip validation exist only with
-`test-support`. TLS uses bundled roots;
-proxies, redirects, retries, compression, and reuse stay off. Deadlines cover
-queueing, DNS, and extraction; headers, bodies, and concurrency are bounded.
+Each GET pins Reqwest to one validated `common::dns` lookup, refusing fallback,
+mixed/special-use answers and over 32 addresses. Only `test-support` permits
+fixture resolvers. TLS uses bundled roots. Proxies, automatic redirects,
+retries, compression and reuse stay off. Headers, bodies and concurrency are bounded.
+Restart-only `web.follow_permitted_redirects` (default off) permits `web_fetch`
+and direct `/web fetch` up to three HTTPS redirects (301/302/303/307/308).
+Saved in-group allow rules, not search grants or block-list mode, cover every
+URL and name destinations exactly. Each hop reloads policy, DNS/public-IP.
+Loops, downgrades and ambiguous locations refuse. No grant,
+validator or Firecrawl fallback transfers. Every GET shares one deadline
+including queueing, DNS and extraction. Chat charges each attempt. Batches
+pace and count each. Only the final page supplies evidence.
 HTML parse/extract runs off async workers, stops on cancel/deadline, and keeps
 its permit; `web.html_parser_handles` bounds parser state, and excess
 complexity returns no partial evidence.
@@ -577,18 +581,19 @@ stored as a SHA-256 hash or, with `logging.audit_fields.include_query_hash:
 false`, omitted; never raw. `logging.audit_file` stays home-relative: absolute,
 `..` and root- or prefix-component paths fall back to `logs/audit.jsonl`.
 
-Server audit lines go through one ordered writer thread behind a bounded queue
-(`logging.audit_queue_lines`, default 4096; 0 appends inline). A full queue
-does not block. A refused record merges into `<audit file>.gaps` (0600).
-`/api/status` and `/api/diag` show `audit_gap`, and the next process loads it.
-Sign-in, account create, role, disable, delete, keys and adoption return
-`AUDIT_NOT_RECORDED` and do not commit. Role, disable and delete require
-`<event>_requested`; after SQLite, best-effort `<event>` (committed) or
-`<event>_failed`. Queue acceptance is not durability: gaps show in
-`audit_gap`; a missing outcome means unknown. The server
-flushes (at most 10 s) before an agentic child, `GET /api/audit`,
-`GET /api/diag/read`, and Ctrl-C/SIGTERM or desktop shutdown. An expired
-flush does not stop the spawn.
+One ordered server writer drains `logging.audit_queue_lines` (4096,
+0 inline). Full queues refuse immediately. Refusals update
+`<audit file>.gaps` (0600), reloaded as `audit_gap` on `/api/status` and
+`/api/diag`. Crashes can lose accepted lines silently. Sign-in, keys,
+adoption and account create/delete/role/disable/enable require admission
+(`AUDIT_NOT_RECORDED` on refusal). Those five changes require
+`<event>_requested` before mutation, then best-effort `<event>` or
+`<event>_failed`. They and password changes/resets commit a
+`change_id` receipt atomically in `auth.sqlite3` (latest 4096).
+Records contain actor/target IDs, timestamp, action, and role/disabled transitions. No credentials.
+Password JSONL is best effort. Only committed changes clear staged diagnostics. Flush waits ≤10 s
+before agentic spawn (timeout permits spawn), `GET /api/audit`,
+`GET /api/diag/read`, Ctrl-C/SIGTERM and desktop shutdown.
 
 - Locked by: `tests/common_layer.rs`, `tests/panels.rs`, `tests/chat_and_sessions.rs`,
   `src/common/audit.rs` units,
@@ -953,9 +958,10 @@ inference. If a later MCP tool bills a cloud model, it must record
   `tests/spend_ledger.rs`.
 
 Cloud selection needs active keys and account/provider consent; restart resets local.
-A cloud turn's request-only refusals (forbidden attachments, then missing
-consent) run before it creates a session, takes the chat lease or preempts a
-suggestion (`tests/cloud_model_selection.rs`).
+A cloud turn's request-only refusals (attachments sent with the request, then
+a staged `/diag` excerpt, then missing consent) run before it creates a
+session, takes the chat lease or preempts a suggestion
+(`tests/cloud_model_selection.rs`).
 Prediction precedes generation. Guarded `POST /api/spend/predict` takes only the
 explicit message/model and shares the generation/cancellation gate. Claude counts
 that body at its fixed count endpoint (`count_timeout_sec`, 4 MiB response cap);

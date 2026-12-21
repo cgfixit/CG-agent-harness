@@ -119,14 +119,14 @@ uses the login Keychain; Firefox may keep its own store); see
 
 ### Home and optional credentials
 
-Both launch paths default to `~/.CGagentHarness`; an absolute
-`CGAGENTHARNESS_HOME` in the launching process overrides it (Finder sources
-no shell profile). Setup and the footer show the actual home.
+Both launchers use `~/.CGagentHarness` unless given an absolute
+`CGAGENTHARNESS_HOME`. Finder skips shell profiles. Setup and the footer
+show the active home.
 
 | Location | Contents |
 |---|---|
-| `config.yaml`, `harness.json` | Private config and persisted console choices |
-| `sessions/`, `soul.md`, `soul-history/`, `skills/` | Conversations, persona and runtime skill files |
+| `config.yaml`, `harness.json` | Private config and console choices; invalid soul, memory, model or port fields stop startup, an invalid `web_enabled` stays off |
+| `sessions/`, `soul.md`, `soul-history/`, `skills/` | Conversations, persona, runtime skills |
 | `memory/`, `tools/` | Notes, structured store, web policy/cache, paid-unit ledger |
 | `auth.sqlite3`, `auth.initialized`, `tls/server.pem`, `cli-session.json` | Accounts, TLS, optional origin-bound CLI session |
 | `data/agentic/`, `logs/` | Workspaces, jobs, run evidence and bounded logs |

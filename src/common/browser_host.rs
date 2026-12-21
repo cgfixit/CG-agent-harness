@@ -1721,6 +1721,8 @@ fn model_loop(
                 "could not check what the last action left for the operator: {err}"
             ));
         }
+    } else if stopped.is_none() {
+        stopped = Some(format!("browser turn limit reached ({max_turns})"));
     }
     Ok(json!({
         "finished": answer.is_some(),
@@ -2202,7 +2204,7 @@ fn serve_recording(routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, R
 /// another site.
 fn serve_recording_on(host: &str, routes: Vec<(&'static str, Reply)>) -> Result<(String, u16, Received), String> {
     let listener = TcpListener::bind((host, 0)).map_err(|err| err.to_string())?;
-    let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+    let addr = listener.local_addr().map_err(|err| err.to_string())?;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     thread::spawn(move || {
@@ -2263,7 +2265,7 @@ fn serve_recording_on(host: &str, routes: Vec<(&'static str, Reply)>) -> Result<
             let _ = socket.write_all(response.as_bytes());
         }
     });
-    Ok((format!("http://{host}:{port}"), port, seen)) // DevSkim: ignore DS137138 because a loopback test fixture
+    Ok((format!("http://{addr}"), addr.port(), seen)) // DevSkim: ignore DS137138 because a loopback test fixture
 }
 
 /// The status line the sidecar proxy gives a request sent without this
@@ -3988,17 +3990,21 @@ fn guard_late_write_at_finish(
 /// frame says it is ready, and its button is listed, before it is clicked.
 /// The write is that button's own: started through a parent's `postMessage`,
 /// it left after the click had answered on CI, the page's own write by
-/// design. Linux only, like `guard_busy_renderer`:
-/// 127.0.0.2 is the other site.
+/// design. The second site uses IPv6 loopback on macOS, where 127.0.0.2
+/// needs an interface alias.
 fn guard_frame_renavigation(
     script: &Path,
     headless: bool,
     policy_file: &Path,
     lines: &mut Vec<String>,
 ) -> Result<(), String> {
-    if !cfg!(target_os = "linux") {
+    let cross_host = if cfg!(target_os = "macos") {
+        "::1"
+    } else if cfg!(target_os = "linux") {
+        "127.0.0.2"
+    } else {
         return Ok(());
-    }
+    };
     const FRAME: &str = "<p>FRAME</p><button onclick=\"fetch('/api/frame-save', \
         {method: 'POST', body: 'qty=1'}).catch(() => {})\">Frame save</button> \
         <script>parent.postMessage('ready', '*');</script>";
@@ -4008,7 +4014,7 @@ fn guard_frame_renavigation(
             ("/api/frame-save", Reply::Html(String::new())),
         ]
     };
-    let (cross, _, cross_seen) = serve_recording_on("127.0.0.2", frame_routes())?;
+    let (cross, _, cross_seen) = serve_recording_on(cross_host, frame_routes())?;
     let page = format!(
         r#"<p>FLIP</p><p id="state">frame loading</p><iframe id="f" src="{cross}/frame"></iframe>
 <button onclick="go('{cross}/frame')">Frame cross-site</button>
@@ -5699,6 +5705,33 @@ mod tests {
         assert_eq!(ops, ["navigate", "click auto", "navigate"]);
     }
 
+    #[test]
+    fn exhausting_the_turn_limit_keeps_the_last_observation_without_an_extra_call() {
+        let origins = vec!["https://example.com".to_string()];
+        let mut session = Session::general(&origins).unwrap();
+        let mut page = ScriptedPage::default();
+        let mut turns = 0;
+        let mut chat = |_: &[Value]| {
+            turns += 1;
+            let call = if turns == 1 {
+                json!({"name":"navigate","arguments":{"url":"https://example.com/"}})
+            } else {
+                json!({"name":"observe","arguments":{}})
+            };
+            Ok(json!({"message":{"role":"assistant","tool_calls":[{"function":call}]}}))
+        };
+        let report = model_loop(&mut session, &mut page, &mut chat, &|_| None, "task", &origins, 2).unwrap();
+        assert_eq!(turns, 2);
+        assert_eq!(page.ops, ["navigate", "observe"]);
+        assert_eq!(page.drains, 0);
+        assert_eq!(report["model_calls_with_tools"], 2);
+        assert_eq!(report["finished"], false);
+        assert!(report["answer"].is_null());
+        assert_eq!(report["page_text"], "page");
+        assert_eq!(report["transcript"].as_array().unwrap().len(), 4);
+        assert_eq!(report["stopped"], "browser turn limit reached (2)");
+    }
+
     /// A model call that fails after the first turn stops the task with the
     /// steps already taken; a failed first call is still an error.
     #[test]
@@ -5792,7 +5825,8 @@ mod tests {
             };
             Ok(json!({"message": {"role": "assistant", "content": "", "tool_calls": [{"function": call}]}}))
         };
-        let report = model_loop(&mut session, &mut page, &mut chat, &|_| None, "task", &origins, 6).unwrap();
+        // Finish on the last turn. A late hold or drain error still takes precedence.
+        let report = model_loop(&mut session, &mut page, &mut chat, &|_| None, "task", &origins, 3).unwrap();
         (report, page)
     }
 

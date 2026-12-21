@@ -189,6 +189,11 @@ pub fn record_turn(
         summary.ok += 1;
         source.last_code = None;
         let result = &event["result"];
+        // A repeated cache selection counts as an attempt, but sent no new
+        // page text. Keep the delivery size and cut status of the actual read.
+        if tool == "web_fetch" && result["already_delivered"] == true {
+            continue;
+        }
         let cites_reply = if tool == "web_fetch" {
             let delivered = result["text"].as_str().map_or(0, |t| t.chars().count() as u64);
             source.delivered_chars = delivered;
@@ -388,6 +393,19 @@ mod tests {
         assert_eq!(sources[2].last_code.as_deref(), Some("WEB_HOST_DENIED"));
         let stored = serde_json::to_string(&sources).unwrap();
         assert!(!stored.contains("abc") && !stored.contains("\"T\""), "{stored}");
+    }
+
+    #[test]
+    fn a_repeat_without_new_passages_preserves_the_delivery_and_counts_one_citation() {
+        let url = "https://docs.example/catalog";
+        let mut sources = Vec::new();
+        let mut repeated = fetch(url, "", 10);
+        repeated["result"]["already_delivered"] = json!(true);
+        let events = [fetch(url, "abc", 10), repeated];
+        let summary = record_turn(&mut sources, &events, url, 1, 0, 5.0).unwrap();
+        assert_eq!((summary.calls, summary.ok, summary.same_turn_repeats), (2, 2, 1));
+        assert_eq!((summary.truncated, summary.cited), (1, 1));
+        assert_eq!((sources[0].reads, sources[0].delivered_chars), (2, 3));
     }
 
     #[test]

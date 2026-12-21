@@ -155,7 +155,7 @@ split the reason at the last `::`. In web queries `--` ends flags.
 | `/web allow`, `deny`, `mode allowlist\|denylist`, `block`, `unblock` | Administrator [URL policy](SECURE_RESEARCH.md#web-permissions); denylist needs confirmation |
 | `/web check <URL> [URL ...] [--group name]` | Permission diagnostic; no request or grant |
 | `/web search [--count 1..10] [--engine google\|pages] [--group name] <query>` | Google listings by default; a group searches permitted pages |
-| `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget` | Read, search or [research](SECURE_RESEARCH.md#fetch-discovery-and-research) permitted pages; inspect or cancel owned jobs; select or drop an extract |
+| `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget` | [Read, search or research](SECURE_RESEARCH.md#fetch-discovery-and-research) permitted URLs (check redirects in coverage); manage owned jobs and extracts |
 
 `/agent checks` lists the fixed profiles `cargo-test`, `cargo-fmt`,
 `cargo-clippy`, `pytest` and `ruff`; no shell command is accepted.

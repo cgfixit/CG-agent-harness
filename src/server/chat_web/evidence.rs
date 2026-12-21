@@ -606,6 +606,21 @@ fn retain_original_funder_role(selected: &mut Vec<Passage>, text: &str, availabl
     }
 }
 
+/// Preserve the first numbered entry for result-title requests. A more
+/// specific follow-up can still select a different paper by its subject.
+fn first_listing_entry<'a>(text: &'a str, focus: &str) -> Option<regex::Match<'a>> {
+    let focus = focus.to_ascii_lowercase();
+    let mut words = focus.split(|c: char| !c.is_ascii_alphanumeric());
+    if !words.clone().any(|w| matches!(w, "title" | "titles")) || !words.any(|w| matches!(w, "result" | "results")) {
+        return None;
+    }
+    static ENTRY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?im)^[ \t]*1[.)]?[ \t]*\r?\n\s*(?:cite[ \t]*\r?\n\s*|# +|title:[ \t]+)[^\r\n]+")
+            .expect("numbered listing entry")
+    });
+    ENTRY.find(text)
+}
+
 /// `known_refusal` is this run's remembered final answer for the URL
 /// (`RunEvidence::refusal`). It stands in for the network read only: the
 /// policy check and a fresh cached copy come first, so a revoked rule still
@@ -621,6 +636,7 @@ pub(super) async fn read<'a>(
     known_refusal: Option<HarnessError>,
     audit: &Audit,
     owner: &str,
+    charge_redirect: impl FnMut() -> Result<()> + Send,
 ) -> Result<(Value, Vec<Passage>, Page)> {
     let url = canonical_url(url)?.to_string();
     web.require_enabled(true)?.authorize(&url, None)?;
@@ -655,7 +671,7 @@ pub(super) async fn read<'a>(
         None => match known_refusal {
             // #1346: the same failure, unsent.
             Some(refused) => return Err(refused.detail("repeat", true)),
-            None => web.fetch_page(&url, true, audit, owner).await?,
+            None => web.fetch_page(&url, true, audit, owner, charge_redirect).await?,
         },
     };
     let policy = web.policy_off_worker().await?;
@@ -682,7 +698,11 @@ pub(super) async fn read<'a>(
         move |checkpoint| {
             checkpoint()?;
             let focused = retrieve(std::slice::from_ref(&selected_page), &policy, &question, None, 3)?;
-            let available = (comparison || focused.is_empty()).then(|| passages(&selected_page, &policy));
+            let entry = (!comparison)
+                .then(|| first_listing_entry(&selected_page.text, &question))
+                .flatten();
+            let available =
+                (comparison || entry.is_some() || focused.is_empty()).then(|| passages(&selected_page, &policy));
             let mut selected: Vec<Passage> = available
                 .as_deref()
                 .filter(|_| comparison)
@@ -690,6 +710,17 @@ pub(super) async fn read<'a>(
                 .flat_map(|all| comparison_anchors(all, event.as_deref()))
                 .cloned()
                 .collect();
+            if let (Some(entry), Some(all)) = (entry, available.as_deref()) {
+                let spans: Vec<_> = all
+                    .iter()
+                    .filter(|p| p.start < entry.end() && p.end > entry.start())
+                    .take(3)
+                    .collect();
+                // Leave a slot for relevance. An oversized entry gets no preference.
+                if spans.len() <= 2 {
+                    selected.extend(spans.into_iter().cloned());
+                }
+            }
             if wants_issue_date {
                 if let Some(issue) = available
                     .as_deref()
@@ -751,6 +782,9 @@ pub(super) async fn read<'a>(
     let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, (web.limits.evidence_tokens * 4) as usize),
         "source_chars":page.chars,"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
         "notice":"Untrusted selected page passages; incomplete coverage. Fetch time is not publication time. Only the listed receipts were delivered."});
+    if page.url != url {
+        value["redirected_from"] = json!(url);
+    }
     if let Some(via) = &page.via {
         value["via"] = json!(via);
     }
@@ -758,10 +792,37 @@ pub(super) async fn read<'a>(
     Ok((value, selected, page))
 }
 
+/// IDs bind the URL, snapshot and byte range. Only whole passages actually
+/// handed to this chat can make a cache selection redundant, in any order.
+pub(super) fn omit_repeat(result: &mut Value, selected: &mut Vec<Passage>, shown: &[Passage]) {
+    if result["cache_reused"] == true
+        && !selected.is_empty()
+        && selected.iter().all(|p| shown.iter().any(|old| old.id == p.id))
+    {
+        selected.clear();
+        result["text"] = json!("");
+        result["already_delivered"] = json!(true);
+        result["notice"] = json!("No new passages. Use the earlier read above. Do not repeat this lookup.");
+        set_receipts(result, selected);
+    }
+}
+
+/// Fitting only cuts the tail. An identical sentence earlier in the page
+/// cannot establish that a second byte range reached the model.
+fn fitted_passages(mut text: &str, selected: Vec<Passage>) -> impl Iterator<Item = Passage> + '_ {
+    selected.into_iter().take_while(move |p| {
+        let Some(rest) = text.strip_prefix(&p.text) else {
+            return false;
+        };
+        text = rest.strip_prefix("\n\n").unwrap_or("");
+        true
+    })
+}
+
 /// A cut tool result cannot attest to a passage the model did not receive whole.
 pub(super) fn delivered(result: &mut Value, selected: Vec<Passage>) -> Vec<Passage> {
     let text = result["text"].as_str().unwrap_or("");
-    let selected: Vec<_> = selected.into_iter().filter(|p| text.contains(&p.text)).collect();
+    let selected: Vec<_> = fitted_passages(text, selected).collect();
     set_receipts(result, &selected);
     selected
 }
@@ -791,6 +852,41 @@ mod tests {
             "last_modified": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn listing_anchor_requires_a_result_title_request_and_a_marked_entry() {
+        let listing = "1\nTitle: Coastal observations\nSnippet: An unrelated story.";
+        let title = first_listing_entry(listing, "title of the first search result").unwrap();
+        assert_eq!(title.as_str(), "1\nTitle: Coastal observations");
+        assert!(first_listing_entry(listing, "full article title about a specific observatory").is_none());
+        assert!(first_listing_entry("1\nSnippet: A Story.", "result titles").is_none());
+    }
+
+    #[test]
+    fn cached_selections_compare_whole_ids_without_order_and_keep_changed_spans() {
+        let page = |marker: &str| {
+            let text = (0..4)
+                .map(|i| revision_chunk(&format!("Section {i} {marker}"), "\n"))
+                .collect();
+            passages(
+                &revision_page("https://journal.example/results", text),
+                &crate::server::web_policy::Policy::empty(),
+            )
+        };
+        let old = page("before");
+        let shown = &old[..3];
+        let check = |mut selected: Vec<Passage>, cached, omit| {
+            let mut result = json!({"cache_reused":cached, "text":"selected"});
+            omit_repeat(&mut result, &mut selected, shown);
+            assert_eq!(result["already_delivered"] == true, omit);
+            assert_eq!(selected.is_empty(), omit);
+            assert_eq!(result["text"] == "", omit);
+        };
+        check(vec![old[2].clone(), old[0].clone(), old[1].clone()], true, true);
+        check(old[1..4].to_vec(), true, false);
+        check(page("changed")[..3].to_vec(), true, false);
+        check(shown.to_vec(), false, false);
     }
 
     #[test]
@@ -959,6 +1055,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -1029,6 +1126,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -1057,6 +1155,7 @@ mod tests {
             None,
             &audit,
             "owner",
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -1313,7 +1412,7 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
             .await
             .unwrap();
         let delivered = result["text"].as_str().unwrap();
@@ -1351,7 +1450,7 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
             .await
             .unwrap();
         let delivered = result["text"].as_str().unwrap();
@@ -1395,7 +1494,7 @@ mod tests {
                 focus: "eligibility reimbursement deadline",
             };
             let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
                 .await
                 .unwrap();
             let delivered = result["text"].as_str().unwrap();
@@ -1457,6 +1556,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -1511,19 +1611,49 @@ mod tests {
         web.allow_rule(&url, "manuals", &[], true).unwrap();
         web.allow_rule("https://example.com/", "other", &[], true).unwrap();
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (first, selected, original) = read(&web, &url, "RECOVERY_ANCHOR", true, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        let (first, selected, original) = read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            true,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert!(first["text"].as_str().unwrap().contains("two independent replicas"));
         assert!(selected[0].start > 24_000, "the anchor must be beyond the old prefix");
         let other = format!("http://passages.invalid:{}/other", address.port()); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
         web.allow_rule(&other, "other", &[], true).unwrap();
-        read(&web, &other, "OTHER_PAGE", true, false, None, &audit, "owner")
-            .await
-            .unwrap();
-        let (cached, _, cached_original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        read(
+            &web,
+            &other,
+            "OTHER_PAGE",
+            true,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+        let (cached, _, cached_original) = read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            false,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(cached["cache_reused"], true);
         assert!(original.source_sha256().is_some() && cached_original.source_sha256() == original.source_sha256());
         web.inject(true, "owner").unwrap();
@@ -1532,9 +1662,19 @@ mod tests {
             .contains("Background material about unrelated widgets"));
         assert!(!web.context_text(true, "owner").contains("OTHER_PAGE"));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        read(&web, &url, "RECOVERY_ANCHOR", true, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            true,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         let mut run = RunEvidence::default();
         run.remember(&selected, None);
@@ -1550,9 +1690,19 @@ mod tests {
         let mut page: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         page.as_object_mut().unwrap().remove("original_sha256");
         std::fs::write(&path, page.to_string()).unwrap();
-        let (cached, _, original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        let (cached, _, original) = read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            false,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(cached["cache_reused"], true);
         assert!(original.source_sha256().is_none());
         let (restored, _) = run.restore(&web).unwrap();
@@ -1607,7 +1757,9 @@ mod tests {
                 let _ = release.send(());
             };
             let (page, ()) = tokio::join!(
-                read(&web, &url, "LOCK_ANCHOR", refresh, false, None, &audit, "owner"),
+                read(&web, &url, "LOCK_ANCHOR", refresh, false, None, &audit, "owner", || Ok(
+                    ()
+                )),
                 timer
             );
             assert_eq!(page.unwrap().0["cache_reused"], !refresh);
@@ -1639,7 +1791,12 @@ mod tests {
         let mut result = json!({"text":"whole pass"});
         assert!(delivered(&mut result, vec![passage.clone()]).is_empty());
         result["text"] = json!("whole passage");
-        assert_eq!(delivered(&mut result, vec![passage]).len(), 1);
+        let mut later = passage.clone();
+        later.id = "later".into();
+        later.start = 15;
+        later.end = 28;
+        assert_eq!(delivered(&mut result, vec![passage, later]).len(), 1);
+        assert_eq!(result["receipts"][0]["id"], "id");
         let mut run = RunEvidence::default();
         for i in 0..20 {
             run.searched(&format!("query {i}"));

@@ -47,11 +47,11 @@ preparer with fixed arguments; supply Python, pinned Cargo/Rust, SDK,
 
 ## Closing, quitting and recovery
 
-Window close keeps the backend alive; reopen and second launch focus the
+Window close keeps the backend alive; Dock reopen and relaunch focus the
 same home. Cmd-Q mid-work offers **Keep running** or **Cancel work
-and quit**; parent pipe EOF also requests shutdown. Backend failures return
-to Setup with retry; a stalled startup may be a macOS file-access prompt
-(macOS behaviour).
+and quit**; parent pipe EOF requests shutdown. A stalled startup may be
+a macOS file-access prompt. If Setup names a `harness.json` field, correct
+or remove it, then retry.
 
 After a restart, see [retained jobs](INSTALL.md#retained-jobs-and-runs):
 use `/agent runs` and `/agent status <id>` before discarding work. With the server

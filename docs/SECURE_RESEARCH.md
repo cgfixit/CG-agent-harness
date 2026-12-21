@@ -19,20 +19,27 @@ Roles: `admin`: accounts, credentials, web policy, guarded operations;
 coding, permitted MCP; `auditor`: own local chat, prompt preview, audit,
 `/diag`, but no memory, attachments, cloud, web or loops.
 
-Changing your own password needs the old one and revokes old sessions. A password, role, disable or delete change is audited and clears
-the account's staged `/diag` state only once SQLite commits, even if the
-client disconnects; a failed commit keeps it. Check a timed-out write before a retry. [Managed keys](INSTALL.md#supported-managed-keys) grant no account
-access; unreadable saved values show as unknown.
+Own-password changes need the old one and revoke old sessions. Password,
+role, disable and delete changes are audited; only a committed change clears
+the account's staged `/diag` state, even after a disconnect. Check a
+timed-out write before retrying. [Managed keys](INSTALL.md#supported-managed-keys)
+grant no account access; unreadable saved values show as unknown.
 
 ### Account storage and recovery
 
-`auth.sqlite3` holds accounts and hashed session tokens; keep it with
-`auth.initialized` in offline recovery. A missing initialized database, bad
-schema or unsafe file stops startup; legacy `auth.json` migration keeps a
-backup. Failures for unknown valid names persist too (HMAC-keyed,
-up to 16,384), so lockout survives restarts. `auth.session`
-sets idle and absolute expiry and the per-account cap; a sign-in past
-`max_per_account` (shipped 8) evicts the oldest-used session
+`auth.sqlite3` holds accounts and hashed session tokens; back it up with
+`auth.initialized` offline before upgrading. The first portal account
+mutation commits schema 4; older builds need that backup restored, losing
+later changes. A missing initialized database, bad schema or unsafe file
+stops startup; legacy `auth.json` migration keeps a backup.
+
+`account_receipts` retains the latest 4096 creates, deletes, role changes,
+enables, disables and password changes/resets by ID; JSONL can lose events. Inspect locally
+with `sqlite3 -readonly auth.sqlite3 'SELECT * FROM account_receipts ORDER BY seq DESC LIMIT 20'`.
+
+Lockouts survive restarts, even for unknown valid names (HMAC-keyed, up to
+16,384). `auth.session` sets idle/absolute expiry and `max_per_account`
+(shipped 8); a sign-in past it evicts the oldest-used session
 (`account.session_evicted`). Capacity refusals return 409 `AUTH_LIMIT`.
 
 ### Session ownership and legacy adoption
@@ -113,9 +120,10 @@ restart-only.
   restored passages to mode-0600 `data/web-capture/capture.jsonl`, and
   session, turn and extracted pages to `pages.jsonl` (4 MiB each, 128 MiB
   total). Audit holds IDs, hashes, channels, write status;
-  `original_sha256` names the download, `text_sha256` the replay input
-  ([convert](../examples/research_replay/convert.rs),
-  [replay](https://github.com/cgfixit/yara-gate/issues/294)).
+  `original_sha256` names the download, `text_sha256` the
+  [replay input](https://github.com/cgfixit/yara-gate/issues/294).
+  [Conversion](../examples/research_replay/convert.rs) accepts page-only
+  captures; [scripted replay](../examples/research_replay.rs) needs a listing.
 - `web.observe.enabled` queues pre-extraction HTML and delivered strings
   separately for `python -I scripts/observe-web.py HOME` (from source, with
   yara-gate), which trusts same-user processes. Audit `web_observation` by
@@ -134,11 +142,13 @@ console/CLI groups select pages.
 
 Local fetch checks exact targets before dispatch, pins public DNS, trusts
 only [bundled roots](../INVARIANTS.md#outbound-tls-trust-boundaries) and
-refuses redirects, proxies, cookies and compression. Policy gates found
-links ([PDF text](CONSOLE.md#pdf-text),
+refuses proxies, cookies and compression. Redirects default off;
+`web.follow_permitted_redirects: true` plus a restart allows
+[up to three HTTPS hops](../INVARIANTS.md#public-web-evidence-requires-current-content-permission)
+to exact saved URLs. Policy gates found links ([PDF text](CONSOLE.md#pdf-text),
 [Firecrawl fallback](WEB_DECISION_ROUTER.md#read-authority-and-fallback)).
 Extraction drops scripts, styles, forms and marked-hidden (not CSS-hidden)
-content; complexity refusals save nothing. Receipts bind canonical URL,
+content; complexity refusals save nothing. Receipts bind final URL,
 digest, time and passage offsets.
 
 Research starts from permitted URLs, seeds or cached pages (unseeded

@@ -1479,6 +1479,7 @@ fn shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed() {
         // sends URLs to api.firecrawl.dev, the budget cap must not trust bytes/4
         // estimates, and the LM Studio failover is a second local endpoint.
         "web.firecrawl.enabled",
+        "web.follow_permitted_redirects",
         "models.cloud_chat.budget_on_heuristic",
         "models.local_llm.fallback.enabled",
     ] {
@@ -3271,7 +3272,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     ("README.md", Root, 650),
     // why: operator-approved (2026-12-18) raise to the measured 767 words for read-only /browse, the sidecar
     // build match, cloud consent before a session and credential read-back.
-    ("SECURITY.md", Root, 770),
+    // why: operator-approved (2026-12-21) raise to the measured 775 words for the staged /diag excerpt in the cloud refusal bullet.
+    ("SECURITY.md", Root, 775),
     // why: operator-approved +100 (2026-10-13) for the goal web-mode default row; file was at 1728.
     // why: the sandboxed HTML preview route row; measured 1840 words.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
@@ -3401,7 +3403,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-12-08 doc-sync trim cut 61 words (1205 to 1144); the row drops by the same amount, rounded up to the next 10.
     // why: the 2026-12-16 doc sync cut 30 words (1150 to 1120) by linking the TLS trust invariant; the row drops by the same amount, rounded to 10, so the cut stays cut.
     // why: operator-requested (2026-12-18) sync trimmed it to 1007 words; rounded up to the next 10 so the cut stays cut.
-    ("docs/SECURE_RESEARCH.md", Guide, 1010),
+    // why: merging main's #1425, #1435 and #1442 text into that trim measured 1067 words, under main's 1120 row; set to the count.
+    ("docs/SECURE_RESEARCH.md", Guide, 1067),
     // why: operator-approved (2026-10-14) fold of ANALYTICS.md in here; 2157 words, cap set to 2750 for room to grow.
     // why: the 2026-11-11 trim-and-refresh pass cut 308 words net (now 1747); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
     // why: the 2026-12-16 doc sync cut 32 words (625 to 593) by linking the notification invariant; the row drops by the same amount, rounded to 10, so the cut stays cut.
@@ -3436,7 +3439,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the operator approved (2026-12-08) raising this row by 20 words, from 1180 to 1200, for the #1231 Decision 7 sentence that the unit ceilings are local safety caps, not billing mirrors (1190 words).
     // why: the 2026-12-08 doc-sync trim cut 60 words (1190 to 1130); the row drops by the same amount, rounded up to the next 10.
     // why: operator-requested (2026-12-18) sync trimmed it to 1003 words; rounded up to the next 10 so the cut stays cut.
-    ("docs/WEB_DECISION_ROUTER.md", Guide, 1010),
+    // why: merging main's #1429, #1436, #1437 and #1442 text into that trim measured 1090 words, under main's 1120 row; set to the count.
+    ("docs/WEB_DECISION_ROUTER.md", Guide, 1090),
     // why: operator netconnect user guide; 3293 words after the doc-sync trim and the diag tier, rounded up to the next 100.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.

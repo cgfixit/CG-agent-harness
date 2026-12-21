@@ -4,8 +4,8 @@
 //! body over `web.response_bytes`, or a PDF (operator decision, 2026-11-10: the
 //! last two were honest failures before), and only for exact reads: `/web fetch`, the chat `web_fetch` tool and batch reads,
 //! never discovery, crawl or search. The URL is authorized first and must come
-//! back unchanged: a redirect anywhere is refused, as for the pinned fetch. The
-//! URL leaves the machine, so each read is counted against
+//! back unchanged. We refuse a changed URL from Firecrawl and skip fallback after
+//! a local redirect. The URL leaves the machine, so each read is counted against
 //! `web.firecrawl.max_per_hour`.
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use super::web_google::{listing_body, unix_now};
 use super::web_policy::{canonical_url, error};
-use super::web_search::{Page, WebTool};
+use super::web_search::{Page, RedirectGate, ReserveHop, WebTool};
 use crate::common::audit::Audit;
 use crate::common::config::AppConfig;
 use crate::common::errors::Result;
@@ -288,10 +288,20 @@ impl WebTool {
         cached: Option<&Page>,
         audit: &Audit,
         budget: Option<usize>,
+        reserve: Option<&mut ReserveHop<'_>>,
     ) -> Result<Page> {
-        let pinned = self.get_raw(raw, group, cached, self.pdf_cap(budget)).await;
+        let mut redirect = reserve.map(|reserve| RedirectGate {
+            audit,
+            reserve,
+            followed: false,
+        });
+        let pinned = self
+            .get_raw(raw, group, cached, None, self.pdf_cap(budget), redirect.as_mut())
+            .await;
         self.check_enabled()?;
-        if !self.firecrawl.enabled || !escalates(&pinned) {
+        // The fallback may read only the requested URL. Never send the redirect
+        // destination to a provider, or retry the original after a second GET.
+        if redirect.is_some_and(|gate| gate.followed) || !self.firecrawl.enabled || !escalates(&pinned) {
             return pinned.map(|(page, _)| page);
         }
         let pinned_charge = match &pinned {

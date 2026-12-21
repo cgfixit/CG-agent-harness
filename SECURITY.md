@@ -74,8 +74,8 @@ The enforcement contracts live in [INVARIANTS.md](INVARIANTS.md):
   `mode: write` and `writes_enabled: true` already ship permissive and cannot
   arm writes alone.
 - Cloud chat (Grok, Claude) needs a key and account/provider consent; a turn
-  without consent is refused before it creates a session, and only the new
-  message leaves, redacted.
+  with request attachments, a staged `/diag` excerpt or no consent is refused
+  before it creates a session, and only the new message leaves, redacted.
 - Provider keys live in the OS credential store; environment variables win and
   the plaintext key file is an opt-in that ships off. Every save or clear is
   read back; a failed read-back restores the prior value or reports failure.

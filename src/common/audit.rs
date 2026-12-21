@@ -886,9 +886,8 @@ impl Audit {
     /// web telemetry, browser results (the child already ran), config reload
     /// (a tighter limit must still apply), job cancel, notifications, boot
     /// sweeps, and the agentic child's inline lines (the write gates already
-    /// ran; this process has no HTTP request to fail). Password changes stay
-    /// counted too: a wrong current password must not be stored as a success,
-    /// and the route does not hold the previous hash to undo one.
+    /// ran; this process has no HTTP request to fail). Password changes have
+    /// a transactional SQLite receipt. Their log line follows success only.
     /// Web policy stays counted: a refused change must not add a policy line,
     /// and this handler has no one-step rollback of the policy file.
     pub fn log(&self, event: Value) -> bool {
@@ -898,8 +897,8 @@ impl Audit {
     /// [`Audit::log`] for a commit that must not land without its record.
     /// `Err` means the record was not accepted. The drop is still counted.
     ///
-    /// Fail closed at sign-in (the new session is revoked), account create
-    /// (the new account is deleted), role, disable and delete (the store
+    /// Fail closed at sign-in (the new session is revoked), account create,
+    /// role, enable, disable and delete (the store
     /// change runs only after this returns `Ok`, and a last-admin refusal
     /// returns before it), managed key writes, legacy session adoption
     /// (adoption is released again), and machine-key mint or revoke.

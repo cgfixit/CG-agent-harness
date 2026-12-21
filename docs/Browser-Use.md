@@ -13,19 +13,19 @@ The shim launches `cgagentharness browser run`, which starts the
 [sidecar](../browser/sidecar.mjs) with Playwright 1.65.2, installed Chrome
 and a temporary profile. A clone needs
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`.
-The app writes this build's compiled-in sidecar to `<home>/browser` beside
-what `browser prepare` installed, and refuses a bundled sidecar, manifest or
-lockfile that differs from the build. Its environment holds no provider
+The app writes its compiled-in sidecar to `<home>/browser` beside
+`browser prepare`'s Playwright, refusing a bundled sidecar, manifest or
+lockfile differing from the build. Its environment holds no provider
 or GitHub credentials; task text travels in a private file, hashed for
 audit.
 
 Observations carry expiring ARIA refs, 40 elements and 4,000 characters;
 `observe` takes `page` and `find`. A tuned window too small for the task
 returns `409 BROWSER_WINDOW` before launch. Shipped limits: 12 turns, 300
-seconds (20 reserved to report); a deadline mid-task returns a partial
-report (`finished: false`, `report.stopped`). Three
-consecutive failures end a task; a frame stuck in a script
-costs each action a bounded wait. Tasks run as detached jobs.
+seconds (20 reserved to report); turn exhaustion or a later model timeout
+returns a partial report (`finished: false`, reason in `report.stopped`).
+Three consecutive failures stop a task; a tab or cross-site frame stuck in
+a script costs each action a bounded wait. Tasks run as detached jobs.
 
 - Grants are exact public origins, apart from the web allowlist. An
   ungranted redirect from `navigate`, a link or Enter fails naming its
@@ -36,10 +36,10 @@ costs each action a bounded wait. Tasks run as detached jobs.
   root, page URL or shown link.
 - CDP Fetch holds each write separately, redirects and mid-load forms
   included; `navigate` still returns the page. Typed text from neither task
-  nor page is held. Targeting a secret field, or one whose attributes
-  could not be read, ends the task with a handoff.
-- `read_only: true` asks no one: holds stay in the background, never ending
-  the task.
+  nor page is held. Targeting a secret field, or one with unreadable
+  attributes, ends the task with a handoff.
+- `read_only: true` asks no one: holds stay background, never ending the
+  task.
 - With `browser.takeover.enabled` (shipped true) the job owner can approve a
   mid-action request, or a form within 5s of click or Enter; finish awaits
   both and in-flight writes. `POST /api/browser/jobs/{job_id}/approve` needs
