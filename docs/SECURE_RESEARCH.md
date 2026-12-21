@@ -137,15 +137,15 @@ requests listings. Console/CLI groups select pages.
 
 ### Fetch, discovery and research
 
-Local fetch checks exact targets before dispatch, pins public DNS and
-validates TLS names against bundled roots only
-([TLS trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries)).
-It refuses redirects, proxies, cookies and compression.
-Policy gates discovered links; see [PDF text](CONSOLE.md#pdf-text)
-and [Firecrawl fallback](WEB_DECISION_ROUTER.md#read-authority-and-fallback).
-HTML extraction skips scripts, styles, forms and marked-hidden content,
-not CSS-only hiding. Complexity refusals save no partial
-result. Receipts bind canonical URL, digest, time and passage offsets.
+Each fetch checks permission, pins public DNS and uses
+[bundled roots](../INVARIANTS.md#outbound-tls-trust-boundaries). No proxies,
+cookies or compression. Redirects default off. Set `web.follow_permitted_redirects: true`
+and restart for [up to three HTTPS hops](../INVARIANTS.md#public-web-evidence-requires-current-content-permission)
+to exact saved URLs.
+See [PDFs](CONSOLE.md#pdf-text) and [Firecrawl](WEB_DECISION_ROUTER.md#read-authority-and-fallback).
+Extraction skips scripts, styles, forms and marked-hidden content. CSS-only
+hiding may remain. Complexity refusals save nothing. Receipts bind final URL,
+digest, time and passage offsets.
 
 Research starts from permitted URLs, seeds or cached pages. Unseeded
 wildcards can return `WEB_SEED_REQUIRED`. Robots checks spend crawl budget;

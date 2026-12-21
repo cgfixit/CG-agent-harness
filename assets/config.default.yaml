@@ -184,6 +184,7 @@ web:
   # no search listed it; the message did not name it) pauses an administrator's live
   # console turn for Approve/Decline and is refused in /loop and JSON turns (#901).
   fetch_provenance: true # restart-only; a missing key is also on; false reads as before
+  follow_permitted_redirects: false # restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs
   # fetch reads permitted URLs only; all also lets unattended /loop turns pick web_search
   # queries. A search listing grants one thing, through search.result_reads below (shipped
   # on): an administrator's turn may read the exact URLs listed. Set fetch to withhold
@@ -264,9 +265,8 @@ web:
     # permits it. This switch is not a flag_is_true gate: a missing key means on (operator
     # decision, 2026-11-12), so a home created before this key gets it on at its next start
     # without an edit; literal true/false is used as written and any other value fails boot.
-    # Nothing is saved to the URL policy; blocked rules, private addresses and refused
-    # redirects still apply,
-    # and an empty allowlist still refuses all web access. Search results are text an outside
+    # Nothing is saved to the URL policy. A listing cannot authorize a redirect.
+    # Blocks, private addresses and an empty allowlist still refuse. Search results are text an outside
     # party can influence, so with this on the URL policy no longer bounds what an
     # administrator's searching turn may read: that account's unattended /loop in web mode all
     # can read whatever its searches return. Each such read is audited as web_result_read.
@@ -286,7 +286,7 @@ web:
   # URL to Firecrawl: one basic scrape, markdown only, not kept in Firecrawl's cache, no links
   # taken, within twice request_seconds (at most 60 s). Standard scrapes cost one credit plus one per parsed PDF page;
   # every read pins a 10-page PDF cap.
-  # A result whose final URL differs from the request is refused like any redirect. A failed
+  # Firecrawl always requires the original URL. Direct redirect hops stay local. A failed
   # fallback keeps the original outcome, with its code in details.fallback. Needs FIRECRAWL_API_KEY.
   firecrawl:
     enabled: false # flag_is_true; literal true sends qualifying URLs to api.firecrawl.dev

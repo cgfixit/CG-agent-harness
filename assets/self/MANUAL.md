@@ -46,7 +46,7 @@ Fresh configuration requires `auth.enabled: true` and `tls.enabled: true`; exist
 
 ## invariant: Public web evidence requires current content permission
 
-Fresh web settings are enabled with one seeded allow rule, `https://www.google.com/*`, so public Google search listings work before any grant; every other content read needs an administrator's grant or, on an administrator's own turn, a listing from that turn's search (`web.search.result_reads`, below), `/web deny` removes the seed like any rule, and a home whose rules are all removed refuses reads (`WEB_ALLOWLIST_EMPTY`). Only an administrator's confirmed switch (`/api/web/mode`, `confirm: true`) selects…
+Fresh homes enable web and seed only `https://www.google.com/*`. Other reads need administrator permission or, on an administrator's own turn, a listing from that turn's search (`web.search.result_reads`). `/web deny` removes the seed. Empty allowlists refuse reads (`WEB_ALLOWLIST_EMPTY`). Only administrators can confirm block-list mode (`/api/web/mode`, `confirm: true`), permitting unblocked public URLs. Named groups always require matching allow rules. Blocks override both modes across HTTP and HTTPS and match…
 
 ## invariant: The browser never supplies a command
 
@@ -178,7 +178,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 - `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
 - `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group selects permitted-page search
-- `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget`: Read, search or research permitted pages; inspect or cancel owned jobs; select or drop an extract
+- `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget`: Read, search or research permitted URLs. Check redirects in coverage. Manage owned jobs and extracts
 
 ## api: registered routes
 
@@ -364,6 +364,7 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
 ## config: sections and keys (values omitted) (part 4)
 
 - web.fetch_provenance: restart-only; a missing key is also on; false reads as before
+  - web.follow_permitted_redirects: restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs
   - web.response_bytes: 1024–1048576; compressed bodies refused. Shipped 262144 until 2026-11-10: uncompressed, many documentation…
   - web.pdf_response_bytes: 1024–15728640; an application/pdf body (text layer read locally). A budgeted run reads at most what…
   - web.request_seconds: 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops…
@@ -374,11 +375,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - web.run_bytes: 1024–8388608 per run; shipped 2097152 until 2026-11-10 (two full responses at the new response_bytes)
   - web.run_seconds: 1–180
   - web.per_site_pages: 1–20
-  - web.pace_ms: 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
 
 ## config: sections and keys (values omitted) (part 5)
 
-- web.search_cooldown_public_sec: 60–3600 after public Google WEB_GOOGLE_CHALLENGE or WEB_GOOGLE_BLOCKED
+- web.pace_ms: 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
+  - web.search_cooldown_public_sec: 60–3600 after public Google WEB_GOOGLE_CHALLENGE or WEB_GOOGLE_BLOCKED
   - web.search_cooldown_quota_sec: 0–3600 after SerpAPI or Tavily WEB_SEARCH_QUOTA; 0 waits for the next clock hour (SerpAPI's hourly cap)
   - web.cache_pages: 1–256; derived cache, oldest documents evicted
   - web.cache_bytes: 1048576–33554432 serialized cache bytes
@@ -389,11 +390,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - web.total_tokens: 2048–128000, held at 32000 unless auto_tune measured a larger window; sized for a verified 32768-token window
   - web.research_seconds: 10–3600 discovery and planning deadline
   - web.synthesis_seconds: 10–3600 answer deadline, started after discovery; missing keys use 300
-  - web.run_limits: #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
 
 ## config: sections and keys (values omitted) (part 6)
 
-- web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it…
+- web.run_limits: #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
+  - web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it…
   - web.typed_selection: flag_is_true; restart-only. #772 trial: listings carry candidate ids, and web_select reads, skips or reports…
   - web.stale_seconds: 60–31536000; fetch age, not publication-date verification
   - web.search
@@ -409,11 +410,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
 - notifications: Completion webhooks are explicit operator configuration and restart-only.
   - notifications.enabled
   - notifications.schema_version
-  - notifications.destinations: max 8: explicit id, owner, enabled, url, events, use_bearer, rate_per_minute
 
 ## config: sections and keys (values omitted) (part 7)
 
-- notifications.webhook_url: legacy global URL must be migrated explicitly; never invent an owner
+- notifications.destinations: max 8: explicit id, owner, enabled, url, events, use_bearer, rate_per_minute
+  - notifications.webhook_url: legacy global URL must be migrated explicitly; never invent an owner
   - notifications.private_url_allowlist: exact URLs only; loopback/RFC1918/ULA require this grant
   - notifications.queue_capacity: 1–512 retained deliveries; pressure evicts terminal rows before refusing pending work
   - notifications.batch_size: 1–32 metadata events per POST

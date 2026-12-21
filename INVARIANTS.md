@@ -232,13 +232,13 @@ See [migration and operation](docs/SECURE_RESEARCH.md).
 
 ## Public web evidence requires current content permission
 
-Fresh web settings are enabled with one seeded allow rule, `https://www.google.com/*`,
-so public Google search listings work before any grant; every other content read
-needs an administrator's grant or, on an administrator's own turn, a listing from that turn's search (`web.search.result_reads`, below), `/web deny` removes the seed like any rule, and a
-home whose rules are all removed refuses reads (`WEB_ALLOWLIST_EMPTY`). Only an administrator's confirmed switch
-(`/api/web/mode`, `confirm: true`) selects block-list mode, which reads any
-public URL no blocked rule covers; a named group still narrows to its allow
-rules. Blocked rules cover HTTP and HTTPS and win in both modes, and match
+Fresh homes enable web and seed only `https://www.google.com/*`.
+Other reads need administrator permission or, on an administrator's own
+turn, a listing from that turn's search (`web.search.result_reads`). `/web deny` removes the seed.
+Empty allowlists refuse reads (`WEB_ALLOWLIST_EMPTY`). Only administrators
+can confirm block-list mode (`/api/web/mode`, `confirm: true`), permitting
+unblocked public URLs. Named groups always require matching allow rules.
+Blocks override both modes across HTTP and HTTPS and match
 target and pattern with unreserved escapes decoded, `;` parameters dropped,
 `/` runs merged (RFC 3986 6.2.2.2; Tomcat, nginx defaults): `/priv%61te/`,
 `/private;x/`, `//private/` stay covered; path case is kept. Private
@@ -246,9 +246,8 @@ addresses stay refused, with no exception for any search provider. Existing choi
 `web_enabled` stays off. `tools/web_allowlist.json` is versioned and bounded by
 restart-only `web.max_rules` (default 256); over-cap, malformed, missing,
 unreadable or partially invalid policy refuses access.
-Exact HTTP(S) rules retain scheme, port, path and query identity.
-Only explicit `*.host` and `/path/*` rules broaden scope. Path wildcards include
-query strings; exact rules retain exact query identity. Encoded query data cannot
+Exact rules preserve scheme, host, port, path and query.
+Only `*.host` and `/path/*` broaden scope. Path wildcards include queries. Encoded query data cannot
 alter host/path, and encoded path separators, dots, spaces and `%` stay refused. Legacy rows authorize
 only their stored fetch target, never old host aliases or implicit descendants.
 Wildcard grants can send arbitrary query data to the allowed site: an accepted
@@ -256,13 +255,18 @@ single-operator residual that prompt framing does not prevent; exact URL grants
 restrict queries. Injected extracts are bounded, fenced and labeled untrusted,
 their instructions denied authority, which does not prove a model ignores them.
 
-The fetcher resolves once, rejects mixed/special-use answers, then pins
-Reqwest to validated addresses with a refusing fallback. One lookup
-(`common::dns`) serves every pinned client and keeps at most 32 answers; a
-larger answer is refused. Fixture resolvers that skip validation exist only with
-`test-support`. TLS uses bundled roots;
-proxies, redirects, retries, compression, and reuse stay off. Deadlines cover
-queueing, DNS, and extraction; headers, bodies, and concurrency are bounded.
+Each GET pins Reqwest to one validated `common::dns` lookup, refusing fallback,
+mixed/special-use answers and over 32 addresses. Only `test-support` permits
+fixture resolvers. TLS uses bundled roots. Proxies, automatic redirects,
+retries, compression and reuse stay off. Headers, bodies and concurrency are bounded.
+Restart-only `web.follow_permitted_redirects` (default off) permits `web_fetch`
+and direct `/web fetch` up to three HTTPS redirects (301/302/303/307/308).
+Saved in-group allow rules, not search grants or block-list mode, cover every
+URL and name destinations exactly. Each hop reloads policy, DNS/public-IP.
+Loops, downgrades and ambiguous locations refuse. No grant,
+validator or Firecrawl fallback transfers. Every GET shares one deadline
+including queueing, DNS and extraction. Chat charges each attempt. Batches
+pace and count each. Only the final page supplies evidence.
 HTML parse/extract runs off async workers, stops on cancel/deadline, and keeps
 its permit; `web.html_parser_handles` bounds parser state, and excess
 complexity returns no partial evidence.

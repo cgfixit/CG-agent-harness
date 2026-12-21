@@ -63,19 +63,22 @@ Composed URLs relying on wildcards or denylist mode require live admin approval
 [`web.fetch_provenance`](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
 `/loop`, JSON and other roles get `WEB_FETCH_COMPOSED`.
 
-Opt-in Firecrawl retries exact URLs after 403, 429, 503,
-oversize bodies, thin script shells (text under 200 characters and 5% of markup),
-or textless, over-limit or malformed PDFs. Busy, encrypted, timed-out or failed
-PDF workers stay local. Uncached Markdown scrapes (`maxAge: 0`,
-`storeInCache: false`, ten-page PDF cap) reserve 11 local units. Enabling needs
-11 units/day. `web.firecrawl.max_per_hour` ships 20; unsent reads release slots.
-Success requires the same final URL and returns `via: firecrawl` without links.
+[Direct fetch](SECURE_RESEARCH.md#fetch-discovery-and-research) can follow
+up to three permitted HTTPS redirects. Cite the final page.
 
-A failed fallback keeps the pinned error or thin page with both statuses and
-codes. A redirect or site 4xx (not 408/429) recurs unsent: from Firecrawl for an
-hour, in a `/loop` run once no fallback could differ. `web_fetch_fallback` audits outcomes.
-`WEB_FALLBACK_CAP` means a local hourly or daily limit (daily refusals also emit
-`web_units_refused`); `WEB_FALLBACK_QUOTA` is Firecrawl's 402 or 429.
+Opt-in Firecrawl retries original URLs after 403/429/503, oversize bodies,
+script shells (text under 200 characters and 5% of markup), or textless,
+over-limit or malformed PDFs. Busy, encrypted, timed-out or failed PDF workers
+stay local. Uncached Markdown (`maxAge: 0`, `storeInCache: false`, ten PDF pages)
+reserves 11 units, the daily minimum. `web.firecrawl.max_per_hour` defaults to
+20. Unsent reads release slots. Success requires unchanged URLs and returns
+`via: firecrawl` without links.
+
+Failed fallbacks preserve pinned errors or thin pages and both outcomes
+(`web_fetch_fallback` audit). Refused redirects and 4xx except 408/429 recur
+unsent for one Firecrawl hour or within `/loop` when no fallback could differ.
+`WEB_FALLBACK_CAP` means local hourly/daily limits (daily emits
+`web_units_refused`). `WEB_FALLBACK_QUOTA` means provider 402/429.
 
 ### Passage selection and loop carryover
 

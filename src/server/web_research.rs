@@ -765,6 +765,7 @@ async fn discover_provider(
         group,
         deadline,
         audit: &state.audit,
+        direct_fetch: false,
     };
     let (_, mut coverage) = web
         .read_exact_pages(guard, scope, || {
