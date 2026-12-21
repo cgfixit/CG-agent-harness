@@ -53,14 +53,16 @@ chat IDs expire each turn; reads recheck authority.
 
 ### Read authority and fallback
 
-An administrator's own listings grant exact result URLs for the turn or
-`/loop` run under `web.search.result_reads` (off only via literal false);
-`max_urls` ships 20, later rows carry `needs_url_permission`, and `arxiv_pdf`
-adds a listed abstract's PDF. Operators use URL policy only. A model-composed
-URL that only a wildcard rule or denylist mode allows needs live administrator
-approval (`web.fetch_provenance`); `/loop`, JSON and other-role turns get
-`WEB_FETCH_COMPOSED`. Grant scope, rechecks and what counts as composed follow
-[content permission](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
+Chat asks models to honor source limits and requested fallbacks.
+After failed reads, retries distinguish unread URLs from evidence.
+Verify receipts independently.
+
+Admin listings grant exact URLs per turn or `/loop` run (`web.search.result_reads`,
+off only via literal false). `max_urls` defaults to 20. Later rows carry
+`needs_url_permission`. `arxiv_pdf` adds listed abstracts' PDFs. Operators need URL policy.
+Composed URLs relying on wildcards or denylist mode require live admin approval
+[`web.fetch_provenance`](../INVARIANTS.md#public-web-evidence-requires-current-content-permission).
+`/loop`, JSON and other roles get `WEB_FETCH_COMPOSED`.
 
 [Direct fetch](SECURE_RESEARCH.md#fetch-discovery-and-research) can follow
 up to three permitted HTTPS redirects. Cite the final page.
@@ -110,20 +112,27 @@ requests one tools-off synthesis within remaining limits.
 
 ### Budgets and verification
 
-Shipped budgets (`web.total_tokens` 28,000, `web.evidence_tokens` 6,000, `web.chat_tool_calls` 30) fit a verified 32,768-token window and reserve room for offered tools (including opt-in `web_select`), a reply,
-restored evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses a batch that cannot fit.
-`WEB_TOOLS_WITHHELD` reserves room to answer after evidence; truncated digests keep passages. Discoverer gaps distinguish inspected passages from unread records.
-Signer rows select unique spans or quote separate attribution; notice salary needs the same author’s update and payer; corrected quotations keep publisher framing.
-Chronology requests keep both publication-date rows; full inventories report
-missing dates without discarding facts; before-and-after claims quote both records.
-Typed publication-correction loops admit three distinct whole passages per URL, six overall, including
-rereads and digests. A finite completion budget reserves half (up to the reply cap) for planning and synthesis.
-First-call usage calibrates restored evidence. Off by default, `web.run_limits` counts searches and reads before
-dispatch; excess calls return `WEB_RUN_BUDGET` and [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
-reserve one answer turn within their caps.
-Standalone research has discovery (1,200 seconds, search slot held) and synthesis (1,800 seconds) deadlines;
-discovery also bounds pages, bytes and per-origin reads. Ranges and
-`tool_offer: when_asked`: [config](../assets/config.default.yaml).
+Defaults (`web.total_tokens` 28,000, `web.evidence_tokens` 6,000, `web.chat_tool_calls` 30)
+fit 32,768 tokens including tools (optional `web_select`), reply, restored evidence and minimal results.
+`WEB_TOKEN_BUDGET` refuses oversized batches. `WEB_TOOLS_WITHHELD` reserves reply space.
+Truncated digests keep passages. Discoverer gaps distinguish inspected from unread records.
+Signers need unique spans or separate attribution. Salary needs the author’s update and payer.
+Corrected quotations preserve publisher framing. Chronologies retain both publication dates.
+Inventories flag missing dates without dropping facts. Before-and-after claims quote both records.
+Typed publication corrections allow three distinct whole passages per URL, six overall,
+including rereads and digests. Finite completion budgets reserve half (reply cap applies)
+for planning and synthesis. First-call usage calibrates restored evidence.
+
+Result-title queries favor the first marked, numbered entry. In chat, identical cached selections
+return `already_delivered` without repeating passages or receipts. Truncated answers still fail.
+`/api/chat` includes successful read metadata in `detail.details.web_reads`.
+
+Optional `web.run_limits` counts searches and reads before dispatch.
+Excess calls return `WEB_RUN_BUDGET`. [Server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
+reserve one answer turn.
+Standalone discovery (1,200 seconds, search slot held) limits pages, bytes and per-origin reads.
+Synthesis allows 1,800 seconds. See [config](../assets/config.default.yaml) for ranges and
+`tool_offer: when_asked`.
 
 Fixtures do not verify live providers, costs or semantics
 ([invariants](../INVARIANTS.md#public-web-evidence-requires-current-content-permission)).

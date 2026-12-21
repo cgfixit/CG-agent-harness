@@ -33,7 +33,10 @@
 //! in-process server, so `web.run_limits` spans its turns as #772 D4 compares;
 //! `--entry chat` sends one `/api/chat` turn instead (turn-local limits: a
 //! smoke test, not the scored comparison). `--live` uses the configured local
-//! model, otherwise a scripted model.
+//! model. The default script searches the first captured query. A page
+//! alone grants no read, so scripted replay rejects a missing first query
+//! before starting the cohort. A served listing can have zero results.
+//! Check replay_complete and incomplete_runs even when chat returns 200.
 //! With no question filter, replay expects every ID from the chosen corpus.
 //! `--question` selects a diagnostic subset; `--include-synthetic` permits test fixtures.
 //! Each trial writes `<profile>/<question>-r<n>.json` and its own `.manifest.json`.
@@ -61,7 +64,10 @@ use cgagentharness::{
         credential_store::{CredentialStore, StoreError},
         home::Home,
     },
-    server::{build_app, live_state::BUILD_COMMIT, state::AppState, transport::Transport, AppOptions},
+    server::{
+        build_app, live_state::BUILD_COMMIT, schemas::MAX_WEB_QUERY_LEN, state::AppState, transport::Transport,
+        AppOptions,
+    },
 };
 use serde_json::{json, Value};
 use std::{
@@ -359,8 +365,7 @@ async fn serve_world(replay: Replay) -> anyhow::Result<(ReplayState, SocketAddr,
 /// research quality.
 #[derive(Clone)]
 pub struct Script {
-    /// The active question's query: a replay sets it before each question.
-    query: Arc<Mutex<String>>,
+    query: String,
     /// Read this URL instead of the first listed one (tests only).
     fetch: Option<String>,
 }
@@ -368,7 +373,7 @@ pub struct Script {
 impl Script {
     fn new(query: &str, fetch: Option<String>) -> Self {
         Self {
-            query: Arc::new(Mutex::new(query.to_string())),
+            query: query.to_owned(),
             fetch,
         }
     }
@@ -396,10 +401,7 @@ async fn scripted(State(script): State<Script>, Json(request): Json<Value>) -> J
             "type":"function","function":{"name":name,"arguments":args.to_string()}}]})
     };
     match tools.len() {
-        0 if request.get("tools").is_some() => {
-            let query = script.query.lock().unwrap().clone();
-            reply(call("web_search", json!({"query":query})))
-        }
+        0 if request.get("tools").is_some() => reply(call("web_search", json!({"query":script.query}))),
         1 => match script.fetch.as_deref().or(tools[0]["results"][0]["url"].as_str()) {
             Some(url) => reply(call("web_fetch", json!({"url":url}))),
             None => reply(json!({"role":"assistant","content":"The replayed listing was empty."})),
@@ -949,13 +951,25 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     let mut worlds = Vec::new();
     for (id, capture, _) in &selected {
         let replay = Replay::load(capture, &options.captures).map_err(|e| anyhow::anyhow!("{id}: {e}"))?;
-        worlds.push(replay);
+        let script = if options.live {
+            None
+        } else {
+            let query = options
+                .script_query
+                .as_deref()
+                .or_else(|| capture["listings"][0]["query"].as_str())
+                .filter(|q| !q.trim().is_empty() && q.chars().count() <= MAX_WEB_QUERY_LEN)
+                .ok_or_else(|| anyhow::anyhow!(
+                    "{id} needs a nonblank listings[0].query of at most {MAX_WEB_QUERY_LEN} characters for scripted replay"
+                ))?;
+            Some(Script::new(query, options.script_fetch.clone()))
+        };
+        worlds.push((replay, script));
     }
-    let mut hosts: Vec<String> = worlds.iter().flat_map(|w| w.hosts.clone()).collect();
+    let mut hosts: Vec<String> = worlds.iter().flat_map(|(w, _)| w.hosts.clone()).collect();
     hosts.sort();
     hosts.dedup();
     let (state, address, _world_task) = serve_world(Replay::default()).await?;
-    let script = (!options.live).then(|| Script::new("", options.script_fetch.clone()));
     let mut overlay = profile_overlay(&options.profile)?;
     // This replay-only allowance exceeds even 20 turns with 30 web calls each.
     // Each trial still exercises D4 and uses a separate cache, ledger and home.
@@ -967,15 +981,8 @@ pub async fn run(options: &Options, fixtures: &Path) -> anyhow::Result<Value> {
     let mut runs = Vec::new();
     let mut manifest = None;
     let mut first_identity = None;
-    for ((id, capture, _), world) in selected.iter().zip(worlds) {
+    for ((id, _, _), (world, script)) in selected.iter().zip(worlds) {
         *state.replay.lock().unwrap() = world;
-        if let Some(script) = &script {
-            let query = options
-                .script_query
-                .clone()
-                .unwrap_or_else(|| capture["listings"][0]["query"].as_str().unwrap_or("").to_string());
-            *script.query.lock().unwrap() = query;
-        }
         let question = questions
             .get(id)
             .map(|(text, _)| text.clone())
@@ -1124,7 +1131,13 @@ async fn run_one(
     } else {
         reply["reply"].is_string()
     };
-    let replay_complete = status == 200 && completed && quota_refusals == 0 && served.misses.is_empty();
+    // Chat can return 200 after refusing the script's search before dispatch.
+    // A live model can choose not to search. The script always needs a listing.
+    let replay_complete = status == 200
+        && completed
+        && quota_refusals == 0
+        && served.misses.is_empty()
+        && (options.live || served.searches > 0);
     Ok(
         json!({"question":id,"repetition":repetition,"entry":options.entry.label(),"status":status,
         "latency_ms":latency_ms,"reply":reply["reply"],"replies":reply["replies"],"web_tools":tools,
@@ -1548,6 +1561,66 @@ mod tests {
                 Some(64)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn scripted_replay_needs_a_first_query_before_starting_any_trial() {
+        if keys_set() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = replay_options(&dir.path().join("output"), "A");
+        let valid = std::fs::read(options.captures.join("synthetic-example.json")).unwrap();
+        options.captures = dir.path().join("inputs");
+        std::fs::create_dir(&options.captures).unwrap();
+        std::fs::write(options.captures.join("first.json"), &valid).unwrap();
+        options.questions.push("SECOND".into());
+        let mut capture: Value = serde_json::from_slice(&valid).unwrap();
+        capture["question"] = json!("SECOND");
+        for listings in [
+            json!([]),
+            json!([{"results":[]}]),
+            json!([{"query":"  ","results":[]}]),
+            json!([{"query":"q".repeat(MAX_WEB_QUERY_LEN + 1),"results":[]}]),
+        ] {
+            capture["listings"] = listings;
+            std::fs::write(options.captures.join("second.json"), capture.to_string()).unwrap();
+            let error = run(&options, &fixtures()).await.unwrap_err().to_string();
+            assert!(
+                error.contains("SECOND") && error.contains("listings[0].query"),
+                "{error}"
+            );
+            assert!(!options.output.exists());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scripted_replay_distinguishes_a_served_empty_listing_from_a_refused_search() {
+        if keys_set() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = replay_options(&dir.path().join("output"), "A");
+        options.captures = dir.path().join("inputs");
+        std::fs::create_dir(&options.captures).unwrap();
+        let capture = json!({"question":"SYNTHETIC", "synthetic":true,
+            "listings":[{"query":"no matching documents","results":[]}],"documents":[]});
+        std::fs::write(options.captures.join("empty.json"), capture.to_string()).unwrap();
+        let summary = run(&options, &fixtures()).await.unwrap();
+        let record = run_record(&options.output, "A");
+        assert_eq!(record["replay"]["searches_served"], 1);
+        assert_eq!(record["replay"]["pages_served"], 0);
+        assert_eq!(record["replay_complete"], true);
+        assert_eq!(summary["incomplete_runs"], 0);
+
+        options.output = dir.path().join("refused");
+        options.script_query = Some(r#"/web search "unfinished"#.into());
+        let summary = run(&options, &fixtures()).await.unwrap();
+        let record = run_record(&options.output, "A");
+        assert_eq!(record["web_tools"][0]["code"], "WEB_BAD_QUERY");
+        assert_eq!(record["replay"]["searches_served"], 0);
+        assert_eq!(record["replay_complete"], false);
+        assert_eq!(summary["incomplete_runs"], 1);
     }
 
     /// A query the capture lacks gets an empty listing and is reported as a
