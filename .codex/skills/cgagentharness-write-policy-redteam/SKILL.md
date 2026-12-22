@@ -15,7 +15,7 @@ publication intent.
 | Writer gate order, reason, confirm and plan integrity | `tests/real_repo_loop.rs::writer_gates_in_order_and_plan_integrity` and publish cases, `src/agentic/writer.rs` |
 | Fresh policy and kill switch | `tests/write_policy.rs`, `tests/write_kill_switch.rs`, `invariant_guard::writer_kill_switch_is_and_not_or` |
 | Approval binds digest, mode, tree, index, origin and commit | `tests/git_approval.rs`. Include index locks and refused Git extensions. |
-| Approval recovery | `src/agentic/commands.rs`, `tests/real_repo_loop.rs`. A pre-branch failure leaves the run pending. An indeterminate approval with a durable branch commit marks the run failed. |
+| Approval recovery | `src/agentic/commands.rs`, `tests/real_repo_loop.rs`. A pre-branch failure leaves the run pending. An indeterminate approval with a durable branch commit marks the run failed. Approving a killed approve again (`prepare_approve_retry`) fits the shim write budget. |
 | Exact edits, whole-proposal preflight and rollback quarantine | `tests/exact_edits.rs`, `src/agentic/workspace.rs` |
 | Jail, symlinks and .git equivalence | `tests/agentic_foundations.rs`, `src/agentic/workspace.rs`. Cover read and landed-path judgment. |
 | Clone retrieval, protected basenames and planner locality | `tests/real_repo_loop.rs`, `src/agentic/repo_retrieval.rs`. Check cloud tags and remote aliases before cloning or recording a run. |
