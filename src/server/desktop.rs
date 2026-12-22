@@ -48,10 +48,26 @@ fn send(value: Value) -> anyhow::Result<()> {
 pub fn run() -> anyhow::Result<()> {
     // No tracing subscriber: arbitrary config/error fields cannot reach stdout.
     let result = start();
-    if result.is_err() {
-        let _ = send(
-            json!({"error":"startup_failed", "message":"Backend startup failed. Check config.yaml, home permissions and recovery records, then retry."}),
-        );
+    if let Err(error) = &result {
+        // Only trusted field names cross the control pipe, never error text,
+        // values, paths or the error chain.
+        let field = error
+            .downcast_ref::<crate::common::errors::HarnessError>()
+            .filter(|error| error.is("HARNESS_CONFIG_ERROR"))
+            .and_then(|error| error.details.get("field")?.as_str())
+            .filter(|field| {
+                matches!(
+                    *field,
+                    "soul_enabled" | "memory_enabled" | "port" | "selected_model" | "selected_model_config"
+                )
+            });
+        let message = match field {
+            Some(field) => format!(
+                "Backend startup failed. Fix or delete the {field} field in harness.json (a missing field uses its default), then retry."
+            ),
+            None => "Backend startup failed. Check config.yaml, home permissions and recovery records, then retry.".to_owned(),
+        };
+        let _ = send(json!({"error":"startup_failed", "message":message}));
     }
     result
 }

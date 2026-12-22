@@ -8,17 +8,14 @@ This manual is static text bundled with the build and indexed at startup. It is 
 
 ## readme: capability overview
 
-- Web research: Search, permitted reads and crawls, `/web research` with checked quotes, PDF text, and opt-in capture for evaluation. Paid providers have daily caps. Starts: On; one seeded Google rule.
-- Goal loops: Eligible server runs outlive the tab. The last counted turn asks for its best answer. Starts: 200 turns, 200,000 tokens, five failures; local only.
-- Memory: Pinned and uploaded notes, account-private facts. Starts: On; proposals need review.
+- Web research: Search, permitted reads, `/web research` with checked quotes, PDF text, opt-in evaluation capture; paid providers capped daily. Starts: One seeded Google rule.
+- Goal loops: Eligible server runs outlive the tab. Starts: 200 turns, 200,000 tokens, five failures; local.
+- Memory: Pinned and uploaded notes, account-private facts. Starts: Proposals need review.
 - Local chat: Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models. Starts: Ollama on loopback.
-- Browser tasks: `/browse <site> <task>` drives sandboxed Chrome on named sites only, never types passwords, and sends an approved held non-GET/HEAD request once. Starts: On for administrators.
-- Accounts, diagnostics: Administrator, operator and auditor roles, eight sessions per account; token and run history, **Estimate draft**, redacted `/diag` logs. Starts: On; `/diag` admin or auditor.
-- Cloud chat: Optional Grok or Claude; only the new message leaves, redacted. Starts: Needs a key.
-
-## readme: capability overview (part 2)
-
-- Off by default: Reviewed coding in isolated clones (local or cloud planner), MCP tools and gateway, Netconnect, Firecrawl, webhooks; native computer use is a closed… Starts: Configure each.
+- Browser tasks: `/browse <site> <task>` drives sandboxed Chrome on named sites, never types passwords, and sends an approved held write once; read-only jobs never… Starts: Administrators.
+- Accounts, diagnostics: Administrator, operator, auditor roles; eight sessions each; run history, **Estimate draft**, redacted `/diag` logs. Starts: `/diag`: admin or auditor.
+- Cloud chat: Grok or Claude; after consent, only the new message leaves, redacted. Starts: Needs a key.
+- Off by default: Reviewed coding in isolated clones, MCP, Netconnect, Firecrawl, webhooks; native computer use is a closed gate (#996). Starts: Configure each.
 
 ## agents: process and home map
 
@@ -26,15 +23,10 @@ This manual is static text bundled with the build and indexed at startup. It is 
  `web`, `tls` and `mcp-key` are its CLI faces. `agentic <action>`
  (`src/agentic`) runs only as a child the shim spawns, never in-process.
  `netconnect diag` alone dials, through the budgeted `Dialer`.
-- Exit codes: `agentic`/`netconnect` `0` ok, `2` failed, `3` env/config, `4`
- refused (via the shim a non-zero child is HTTP 200 `ok=false`; shim
- failures 400/502/504, disabled-layer banner 409). `serve`, `account`,
- `web`, `tls`, `mcp-key` `1`; hidden `desktop`/`mcp-stdio-worker` `3`;
- `pdf-text-worker` `0` text/`2` refused/`3` environment; `browser`,
- `browser-verify` `0` passed/`2` failed/`3` bad args or config.
+- Exit codes: the troubleshooting table.
 - State: `~/.CGagentHarness` (`CGAGENTHARNESS_HOME`); coding writes stay in
- pipeline clones under `data/agentic/workspaces`. Shipped defaults seed new
- homes only; an existing `config.yaml` is never rewritten.
+ clones under `data/agentic/workspaces`. Defaults seed new homes only; an
+ existing `config.yaml` is never rewritten.
 
 ## invariant: I6 — process isolation between the console and the agentic pipeline
 
@@ -46,7 +38,7 @@ Fresh configuration requires `auth.enabled: true` and `tls.enabled: true`; exist
 
 ## invariant: Public web evidence requires current content permission
 
-Fresh web settings are enabled with one seeded allow rule, `https://www.google.com/*`, so public Google search listings work before any grant; every other content read needs an administrator's grant or, on an administrator's own turn, a listing from that turn's search (`web.search.result_reads`, below), `/web deny` removes the seed like any rule, and a home whose rules are all removed refuses reads (`WEB_ALLOWLIST_EMPTY`). Only an administrator's confirmed switch (`/api/web/mode`, `confirm: true`) selects…
+Fresh homes enable web and seed only `https://www.google.com/*`. Other reads need administrator permission or, on an administrator's own turn, a listing from that turn's search (`web.search.result_reads`). `/web deny` removes the seed. Empty allowlists refuse reads (`WEB_ALLOWLIST_EMPTY`). Only administrators can confirm block-list mode (`/api/web/mode`, `confirm: true`), permitting unblocked public URLs. Named groups always require matching allow rules. Blocks override both modes across HTTP and HTTPS and match…
 
 ## invariant: The browser never supplies a command
 
@@ -106,7 +98,7 @@ A persisted schedule (`$CGAGENTHARNESS_HOME/data/agentic/console-schedules.json`
 
 ## invariant: Inference spend keeps recorded usage separate from prediction
 
-Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL row to `$CGAGENTHARNESS_HOME/logs/spend.jsonl` (or home-relative `logging.spend_file`; absolute values and parent-directory components fall back to `logs/spend.jsonl`) through the existing audit spend sink. Rows store provider, model, source (`chat`/`loop`/`agentic`/`eval`), token counts, optional vendor ticks, and `usage_missing`. They never store prompt/query/content/messages, credentials, or `usd`. Dollars are derived at read time…
+Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL row to `$CGAGENTHARNESS_HOME/logs/spend.jsonl` (or home-relative `logging.spend_file`; absolute values and parent-directory components fall back to `logs/spend.jsonl`) through the existing audit spend sink, one write per row; after a torn record (no trailing newline) the next row starts on its own line. A busy ledger is waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store provider, model, source…
 
 ## invariant: Completion notifications do not grant job or content authority
 
@@ -135,99 +127,84 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 ## console: slash-command quick reference
 
 - `/agent [help]`: Coding commands and approval: workflow
-- `/analytics`: Read session, spend and coding analytics.
-- `/api`, `/api set <KEY> <value>`, `/api clear <KEY>`: Credentials. Unknown means unreadable.
-- `/browse <site> [site ...] <task>`, `/browse cancel`: Administrator browser task on the named sites only, stopped by `cancel`; **Page request details** lists others, and a redirect needs its exact…
-- `/clear`: Clear display, staged reviews and continuation.
+- `/analytics`: Session, spend and coding analytics
+- `/api`, `/api set <KEY> <value>`, `/api clear <KEY>`: Credentials
+- `/browse <site> [site ...] <task>`, `/browse cancel`: Administrator browser task on the named sites only (a redirect needs its exact origin)
+- `/clear`: Clear display, staged reviews and continuation
 - `/connectors`: Connector catalog; activates nothing
-- `/diag [status]`, `/diag audit|spend|unslop|errors [flags]`, `/diag inject|forget`: Read allowlisted logs or stage one excerpt. `--rotated` reads the `.1` generation; aliases `/diagnostics`, `/logs`.
-- `/github`: Read-only agentic GitHub status
+- `/diag [status]`, `/diag audit|spend|unslop|errors [flags]`, `/diag inject|forget`: Read allowlisted logs (`--rotated`: the `.1` generation) or stage one excerpt; aliases `/diagnostics`, `/logs`
+- `/github`: Read-only GitHub status
 - `/goal [--web off|fetch|all] [text]`, `/goal clear`: Inspect, set or clear the saved goal and web mode
-- `/goal stage <branch>`, `/goal task`: Stage the goal for coding or read task status.
-- `/harness`: List retained optimizer runs; starts nothing
+- `/goal stage <branch>`, `/goal task`: Stage the goal for coding, or read task status
+- `/harness`: Retained optimizer runs; starts nothing
+- `/help [topic|search words|all]`: Searchable help; footer items insert their command into an empty composer
 
 ## console: slash-command quick reference (part 2)
 
-- `/help [topic|search words|all]`: Searchable command help: 12 everyday commands, then every family under **More**. Footer items (provider, session, goal, loop) insert their command…
-- `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Goal-driven chat continuation (§7.1); exact `stop` also cancels a streaming chat turn
+- `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Chat continuation; exact `stop` also cancels a streaming turn
 - `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes
 - `/memory <gate> on|off`: Administrator sub-gate override
 - `/memory save|remember <text> :: <reason>`, `consolidate <episode-id...>`, `proposals`, `facts`, `search|retrieve <query>`: Structured facts: memory guide
-- `/model [status]`, `profile`, `list`, `use <name>`: Inspect or select chat model; `use` refuses Ollama cloud tags and aliases (models).
-- `/net status`, `/net devices`, `/net diag`: LAN panel or budgeted diagnostics.
-- `/prompt`: Preview the next local turn's prompt
+- `/model [status]`, `profile`, `list`, `use <name>`: Inspect or select the chat model; `use` refuses Ollama cloud tags
+- `/net status`, `/net devices`, `/net diag`: LAN panel or budgeted diagnostics
+- `/prompt`: Preview the next local prompt
 - `/registry`: Combined skill, tool and connector catalog
-- `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: List, inspect, create, rename or reopen sessions
+- `/session`, `list`, `info`, `new [title]`, `rename <title>`, `unpin`, `use <id>`: Manage sessions
+- `/skill`, `status`, `use <id...>`, `clear`: Session prompt skills
+- `/skill check:<profile>`: Fixed check for a staged coding request
+- `/skills [all|help|<name>]`: List or inspect skills
+- `/soul`, `status`, `on`, `off`, `edit`, `history`, `propose`: Inspect, toggle, edit or propose persona
 
 ## console: slash-command quick reference (part 3)
 
-- `/skill`, `status`, `use <id...>`, `clear`: Inspect, replace or clear the session's prompt skills
-- `/skill check:<profile>`: Select one fixed check for a staged coding request
-- `/skills [all|help|<name>]`: List or inspect skills.
-- `/soul`, `status`, `on`, `off`, `edit`, `history`, `propose`: Inspect, toggle, edit or propose persona
-- `/soul apply <id> <reason>`, `reject <id> <reason>`, `review <id>`: Review a retained proposal, then apply or reject its exact revision
-- `/status`: Runtime status and unlimited-loop warning; details need sign-in, auditors see less
-- `/style`, `/style <name>`, `/style off`: Inspect, select or clear the session style; soul.md is unchanged
+- `/soul apply <id> <reason>`, `reject <id> <reason>`, `review <id>`: Review, apply or reject a proposal's exact revision
+- `/status`: Runtime status, unlimited-loop warning (details need sign-in; auditors see less)
+- `/style`, `/style <name>`, `/style off`: Inspect, select or clear the session style
 - `/tokens`: Current session token tally
-- `/tools [all|help|mcp|<name>]`: Collect tool and capability metadata.
+- `/tools [all|help|mcp|<name>]`: Tool and capability metadata
 - `/users`: Administrator account panel
 - `/web [status|help]`, `on`, `off`: Inspect shared-home rules; administrators toggle web
 - `/web allow`, `deny`, `mode allowlist|denylist`, `block`, `unblock`: Administrator URL policy; denylist needs confirmation
-
-## console: slash-command quick reference (part 4)
-
-- `/web check <URL> [URL ...] [--group name]`: Exact permission diagnostic, with no network request or grant
-- `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group selects permitted-page search
-- `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget`: Read, search or research permitted pages; inspect or cancel owned jobs; select or drop an extract
+- `/web check <URL> [URL ...] [--group name]`: Permission diagnostic; no request or grant
+- `/web search [--count 1..10] [--engine google|pages] [--group name] <query>`: Google listings by default; a group searches permitted pages
+- `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget`: Read, search or research permitted URLs (check redirects in coverage); manage owned jobs and extracts
 
 ## api: registered routes
 
-- GET `/`, `/static/{name}`, `/preview/html`: Console, assets, preview
-- GET `/api/status`, `/api/tools`, `/api/registry`: Status, wiring, catalog
-- GET `/api/netconnect`, `/api/netconnect/diag`: LAN panel, probe
+- GET `/`, `/static/{name}`, `/preview/html`, `/api/status`, `/api/tools`, `/api/registry`: Console, assets, preview, status, wiring, catalog
+- GET `/api/netconnect`, `/api/netconnect/diag`, `/api/harness/runs`, `/api/analytics/summary`: LAN panel and probe, optimizer runs, analytics
 - GET `/api/audit`, `/api/diag`, `/api/diag/read`: Audit, allowlisted logs
 - POST `/api/diag/inject`, `/api/diag/forget`: Stage/drop excerpt
-- GET `/api/harness/runs`, `/api/analytics/summary`: Optimizer runs, analytics
 - POST `/api/config/reload`: Admin limit reload
 - GET `/api/auth/setup-status`, `/api/auth/whoami`: Setup-code state, identity
 - POST `/api/auth/login`, `/api/auth/logout`, `/api/auth/password`: Sign in, revoke, password
-- GET, POST `/api/auth/users`: Admin list/create
+- GET, POST `/api/auth/users`, `/api/keys`: Admin users, managed keys
 - DELETE `/api/auth/users/{username}`: Admin delete
 - POST `/api/auth/users/{username}/disabled`, `/api/auth/users/{username}/password`, `/api/auth/users/{username}/role`: Admin changes
-- GET, POST `/api/keys`: Admin managed keys
-- POST `/api/chat`, `/api/chat/cancel`: Turn (JSON/SSE), cancel
-- POST `/api/chat/fetch-confirm`: Decide composed fetch
-- POST `/api/chat/attachments`: Upload
-- GET, POST `/api/notes-corpus`: List/ingest notes
+- POST `/api/chat`, `/api/chat/cancel`, `/api/chat/fetch-confirm`, `/api/chat/attachments`: Turn (JSON/SSE), cancel, composed-fetch decision, upload
+- GET, POST `/api/notes-corpus`, `/api/sessions`: List/ingest notes, list/create sessions
 
 ## api: registered routes (part 2)
 
 - DELETE `/api/notes-corpus/{id}`: Delete note
 - POST `/api/loop/start`, `/api/loop/stop`: Start/stop run
 - GET `/api/loop/status`, `/api/loop/events/{run_id}`: Status, SSE
-- POST `/api/model`: Admin selection
+- POST `/api/model`, `/api/ollama/pull`, `/api/ollama/pull/cancel`: Admin selection, pull/abort
 - GET `/api/ollama/inventory`, `/api/ollama/profile`: Admin tags, profile
-- POST `/api/ollama/pull`, `/api/ollama/pull/cancel`: Admin pull/abort
-- POST `/api/prompt/preview`, `/api/slash/parse`: Preview, parse
-- GET `/api/spend/summary`: Spend summary
-- POST `/api/spend/predict`: Draft estimate
-- GET, POST `/api/sessions`: List/create
-- GET `/api/sessions/legacy`: Admin unassigned list
+- POST `/api/prompt/preview`, `/api/slash/parse`, `/api/spend/predict`: Preview, parse, draft estimate
+- GET `/api/spend/summary`, `/api/sessions/legacy`: Spend summary, admin unassigned sessions
 - POST `/api/sessions/search`, `/api/sessions/clear`: Search/clear
 - GET `/api/sessions/{session_id}`, `/api/sessions/{session_id}/export`: Session, Markdown
-- POST `/api/sessions/{session_id}/adopt`, `/api/sessions/{session_id}/rename`: Admin adoption, rename
-- POST `/api/sessions/{session_id}/goal`, `/api/sessions/{session_id}/prompt-history`: Goal, composer recall
+- POST `/api/sessions/{session_id}/adopt`, `/api/sessions/{session_id}/rename`, `/api/sessions/{session_id}/goal`, `/api/sessions/{session_id}/prompt-history`: Admin adoption, rename, goal, composer recall
 - GET, POST `/api/sessions/{session_id}/goal-stage`, `/api/sessions/{session_id}/skills`, `/api/sessions/{session_id}/structured-facts`: Stage, skills, fact selection
+- DELETE `/api/sessions/{session_id}/attachment-pins`: Clear pins
 
 ## api: registered routes (part 3)
 
-- DELETE `/api/sessions/{session_id}/attachment-pins`: Clear pins
 - GET, POST `/api/soul`, `/api/soul/document`, `/api/style`: Admin persona (operators read the document), style
-- POST `/api/soul/proposals`: Propose
-- GET, POST `/api/soul/proposals/{id}`: Admin review/decide
+- POST `/api/soul/proposals`, `/api/skills/check`: Propose, describe check
+- GET, POST `/api/soul/proposals/{id}`, `/api/memory`: Admin review/decide, pins status/toggle
 - GET `/api/skills`: Skills
-- POST `/api/skills/check`: Describe check
-- GET, POST `/api/memory`: Admin pins status/toggle
 - POST `/api/memory/add`, `/api/memory/forget`, `/api/memory/clear`: Admin pin edits
 - GET `/api/structured-memory`, `/api/structured-memory/search`, `/api/structured-memory/export`: Gates, FTS, export
 - GET, POST `/api/structured-memory/facts`, `/api/structured-memory/proposals`, `/api/structured-memory/consolidation`: List; add, propose, start
@@ -237,82 +214,84 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 
 ## api: registered routes (part 4)
 
-- POST `/api/structured-memory/episodes/{id}/summary`, `/api/structured-memory/episodes/{id}/delete`, `/api/structured-memory/episodes/purge`, `/api/structured-memory/purge`: Confirmed edits
-- POST `/api/structured-memory/consolidation/{id}/cancel`: Cancel run
-- GET, POST `/api/web`: Status, admin toggle
+- POST `/api/structured-memory/episodes/{id}/summary`, `/api/structured-memory/episodes/{id}/delete`, `/api/structured-memory/episodes/purge`, `/api/structured-memory/purge`, `/api/structured-memory/consolidation/{id}/cancel`: Confirmed edits, cancel run
+- GET, POST `/api/web`, `/api/web/research/jobs`: Status, admin toggle; list/start detached research
 - POST `/api/web/allow`, `/api/web/deny`, `/api/web/mode`, `/api/web/block`, `/api/web/unblock`: Admin URL policy
-- POST `/api/web/check`, `/api/web/fetch`, `/api/web/search`: Check, read, search
+- POST `/api/web/check`, `/api/web/fetch`, `/api/web/search`, `/api/web/inject`, `/api/web/forget`: Check, read, search, stage/drop extract
 - POST `/api/web/research`, `/api/web/research/cancel`: Research (`engine: "provider"` for provider discovery), cancel
-- GET, POST `/api/web/research/jobs`: List/start detached research
 - GET `/api/web/research/jobs/{job_id}`: Job
-- POST `/api/web/inject`, `/api/web/forget`: Stage/drop extract
 - POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins, read_only?}`
 - GET `/api/browser/jobs/{job_id}`: Admin report, pending request
 - POST `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny`: Admin stop/deny
 - POST `/api/browser/jobs/{job_id}/approve`: Admin one-shot `{request, sha256, confirm, reason}`
+- GET `/api/mcp`: Declared capabilities
 
 ## api: registered routes (part 5)
 
-- GET `/api/mcp`: Declared capabilities
 - POST `/api/mcp/call`: Confirmed tool call
-- GET `/api/github/status`, `/api/agent/checks`: Git posture, checks
+- GET `/api/github/status`, `/api/agent/checks`, `/api/notifications`: Git posture, checks, delivery metadata
 - POST `/api/agent/run`: Synchronous run
 - GET, POST `/api/agent/jobs`, `/api/agent/schedules`: List/start
-- GET `/api/agent/jobs/{job_id}`, `/api/agent/schedules/{schedule_id}`: Status
+- GET `/api/agent/jobs/{job_id}`, `/api/agent/schedules/{schedule_id}`, `/api/agent/runs`, `/api/agent/runs/{run_id}`: Status, runs, diff
 - POST `/api/agent/jobs/{job_id}/cancel`, `/api/agent/schedules/{schedule_id}/cancel`, `/api/agent/schedules/preview`: Cancel, preview
-- GET `/api/agent/runs`, `/api/agent/runs/{run_id}`: Runs, diff
 - POST `/api/agent/runs/{run_id}/decision`, `/api/agent/runs/{run_id}/push`, `/api/agent/runs/{run_id}/publish`, `/api/agent/runs/{run_id}/discard`: Decide, push, draft, discard
-- GET `/api/notifications`: Delivery metadata
 - POST `/api/notifications/{delivery_id}/replay`: Admin replay
 
 ## troubleshooting: symptom to fix
 
-- `tag_missing` or unexpected fallback → Compare `/model` with Models; restart to reevaluate fallback.
+- `agentic` or `netconnect` exit code → `0` ok, `2` failed, `3` env/config, `4` refused; through the shim a non-zero child is HTTP 200 `ok=false`.
+- Shim HTTP 400, 502, 504 or 409 → 400/502/504 are shim failures; 409 is the disabled-layer banner.
+- CLI or hidden child exit code → `serve`, `account`, `web`, `tls`, `mcp-key`: `1`. `desktop`, `mcp-stdio-worker`: `3`. `pdf-text-worker`: `0` text, `2` refused, `3` environment.
+- `browser` or `browser-verify` exit code → `0` passed, `2` failed, `3` bad args or config.
+- `tag_missing`, unexpected fallback → Compare `/model` with Models; restart re-evaluates fallback.
 - `CHAT_OTHER_ACCOUNT` → Wait.
-- `HARNESS_LLM_ERROR` → Check `/model profile` and `chat_model_call` audit (`finish_reason`, `tools_offered`).
-- `/loop` appears stuck → Check `/api/loop/status`; `/loop stop` if needed (loop limits).
-- `/browse` cannot find Playwright → Prepare browser use: `npm ci` in a clone, `cgagentharness browser prepare` in the app.
-- `BROWSER_AUTH_REQUIRED` or `BROWSER_ORIGIN_BLOCKED` → Sign in as an administrator with accounts on; check `/web status`. Private origins refuse.
-- `AUTH_REQUIRED` or login refused → Sign in again (account caps).
-- `AUTH_LIMIT` → Check both inventories first.
-- `WEB_SEARCH_COOLDOWN` → Read the provider code and cooldown (provider selection).
-- `WEB_UNITS_UNAVAILABLE` or `WEB_SEARCH_DAILY_CAP` → Inspect provider and ledger metadata; a failed daily dispatch can use an eligible fallback.
-- Home lock or occupied port → Quit the owner, or use another home and port.
-- App waits at startup → Check macOS prompts; retry from the complete Applications bundle.
+- `HARNESS_LLM_ERROR` → `/model profile`; `chat_model_call` audit (`finish_reason`, `tools_offered`).
+- `/loop` seems stuck → `/api/loop/status`, then `/loop stop` (limits).
+- `/browse` cannot find Playwright → Prepare it: `npm ci` in a clone, `cgagentharness browser prepare` for the app.
+- `BROWSER_AUTH_REQUIRED`, `BROWSER_ORIGIN_BLOCKED` → Enable accounts, sign in as administrator; check `/web status`.
+- `AUTH_REQUIRED`, login refused → Sign in (account caps).
 
 ## troubleshooting: symptom to fix (part 2)
 
-- Config changes have no effect → Check Setup and reloadable limits; closing the window keeps the backend running.
-- No memory suggestions → Read **Suggestion activity** and `/api/structured-memory` (memory).
-- A persona or skill is missing from chat → Check `/soul status`, `/skill status` and `/prompt`.
-- Coding check refuses before inference → See Cargo verification and execution boundary.
-- Coding write refuses → Check policy and kill switch.
-- Spend is partial → Keep the ledger; check coverage.
-- Webhook missing or duplicated → Check **Job webhooks** and the delivery audit; deduplicate by `delivery_id`.
-- `stdio MCP child closed` → Reproduce in a controlled environment (stdio diagnostics).
-- Cloud TLS fails behind enterprise inspection → Check the OS roots (TLS trust).
-- `DIAG_DISABLED` → Set literal true and restart.
-- `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since` or `--last`.
-- `DIAG_REFUSED` → Use an administrator or auditor.
+- `AUTH_LIMIT` → Check both inventories.
+- `WEB_SEARCH_COOLDOWN` → Provider code and cooldown (providers).
+- `WEB_UNITS_UNAVAILABLE`, `WEB_SEARCH_DAILY_CAP` → Inspect provider and ledger metadata; eligible fallbacks may serve.
+- Home lock or port taken → Quit it, or use another home and port.
+- App waits at startup → Answer macOS prompts; run the whole bundle from Applications.
+- Config change ignored → Check Setup and reloadable limits; a closed window leaves the backend up.
+- No memory suggestions → **Suggestion activity**, `/api/structured-memory` (memory).
+- Persona or skill missing from chat → `/soul status`, `/skill status`, `/prompt`.
+- Coding check refuses before inference → Cargo verification, execution boundary.
+- Coding write refuses → Policy, kill switch.
+- Spend is partial → Keep it; read coverage.
+- Webhook missing or doubled → Check **Job webhooks** and delivery audit; deduplicate by `delivery_id`.
+- `stdio MCP child closed` → Reproduce it (stdio diagnostics).
+- Cloud TLS fails behind inspection → Check OS roots (TLS trust).
+- `DIAG_DISABLED` → Set literal true; restart.
+
+## troubleshooting: symptom to fix (part 3)
+
+- `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since`, `--last`.
+- `DIAG_REFUSED` → Use administrator or auditor.
 - `DIAG_SURFACE_FORBIDDEN` → Use local chat, or `/diag forget`.
 
 ## mcp: external client and private memory gateway
 
-Outbound `mcp.enabled` and inbound `mcp.server.enabled` are independent and ship off. `/loop` receives no MCP tools.
-Outbound client capabilities: Calls require an authenticated operator or administrator, declared namespaced tool, broker grant, CSRF and `confirm: true`. Stdio with empty write roots and `network: deny` is read-only. Other servers, including all SSE, are privileged and admin-only unless that server has `operator_allowed: true`. `/tools mcp` and `GET /api/mcp` inspect authority without…
-Migrate a stdio declaration: Declare all capabilities in private `config.yaml` and restart; missing or malformed declarations refuse startup.
-Lifecycle choices: Strict limits are 8–128 processes and 64–4096 MiB. Missing protections fail closed (lifecycle).
+Outbound `mcp.enabled` and inbound `mcp.server.enabled` are independent; both ship off. `/loop` gets no MCP tools.
+Outbound client capabilities: A call needs an operator or administrator, declared namespaced tool, broker grant, CSRF and `confirm: true`. Stdio with empty write roots and `network: deny` is read-only; others (all SSE) are admin-only unless `operator_allowed: true`. `/tools mcp` and `GET /api/mcp` inspect authority without launching.
+Migrate a stdio declaration: Declare capabilities in private `config.yaml`, then restart; a bad or missing declaration refuses startup.
+Lifecycle choices: Strict `limits`: 8–128 processes, 64–4096 MiB. Missing protections fail closed (lifecycle).
+Inspect and troubleshoot: `MCP_HOME_REFUSED`: a grant overlaps the home. `HARD_SANDBOX_UNAVAILABLE`, `MCP_CONTAINMENT_UNAVAILABLE`: OS protections missing. `MCP_TIMEOUT`: deadline passed (`mcp.timeout_sec`; `mcp.max_result_bytes` caps each newline-delimited response). `MCP_ROLE_REFUSED` names the server, not its arguments. SSE uses the 2024-11-05 HTTP+SSE transport, pinned DNS,…
 
 ## mcp: external client and private memory gateway (part 2)
 
-Inspect and troubleshoot: `MCP_HOME_REFUSED` means a grant overlaps the home. `HARD_SANDBOX_UNAVAILABLE` and `MCP_CONTAINMENT_UNAVAILABLE` mean required OS protections are missing. Invocation deadlines report `MCP_TIMEOUT`. `mcp.timeout_sec` and `mcp.max_result_bytes` bound call time and newline-delimited response size. `MCP_ROLE_REFUSED` names the denied server, not its arguments.…
-Private read-only memory gateway: The inbound listener shares the structured store and serves only selected `memory_list_facts`, `memory_get_fact` and `memory_search` tools under `memory:read` scope. Search is bounded literal substring over active facts.
-Deliberate local activation: 1. Stop the backend. On Unix require an owner-private 0700 home. 2. Enable `structured_memory.enabled` and `mcp.server.enabled`. Set a literal loopback host, port (default 8791) and exact `mcp.server.tools` list. 3. Use `cgagentharness mcp-key create --owner <owner-id> --label <label> --confirm --reason <reason>`. Use a stable account ID, or `local` when…
+Private read-only memory gateway: The inbound listener shares the structured store and serves only the selected `memory_list_facts`, `memory_get_fact` and `memory_search` tools under `memory:read` scope; search is a bounded literal substring over active facts.
+Deliberate local activation: 1. Stop the backend. On Unix the home must be 0700. 2. Enable `structured_memory.enabled` and `mcp.server.enabled`; set a literal loopback host, port (default 8791) and exact `mcp.server.tools`. 3. `cgagentharness mcp-key create --owner <owner-id> --label <label> --confirm --reason <reason>`, with a stable account ID (`local` without auth). The owner must…
+Keys, isolation and revocation: `mcp_keys.sqlite3` holds only secret hashes, beside an initialization marker. `mcp-key list` shows metadata; `mcp-key revoke <id> --confirm --reason <reason>` revokes. Disabling, deleting or demoting the owner to auditor disables their keys; promotion restores none. Owner binding is fixed. Each query rechecks scope and owner (a running read may finish);…
 
 ## mcp: external client and private memory gateway (part 3)
 
-Keys, isolation and revocation: `mcp_keys.sqlite3` stores only secret hashes, beside an initialization marker. `mcp-key list` returns metadata. Revoke using `mcp-key revoke <id> --confirm --reason <reason>`. Disablement, deletion or demotion to auditor disables owner keys. Owner binding cannot be reassigned. Each query rechecks scope and owner; a read already executing may finish.…
-Bounds and failures: `mcp.server` in shipped configuration bounds request, response, rate, concurrency and deadline. Body size applies during streaming. Oversized results fail whole. Audit contains key IDs, tool names and coarse outcomes. The separate listener is plain HTTP on loopback with no remote mode.
+Bounds and failures: `mcp.server` in shipped configuration bounds request, response, rate, concurrency and deadline; body size counts while streaming; oversized results fail whole. Audit holds key IDs, tool names and coarse outcomes. Loopback plain HTTP only; no remote mode.
 
 ## config: sections and keys (values omitted)
 
@@ -364,6 +343,7 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
 ## config: sections and keys (values omitted) (part 4)
 
 - web.fetch_provenance: restart-only; a missing key is also on; false reads as before
+  - web.follow_permitted_redirects: restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs
   - web.response_bytes: 1024–1048576; compressed bodies refused. Shipped 262144 until 2026-11-10: uncompressed, many documentation…
   - web.pdf_response_bytes: 1024–15728640; an application/pdf body (text layer read locally). A budgeted run reads at most what…
   - web.request_seconds: 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops…
@@ -374,11 +354,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - web.run_bytes: 1024–8388608 per run; shipped 2097152 until 2026-11-10 (two full responses at the new response_bytes)
   - web.run_seconds: 1–180
   - web.per_site_pages: 1–20
-  - web.pace_ms: 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
 
 ## config: sections and keys (values omitted) (part 5)
 
-- web.search_cooldown_public_sec: 60–3600 after public Google WEB_GOOGLE_CHALLENGE or WEB_GOOGLE_BLOCKED
+- web.pace_ms: 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
+  - web.search_cooldown_public_sec: 60–3600 after public Google WEB_GOOGLE_CHALLENGE or WEB_GOOGLE_BLOCKED
   - web.search_cooldown_quota_sec: 0–3600 after SerpAPI or Tavily WEB_SEARCH_QUOTA; 0 waits for the next clock hour (SerpAPI's hourly cap)
   - web.cache_pages: 1–256; derived cache, oldest documents evicted
   - web.cache_bytes: 1048576–33554432 serialized cache bytes
@@ -389,11 +369,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - web.total_tokens: 2048–128000, held at 32000 unless auto_tune measured a larger window; sized for a verified 32768-token window
   - web.research_seconds: 10–3600 discovery and planning deadline
   - web.synthesis_seconds: 10–3600 answer deadline, started after discovery; missing keys use 300
-  - web.run_limits: #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
 
 ## config: sections and keys (values omitted) (part 6)
 
-- web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it…
+- web.run_limits: #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
+  - web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it…
   - web.typed_selection: flag_is_true; restart-only. #772 trial: listings carry candidate ids, and web_select reads, skips or reports…
   - web.stale_seconds: 60–31536000; fetch age, not publication-date verification
   - web.search
@@ -409,11 +389,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
 - notifications: Completion webhooks are explicit operator configuration and restart-only.
   - notifications.enabled
   - notifications.schema_version
-  - notifications.destinations: max 8: explicit id, owner, enabled, url, events, use_bearer, rate_per_minute
 
 ## config: sections and keys (values omitted) (part 7)
 
-- notifications.webhook_url: legacy global URL must be migrated explicitly; never invent an owner
+- notifications.destinations: max 8: explicit id, owner, enabled, url, events, use_bearer, rate_per_minute
+  - notifications.webhook_url: legacy global URL must be migrated explicitly; never invent an owner
   - notifications.private_url_allowlist: exact URLs only; loopback/RFC1918/ULA require this grant
   - notifications.queue_capacity: 1–512 retained deliveries; pressure evicts terminal rows before refusing pending work
   - notifications.batch_size: 1–32 metadata events per POST

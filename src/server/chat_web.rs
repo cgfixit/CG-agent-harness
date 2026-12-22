@@ -47,7 +47,7 @@ pub(super) fn offered_tool_tokens(mode: super::sessions::GoalWebMode, typed_sele
 pub fn tools() -> Vec<Value> {
     vec![
         json!({"type":"function","function":{"name":"web_search","description":"Search the configured provider chain for ranked links, snippets and available metadata. Listings are not page reads. Resolve references using conversation context; write one focused query with the relevant entities and constraints. Start with five results. Search again only for a specific unresolved gap; a listing's showing_results_for (the query Google ran instead) or related_queries can shape that search. A WEB_SEARCH_COOLDOWN or WEB_SEARCH_PACED reply means do not call web_search again this turn. Do not send credentials or private conversation text.","parameters":{"type":"object","properties":{"query":{"type":"string","maxLength":200},"count":{"type":"integer","minimum":1,"maximum":10}},"required":["query"],"additionalProperties":false}}}),
-        json!({"type":"function","function":{"name":"web_fetch","description":"Read an exact permitted public URL and return passages relevant to query. Give the active subquestion in query. Omit refresh to reuse fresh evidence already read for this goal; other reads default fresh. false allows currently permitted cache within web.stale_seconds. Use true for current facts or an explicit fresh read; a second true for the same URL in one turn reuses that turn's read. Never grants permission or follows redirects.","parameters":{"type":"object","properties":{"url":{"type":"string","maxLength":2048},"query":{"type":"string","maxLength":200},"refresh":{"type":"boolean"}},"required":["url"],"additionalProperties":false}}}),
+        json!({"type":"function","function":{"name":"web_fetch","description":"Read an exact permitted public URL and return passages relevant to query. Give the active subquestion in query. Omit refresh to reuse fresh evidence for this goal. Other reads default fresh. false allows permitted cache within web.stale_seconds. Use true for current facts or a fresh read, at most once per URL per turn. Redirects require opt-in and exact saved destinations. Use the returned URL for citations and follow-ups. Never grants permission.","parameters":{"type":"object","properties":{"url":{"type":"string","maxLength":2048},"query":{"type":"string","maxLength":200},"refresh":{"type":"boolean"}},"required":["url"],"additionalProperties":false}}}),
     ]
 }
 
@@ -1869,7 +1869,7 @@ async fn run_inner(
             };
             let argv = tool_argv(name, args);
             // The URL or query as asked, for the session's web ledger (`web_ledger`).
-            let target = argv.first().cloned().unwrap_or_default();
+            let mut target = argv.first().cloned().unwrap_or_default();
             let mut call_args = tool_args_record(name, args);
             let mut selected = Vec::new();
             let mut fetched_page = None;
@@ -2016,6 +2016,19 @@ async fn run_inner(
                                     known,
                                     &state.audit,
                                     owner,
+                                    || {
+                                        check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                                        charge_attempt(
+                                            state,
+                                            owner,
+                                            run_id,
+                                            goal,
+                                            "web_fetch",
+                                            &mut turn_spend,
+                                            web,
+                                            loop_turn,
+                                        )
+                                    },
                                 )
                                 .await
                                 .inspect_err(|failure| {
@@ -2025,6 +2038,14 @@ async fn run_inner(
                                     }
                                 })
                                 .map(|(mut result, found, page)| {
+                                    // The ledger, citations and subsequent refreshes refer to
+                                    // the page actually read. Preserve the request in the result.
+                                    if result.get("redirected_from").is_some() {
+                                        target.clone_from(&page.url);
+                                        if refresh {
+                                            refreshed.insert(page.url.clone());
+                                        }
+                                    }
                                     selected = found;
                                     if !loop_turn {
                                         evidence::omit_repeat(&mut result, &mut selected, &passages);

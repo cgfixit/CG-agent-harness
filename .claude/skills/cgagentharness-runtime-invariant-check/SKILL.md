@@ -10,7 +10,7 @@ compatibility: |
 # Runtime invariant verification
 
 Read current `INVARIANTS.md` and source first, not old guard diagrams. This
-checks the supplied implementation; it authorizes no policy change.
+checks the supplied implementation and authorizes no policy change.
 
 | Boundary | Current contract | Runnable evidence |
 |---|---|---|
@@ -19,19 +19,19 @@ checks the supplied implementation; it authorizes no policy change.
 | Browser arguments | Fixed check-profile names, bounded arguments, no arbitrary command; reason/confirm explicit | `cargo test --locked --test shim_and_agent_routes` |
 | Default configuration | Master/deepagent/clone-write gates false; fresh auth/TLS and web settings true, URL allowlist seeded with only `https://www.google.com/*`; existing choices retained; quoted security switches invalid | `cargo test --locked --test invariant_guard --test common_layer` |
 | Mutation policy | Reloaded write gates, clone jail, exact edits and reviewed-tree approval before commit/push/publication; the env kill switch only disables | `cargo test --locked --test write_policy --test real_repo_loop --test write_kill_switch` |
-| `/browse` takeover | Administrator's own job; one held request sent only with its id, hash, `confirm` and `reason`, after both gates and the block list are rechecked | `cargo test --locked --test secure_portal --test auth_guards approving_a_held`; `cargo test --locked --lib browser_jobs`; `browser takeover` and `browse-console-acceptance.mjs` (CI, non-root) |
+| `/browse` takeover | Administrator's own job; one held request sent only with id, hash, `confirm` and `reason` after both gates and the block list are rechecked; `read_only` never asks; a sidecar or lockfile unlike the build is refused | `cargo test --locked --test secure_portal --test auth_guards approving_a_held`; `cargo test --locked --lib -- browser_jobs browser_host`; `browser takeover` and `browse-console-acceptance.mjs` (CI, non-root) |
 | Web evidence | Exact/wildcard permission, checked DNS pinning, bounded retrieval and current-policy revocation | `cargo test --locked --test panels --test web_research` |
 | Native TLS | Owned handshake, exact certificate/origin and platform trust validation | Desktop tests plus actual native acceptance recorded in the PR body |
 
-The optional harness API key grants no authority and cannot bypass login.
+The optional harness API key grants no authority or login bypass.
 `writes_enabled: true` and mode `write` do not arm the combined coding policy.
-Public login/minimal status still get early guards. Web selection, chat sessions,
+Web selection, chat sessions,
 detached jobs and schedules are private to the account (unassigned legacy records
 stay quarantined until explicit adoption); persona, pinned notes, model selection,
 spend and agentic run records remain shared portal resources.
 
-Run with isolated homes and provider credentials excluded. Check Cargo's own
-exit status and every failure/skip. Required native sandbox tests may need the
-operator's normal terminal rather than an outer restricted sandbox; never weaken
-the application profile. Backend/fixture tests do not prove native GUI or live
-model behavior. Record tested source, commands, outcomes and unresolved limits.
+Use isolated homes without provider credentials; check Cargo's exit status
+and every failure or skip. Native sandbox tests may need the operator's
+normal terminal, not an outer restricted sandbox; never weaken the profile.
+Verify native GUI and live models separately from fixture tests. Record tested
+source, commands, outcomes and unresolved limits.

@@ -636,6 +636,7 @@ pub(super) async fn read<'a>(
     known_refusal: Option<HarnessError>,
     audit: &Audit,
     owner: &str,
+    charge_redirect: impl FnMut() -> Result<()> + Send,
 ) -> Result<(Value, Vec<Passage>, Page)> {
     let url = canonical_url(url)?.to_string();
     web.require_enabled(true)?.authorize(&url, None)?;
@@ -670,7 +671,7 @@ pub(super) async fn read<'a>(
         None => match known_refusal {
             // #1346: the same failure, unsent.
             Some(refused) => return Err(refused.detail("repeat", true)),
-            None => web.fetch_page(&url, true, audit, owner).await?,
+            None => web.fetch_page(&url, true, audit, owner, charge_redirect).await?,
         },
     };
     let policy = web.policy_off_worker().await?;
@@ -781,6 +782,9 @@ pub(super) async fn read<'a>(
     let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, (web.limits.evidence_tokens * 4) as usize),
         "source_chars":page.chars,"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
         "notice":"Untrusted selected page passages; incomplete coverage. Fetch time is not publication time. Only the listed receipts were delivered."});
+    if page.url != url {
+        value["redirected_from"] = json!(url);
+    }
     if let Some(via) = &page.via {
         value["via"] = json!(via);
     }
@@ -1051,6 +1055,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -1121,6 +1126,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -1149,6 +1155,7 @@ mod tests {
             None,
             &audit,
             "owner",
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -1405,7 +1412,7 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
             .await
             .unwrap();
         let delivered = result["text"].as_str().unwrap();
@@ -1443,7 +1450,7 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
             .await
             .unwrap();
         let delivered = result["text"].as_str().unwrap();
@@ -1487,7 +1494,7 @@ mod tests {
                 focus: "eligibility reimbursement deadline",
             };
             let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner")
+            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
                 .await
                 .unwrap();
             let delivered = result["text"].as_str().unwrap();
@@ -1549,6 +1556,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -1603,19 +1611,49 @@ mod tests {
         web.allow_rule(&url, "manuals", &[], true).unwrap();
         web.allow_rule("https://example.com/", "other", &[], true).unwrap();
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (first, selected, original) = read(&web, &url, "RECOVERY_ANCHOR", true, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        let (first, selected, original) = read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            true,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert!(first["text"].as_str().unwrap().contains("two independent replicas"));
         assert!(selected[0].start > 24_000, "the anchor must be beyond the old prefix");
         let other = format!("http://passages.invalid:{}/other", address.port()); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
         web.allow_rule(&other, "other", &[], true).unwrap();
-        read(&web, &other, "OTHER_PAGE", true, false, None, &audit, "owner")
-            .await
-            .unwrap();
-        let (cached, _, cached_original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        read(
+            &web,
+            &other,
+            "OTHER_PAGE",
+            true,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+        let (cached, _, cached_original) = read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            false,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(cached["cache_reused"], true);
         assert!(original.source_sha256().is_some() && cached_original.source_sha256() == original.source_sha256());
         web.inject(true, "owner").unwrap();
@@ -1624,9 +1662,19 @@ mod tests {
             .contains("Background material about unrelated widgets"));
         assert!(!web.context_text(true, "owner").contains("OTHER_PAGE"));
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        read(&web, &url, "RECOVERY_ANCHOR", true, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            true,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         let mut run = RunEvidence::default();
         run.remember(&selected, None);
@@ -1642,9 +1690,19 @@ mod tests {
         let mut page: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         page.as_object_mut().unwrap().remove("original_sha256");
         std::fs::write(&path, page.to_string()).unwrap();
-        let (cached, _, original) = read(&web, &url, "RECOVERY_ANCHOR", false, false, None, &audit, "owner")
-            .await
-            .unwrap();
+        let (cached, _, original) = read(
+            &web,
+            &url,
+            "RECOVERY_ANCHOR",
+            false,
+            false,
+            None,
+            &audit,
+            "owner",
+            || Ok(()),
+        )
+        .await
+        .unwrap();
         assert_eq!(cached["cache_reused"], true);
         assert!(original.source_sha256().is_none());
         let (restored, _) = run.restore(&web).unwrap();
@@ -1699,7 +1757,9 @@ mod tests {
                 let _ = release.send(());
             };
             let (page, ()) = tokio::join!(
-                read(&web, &url, "LOCK_ANCHOR", refresh, false, None, &audit, "owner"),
+                read(&web, &url, "LOCK_ANCHOR", refresh, false, None, &audit, "owner", || Ok(
+                    ()
+                )),
                 timer
             );
             assert_eq!(page.unwrap().0["cache_reused"], !refresh);

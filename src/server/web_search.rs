@@ -58,6 +58,71 @@ pub(crate) fn research_request_timeout_sec(research_seconds: u64, synthesis_seco
     spanned + 10
 }
 
+/// The caller owns the run's read budget and any per-site pacing. Absent
+/// from discovery, research, searches, and every non-page HTTP client.
+pub(super) type ReserveHop<'a> = dyn FnMut(&url::Url) -> Result<Option<tokio::time::Instant>> + Send + 'a;
+
+/// A returned time defers the reservation. Recheck the deadline and stamp
+/// the actual wake-up time so scheduler delays cannot shorten the next gap.
+pub(super) async fn reserve_request(url: &url::Url, reserve: &mut ReserveHop<'_>) -> Result<()> {
+    while let Some(ready) = reserve(url)? {
+        tokio::time::sleep_until(ready).await;
+    }
+    Ok(())
+}
+
+pub(super) struct RedirectGate<'a> {
+    pub audit: &'a Audit,
+    pub reserve: &'a mut ReserveHop<'a>,
+    pub followed: bool,
+}
+
+/// Apply the same response-header bound to each GET, before using any field.
+async fn send_bounded(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    let response = request
+        .send()
+        .await
+        .map_err(|_| error("WEB_FETCH_FAILED", "fetch failed"))?;
+    if response
+        .headers()
+        .iter()
+        .map(|(k, v)| k.as_str().len() + v.len())
+        .sum::<usize>()
+        > 16_384
+    {
+        return Err(error("WEB_HEADERS_TOO_LARGE", "response headers exceed limit"));
+    }
+    Ok(response)
+}
+
+fn redirect_refused() -> HarnessError {
+    error("WEB_REDIRECT_REFUSED", "redirect refused")
+}
+
+// The public Veeam /kb shortcut takes three HTTPS redirects. Keep a hard
+// ceiling even when a sequence of individually permitted URLs never repeats.
+const MAX_PAGE_REDIRECTS: usize = 3;
+
+fn next_redirect(
+    policy: &Policy,
+    from: &url::Url,
+    group: Option<&str>,
+    headers: &reqwest::header::HeaderMap,
+    previous: &[url::Url],
+) -> Result<url::Url> {
+    if previous.len() >= MAX_PAGE_REDIRECTS {
+        return Err(redirect_refused());
+    }
+    let mut locations = headers.get_all(reqwest::header::LOCATION).iter();
+    locations
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .filter(|_| locations.next().is_none())
+        .and_then(|location| policy.redirect_target(from, location, group))
+        .filter(|to| !previous.contains(to))
+        .ok_or_else(redirect_refused)
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Limits {
     pub response_bytes: usize,
@@ -104,10 +169,19 @@ pub struct Limits {
     pub tool_offer: super::web_select::ToolOffer,
     /// `web.typed_selection` (#772; literal true, restart-only): ships off.
     pub typed_selection: bool,
+    /// Restart-only. Only direct fetches can opt into independent redirect GETs.
+    pub follow_permitted_redirects: bool,
 }
 
 impl Limits {
     pub fn load(cfg: &AppConfig) -> Result<Self> {
+        if cfg.get("web.follow_permitted_redirects").is_some()
+            && cfg.bool_opt("web.follow_permitted_redirects").is_none()
+        {
+            return Err(HarnessError::config(
+                "web.follow_permitted_redirects must be a literal YAML boolean",
+            ));
+        }
         let bound =
             |name: &str, default: u64, min: u64, max: u64| cfg.u64_in(&format!("web.{name}"), default, min..=max);
         Ok(Self {
@@ -152,6 +226,7 @@ impl Limits {
                 Some(_) => return Err(HarnessError::config("web.tool_offer must be always or when_asked")),
             },
             typed_selection: cfg.flag_is_true("web.typed_selection"),
+            follow_permitted_redirects: cfg.flag_is_true("web.follow_permitted_redirects"),
             goal_web_default: match cfg.get("web.goal_web_default") {
                 None => super::sessions::GoalWebMode::All,
                 Some(serde_yaml_ng::Value::String(s)) => s
@@ -1347,17 +1422,9 @@ impl WebTool {
         cached: Option<&Page>,
         pdf_cap: usize,
     ) -> Result<Page> {
-        self.get_raw(raw, group, cached, pdf_cap).await.map(|(page, _)| page)
-    }
-
-    pub(super) async fn get_raw(
-        &self,
-        raw: &str,
-        group: Option<&str>,
-        cached: Option<&Page>,
-        pdf_cap: usize,
-    ) -> Result<(Page, String)> {
-        self.get_raw_paced(raw, group, cached, None, pdf_cap).await
+        self.get_raw_paced(raw, group, cached, None, pdf_cap)
+            .await
+            .map(|(page, _)| page)
     }
 
     /// The PDF body limit for one read: `web.pdf_response_bytes`, or less when
@@ -1381,6 +1448,18 @@ impl WebTool {
         cached: Option<&Page>,
         pace: Option<(u64, tokio::time::Instant, &Audit)>,
         pdf_cap: usize,
+    ) -> Result<(Page, String)> {
+        self.get_raw(raw, group, cached, pace, pdf_cap, None).await
+    }
+
+    pub(super) async fn get_raw(
+        &self,
+        raw: &str,
+        group: Option<&str>,
+        cached: Option<&Page>,
+        pace: Option<(u64, tokio::time::Instant, &Audit)>,
+        pdf_cap: usize,
+        mut redirect: Option<&mut RedirectGate<'_>>,
     ) -> Result<(Page, String)> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(self.limits.request_seconds);
         let transferred = AtomicUsize::new(0);
@@ -1436,20 +1515,34 @@ impl WebTool {
                     "gap_ms":last.map(|at| (sent - at).as_millis() as u64)}));
             }
             self.check_enabled()?;
-            let mut response = request
-                .send()
-                .await
-                .map_err(|_| error("WEB_FETCH_FAILED", "fetch failed"))?;
-            let status = response.status();
-            if response
-                .headers()
-                .iter()
-                .map(|(k, v)| k.as_str().len() + v.len())
-                .sum::<usize>()
-                > 16_384
-            {
-                return Err(error("WEB_HEADERS_TOO_LARGE", "response headers exceed limit"));
+            let mut response = send_bounded(request).await?;
+            let mut target = target;
+            let mut previous = Vec::new();
+            while matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                let gate = redirect
+                    .as_deref_mut()
+                    .filter(|_| self.limits.follow_permitted_redirects)
+                    .ok_or_else(redirect_refused)?;
+                let to = next_redirect(&current, &target, group, response.headers(), &previous)?;
+                let status = response.status().as_u16();
+                drop(response);
+                // No response body, validators, or credentials cross this boundary.
+                // The original deadline and concurrency permit cover the chain.
+                gate.followed = true;
+                self.check_enabled()?;
+                self.gate_tool("web_fetch", &[to.to_string()], true, gate.audit)?;
+                reserve_request(&to, gate.reserve).await?;
+                self.check_redirect(&policy, &target, &to, group).await?;
+                let client = self.pinned_client(&to).await?;
+                self.check_redirect(&policy, &target, &to, group).await?;
+                previous.push(target);
+                target = to;
+                gate.audit
+                    .log(json!({"event":"web_redirect_sent","status":status,"hop":previous.len()}));
+                response = send_bounded(client.get(target.clone())).await?;
             }
+            let cached = if previous.is_empty() { cached } else { None };
+            let status = response.status();
             let header = |name| {
                 response
                     .headers()
@@ -1466,7 +1559,7 @@ impl WebTool {
                 page
             } else {
                 if status.is_redirection() {
-                    return Err(error("WEB_REDIRECT_REFUSED", "redirect refused"));
+                    return Err(redirect_refused());
                 }
                 if !status.is_success() {
                     // `status` tells a server's answer from a connection that never produced one.
@@ -1593,6 +1686,17 @@ impl WebTool {
         })
     }
 
+    async fn check_redirect(&self, prior: &Policy, from: &url::Url, to: &url::Url, group: Option<&str>) -> Result<()> {
+        self.check_enabled()?;
+        let policy = self.policy_off_worker().await?;
+        if policy.revision != prior.revision {
+            return Err(error("WEB_POLICY_CHANGED", "policy changed during request"));
+        }
+        policy.authorize(from.as_str(), group)?;
+        policy.authorize(to.as_str(), group)?;
+        self.check_enabled()
+    }
+
     /// Run web-store work that blocks (the policy lock, cache scans, fsync'd
     /// writes) on the blocking pool, as `provider_key_off_worker` does for the
     /// credential store: a held lock or a slow disk stalls a blocking-pool
@@ -1642,17 +1746,36 @@ impl WebTool {
 
     pub async fn fetch(&self, raw: &str, enabled: bool, audit: &Audit, owner: &str) -> Result<Value> {
         Ok(serde_json::to_value(
-            self.fetch_page(raw, enabled, audit, owner).await?,
+            self.fetch_page(raw, enabled, audit, owner, || Ok(())).await?,
         )?)
     }
 
-    pub(super) async fn fetch_page(&self, raw: &str, enabled: bool, audit: &Audit, owner: &str) -> Result<Page> {
+    pub(super) async fn fetch_page(
+        &self,
+        raw: &str,
+        enabled: bool,
+        audit: &Audit,
+        owner: &str,
+        mut charge: impl FnMut() -> Result<()> + Send,
+    ) -> Result<Page> {
         let policy = self.require_enabled(enabled)?;
         self.gate_tool("web_fetch", &[raw.into()], enabled, audit)?;
         // A content read, like every batch path: the pinned read below also admits
         // an origin's robots.txt, which is discovery's exception and not a grant.
         policy.authorize(raw, None)?;
-        let page = self.get_or_fallback(raw, None, None, audit, None).await?;
+        let page = self
+            .get_or_fallback(
+                raw,
+                None,
+                None,
+                audit,
+                None,
+                Some(&mut |_| {
+                    charge()?;
+                    Ok(None)
+                }),
+            )
+            .await?;
         let owner = owner.to_string();
         // Both writes take the policy lock and end in an fsync, and the cache
         // write scans its directory: off the async workers.
@@ -1694,6 +1817,49 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn permitted_redirects_stop_at_duplicate_locations_loops_and_the_hop_cap() {
+        use reqwest::header::{HeaderMap, LOCATION};
+        let mut policy = Policy::empty();
+        let urls: Vec<_> = (0..5)
+            .map(|n| {
+                let raw = format!("https://example.org/page/{n}");
+                policy.rules.push(Rule::new(&raw, "docs", &[]).unwrap());
+                canonical_url(&raw).unwrap()
+            })
+            .collect();
+        let mut headers = HeaderMap::new();
+        assert!(next_redirect(&policy, &urls[0], None, &headers, &[]).is_err());
+        headers.append(LOCATION, "/page/3".parse().unwrap());
+        assert_eq!(
+            next_redirect(&policy, &urls[2], None, &headers, &urls[..2]).unwrap(),
+            urls[3]
+        );
+        headers.append(LOCATION, "/page/3".parse().unwrap());
+        assert!(next_redirect(&policy, &urls[2], None, &headers, &urls[..2]).is_err());
+        headers.insert(LOCATION, "/page/0".parse().unwrap());
+        assert!(next_redirect(&policy, &urls[1], None, &headers, &urls[..1]).is_err());
+        headers.insert(LOCATION, "/page/4".parse().unwrap());
+        let err = next_redirect(&policy, &urls[3], None, &headers, &urls[..3]).unwrap_err();
+        assert_eq!(err.code, "WEB_REDIRECT_REFUSED");
+    }
+
+    #[test]
+    fn permitted_redirects_require_explicit_literal_true() {
+        let read = |raw: &str| {
+            let cfg = AppConfig::from_str(raw, Path::new("config.yaml")).unwrap();
+            Limits::load(&cfg).map(|limits| limits.follow_permitted_redirects)
+        };
+        assert!(!read("{}").unwrap());
+        assert!(!read(AppConfig::embedded_default()).unwrap());
+        assert!(read("web:\n  follow_permitted_redirects: true").unwrap());
+        for value in ["null", "'true'", "1", "[]", "{}"] {
+            let message = read(&format!("web:\n  follow_permitted_redirects: {value}"))
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("web.follow_permitted_redirects"));
+        }
+    }
 
     /// The parsed policy is reused only while the file's bytes are the same.
     /// A grant, a revocation, an edit in place that keeps the file's length,
