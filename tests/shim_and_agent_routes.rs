@@ -1167,6 +1167,25 @@ async fn cancelling_an_ended_job_changes_and_audits_nothing() {
     );
 }
 
+/// A browser that disconnects drops the handler, but the job it asked to stop
+/// still stops, and that must be on record.
+#[test]
+fn a_job_cancelled_after_its_client_left_is_audited() {
+    use axum::extract::{Path, State};
+    use cgagentharness::server::routes::agent::agent_job_cancel;
+
+    with_one_blocking_thread(async {
+        let model = start_mock_model().await;
+        let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+        let work = tokio::spawn(std::future::pending());
+        s.state.jobs.insert_running("local", HEX32, "real-repo-run", work);
+        hang_up(agent_job_cancel(State(s.state.clone()), None, Path(HEX32.into()))).await;
+        let (_, job) = s.get_json(&format!("/api/agent/jobs/{HEX32}")).await;
+        assert_eq!(job["status"], "cancelled", "{job}");
+        assert_eq!(s.audit_log().matches("agent_job_cancelled").count(), 1);
+    });
+}
+
 #[tokio::test]
 async fn unknown_and_malformed_job_ids_are_rejected() {
     let model = start_mock_model().await;

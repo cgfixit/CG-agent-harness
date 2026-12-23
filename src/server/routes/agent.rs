@@ -776,19 +776,21 @@ pub async fn schedule_create(
         .map_err(|e| ApiError::from_err(StatusCode::BAD_REQUEST, &e))?;
     let request = serde_json::to_value(&body.request)
         .map_err(|_| ApiError::bad_request("INVALID_SCHEDULE_REQUEST", "request could not be stored"))?;
-    // Activation persists the schedule store (fsync) under its mutex.
-    let (activate_state, preview_id) = (state.clone(), body.preview_id.unwrap_or_default());
-    let created = super::structured_memory::off_worker(move || {
-        activate_state
+    // Activation persists the schedule store (fsync) under its mutex. Audited
+    // in the same closure: a client that disconnects drops the handler, not the
+    // schedule.
+    let preview_id = body.preview_id.unwrap_or_default();
+    super::structured_memory::off_worker(move || {
+        let created = state
             .schedules
             .activate(&preview_id, spec, request, &owner, crate::common::now_ts())
+            .map_err(|e| ApiError::from_err(StatusCode::BAD_REQUEST, &e))?;
+        state
+            .audit
+            .log(json!({"event":"agent_schedule_created","schedule_id":created.schedule_id,"schema_version":1}));
+        Ok((StatusCode::CREATED, Json(created.to_json())))
     })
     .await
-    .map_err(|e| ApiError::from_err(StatusCode::BAD_REQUEST, &e))?;
-    state
-        .audit
-        .log(json!({"event":"agent_schedule_created","schedule_id":created.schedule_id,"schema_version":1}));
-    Ok((StatusCode::CREATED, Json(created.to_json())))
 }
 
 pub async fn schedules_list(State(state): State<Arc<AppState>>, user: Caller) -> Json<Value> {
@@ -831,21 +833,23 @@ pub async fn schedule_cancel(
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
     let id = validated_schedule_id(&schedule_id)?;
-    // Saving the cancellation (fsync) blocks, as for jobs.
-    let (cancel_state, cancel_id) = (state.clone(), id.clone());
-    let v = super::structured_memory::off_worker(move || cancel_state.schedules.cancel(&owner, &cancel_id))
-        .await
-        .map_err(|e| ApiError::from_err(StatusCode::INTERNAL_SERVER_ERROR, &e))?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "SCHEDULE_NOT_FOUND", "no such schedule"))?;
-    let (v, cancelled) = v;
-    // Only a cancellation is audited as one: an exhausted or already
-    // cancelled row is returned unchanged.
-    if cancelled {
-        state
-            .audit
-            .log(json!({"event": "agent_schedule_cancelled", "schedule_id": id}));
-    }
-    Ok(Json(v.to_json()))
+    // Saving the cancellation (fsync) blocks, and is audited with it, as for jobs.
+    super::structured_memory::off_worker(move || {
+        let (v, cancelled) = state
+            .schedules
+            .cancel(&owner, &id)
+            .map_err(|e| ApiError::from_err(StatusCode::INTERNAL_SERVER_ERROR, &e))?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "SCHEDULE_NOT_FOUND", "no such schedule"))?;
+        // Only a cancellation is audited as one: an exhausted or already
+        // cancelled row is returned unchanged.
+        if cancelled {
+            state
+                .audit
+                .log(json!({"event": "agent_schedule_cancelled", "schedule_id": id}));
+        }
+        Ok(Json(v.to_json()))
+    })
+    .await
 }
 
 /// Test seam: `start_job` for `owner` without the HTTP gate, standing in for
@@ -967,16 +971,20 @@ pub async fn agent_job_cancel(
     let owner = super::auth::context_owner(user);
     let id = validated_job_id(&job_id)?;
     // Saving the cancellation (fsync) and enqueueing its notification block.
-    let (cancel_state, cancel_id) = (state.clone(), id.clone());
-    let v = super::structured_memory::off_worker(move || cancel_state.jobs.cancel(&owner, &cancel_id))
-        .await
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "JOB_NOT_FOUND", "no such job"))?;
-    let (v, cancelled) = v;
-    // A job that had already ended is returned as it is, not audited as cancelled.
-    if cancelled {
-        state.audit.log(json!({"event": "agent_job_cancelled", "job_id": id}));
-    }
-    Ok(Json(v))
+    // Audited in the same closure: a client that disconnects drops the handler,
+    // not the cancellation.
+    super::structured_memory::off_worker(move || {
+        let (v, cancelled) = state
+            .jobs
+            .cancel(&owner, &id)
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "JOB_NOT_FOUND", "no such job"))?;
+        // A job that had already ended is returned as it is, not audited as cancelled.
+        if cancelled {
+            state.audit.log(json!({"event": "agent_job_cancelled", "job_id": id}));
+        }
+        Ok(Json(v))
+    })
+    .await
 }
 
 pub async fn agent_runs(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {

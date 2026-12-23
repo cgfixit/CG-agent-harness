@@ -157,6 +157,35 @@ async fn schedule_create_list_cancel_round_trip() {
     );
 }
 
+/// A browser that disconnects drops the handler, but the schedule it asked for
+/// is still stored, or cancelled, and must be on record.
+#[test]
+fn a_schedule_changed_after_its_client_left_is_audited() {
+    use axum::extract::{Path, State};
+    use cgagentharness::server::routes::agent::{schedule_cancel, schedule_create};
+
+    with_one_blocking_thread(async {
+        let model = start_mock_model().await;
+        let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+        let req = staged_request(&s).await;
+        let body = preview_body(&s, req).await;
+        // The check that the request can be scheduled runs before the store does.
+        hang_up_after(1, schedule_create(State(s.state.clone()), None, valid_json(body))).await;
+        let stored = s.state.schedules.list("local");
+        assert_eq!(stored.len(), 1, "the schedule was stored");
+        let id = stored[0].schedule_id.clone();
+        hang_up(schedule_cancel(State(s.state.clone()), None, Path(id.clone()))).await;
+        assert_eq!(
+            s.get_json(&format!("/api/agent/schedules/{id}")).await.1["status"],
+            "cancelled"
+        );
+        let audit = s.audit_log();
+        for event in ["agent_schedule_created", "agent_schedule_cancelled"] {
+            assert_eq!(audit.matches(event).count(), 1, "{event}");
+        }
+    });
+}
+
 #[tokio::test]
 async fn cron_activation_requires_exact_fresh_single_use_preview_and_retains_fire_gates() {
     let model = start_mock_model().await;

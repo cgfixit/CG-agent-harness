@@ -111,4 +111,13 @@ assert.match((await ruledChip(AUTO_PUBLIC, refused)).detail, /or add a SerpAPI k
 assert.ok(!/SerpAPI/.test((await ruledChip(FORCED, refused)).detail), 'forced public Google offers no key');
 assert.equal((await ruledChip(SERPAPI, refused)).state, 'ok', 'a keyed provider searches without public Google');
 assert.equal((await ruledChip(AUTO_PUBLIC, undefined)).state, 'ok', 'a status without public_google keeps the old chip');
+// A saved key that cannot be read: the server names no provider and its text is
+// the remedy, so neither the row nor the chip offers a URL rule or a new key.
+const UNREADABLE = {search_provider:'Cannot read the saved search key. Check API Keys', search_selection:{primary:null, automatic:true}};
+assert.equal(rowWith(UNREADABLE, refused), UNREADABLE.search_provider + ' — keyword search is refused until it can be read');
+for (const chip of [await ruledChip(UNREADABLE, refused), await ruledChip(UNREADABLE, open), await readiness(UNREADABLE)]) {
+  assert.deepEqual([chip.state, chip.value], ['warn', 'search refused']);
+  assert.ok(chip.detail.startsWith(UNREADABLE.search_provider + '. '), chip.detail);
+  assert.ok(!/SerpAPI|google\.com/.test(chip.detail), 'no rule or new key fixes an unreadable key: ' + chip.detail);
+}
 console.log('web search advice: ok');
