@@ -317,23 +317,26 @@ pub async fn upload_attachments(
     let boundary = attachments::multipart_boundary(&content_type).map_err(|e| attachments::upload_error(&e))?;
     // Parsing, hashing, blob writes and fsync are synchronous and run under
     // the store mutex, so they go to the blocking pool rather than a Tokio
-    // worker. The permit moves with the work: a client that disconnects
-    // does not release it before the store has finished.
-    let st = state.clone();
-    let task_owner = owner.clone();
+    // worker. The permit and the audit line move with the work: a client that
+    // disconnects neither releases one before the store has finished nor
+    // drops the other.
     let blobs = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let files = attachments::parse_multipart(&bytes, &boundary)?;
         // Re-check the account under the store lock: a deletion that
         // completed while this body was in flight must not gain an orphaned
         // blob.
-        let owner_live = || match (st.auth.as_ref(), account.as_ref()) {
+        let owner_live = || match (state.auth.as_ref(), account.as_ref()) {
             (Some(manager), Some(account)) => manager
                 .get_user(&account.username)
                 .is_some_and(|current| current.user_id == account.user_id && !current.disabled),
             _ => true,
         };
-        st.attachments.store_guarded(&task_owner, &files, &owner_live)
+        let stored = state.attachments.store_guarded(&owner, &files, &owner_live);
+        if let Ok(blobs) = &stored {
+            state.audit.log(attachments::audit_record(&owner, blobs));
+        }
+        stored
     })
     .await
     .map_err(|_| {
@@ -343,7 +346,6 @@ pub async fn upload_attachments(
         ))
     })?
     .map_err(|e| attachments::upload_error(&e))?;
-    state.audit.log(attachments::audit_record(&owner, &blobs));
     Ok(Json(json!({
         "attachments": blobs.iter().map(|b| json!({
             "id": b.id,
@@ -668,11 +670,9 @@ pub async fn soul_toggle(
     ValidJson(req): ValidJson<ToggleRequest>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
-    let snapshot = super::panels::commit_setting(&state, move |s| s.soul_enabled = req.enabled).await?;
     // The persona is shared by every account: audited with who switched it.
-    state
-        .audit
-        .log(json!({"event": "soul.enabled_set", "owner": owner, "enabled": snapshot.soul_enabled}));
+    let event = json!({"event": "soul.enabled_set", "owner": owner, "enabled": req.enabled});
+    let snapshot = super::panels::commit_setting(&state, event, move |s| s.soul_enabled = req.enabled).await?;
     Ok(super::structured_memory::off_worker(move || Json(soul_status(&state, snapshot.soul_enabled))).await)
 }
 
@@ -746,11 +746,13 @@ pub async fn model_select(
     // orders, off the async workers. As in `panels::commit_setting`,
     // `settings_save` orders it against other writers and the settings lock is
     // held only to copy and to publish, so readers never wait for the write.
-    let (from_provider, result) = {
+    // Its audit line and its tune follow in the same closure: a client that
+    // disconnects drops the handler, not the selection.
+    let tuning = {
         let (state, owner, cloud) = (Arc::clone(&state), owner.clone(), cloud.clone());
         let (selected, model, to_provider, confirm) =
             (selected.to_string(), model.clone(), to_provider.clone(), req.confirm);
-        super::structured_memory::off_worker(move || {
+        super::structured_memory::off_worker(move || -> ApiResult<&'static str> {
             let selected = selected.as_str();
             let result = (|| -> ApiResult<()> {
                 if cloud.is_some() {
@@ -800,29 +802,28 @@ pub async fn model_select(
                 state.set_tuning(None);
                 Ok(())
             })();
-            (from_provider, result)
+            state.audit.log(
+                json!({"event":"model_switched","from_provider":from_provider,"to_provider":to_provider,
+                "model":model,"cloud":cloud.is_some(),"tuning_profile":cloud.as_ref().map(|c| &c["tuning_profile"]),
+                "result":if result.is_ok() {"selected"} else {"refused"}}),
+            );
+            result?;
+            Ok(if cloud.is_some() {
+                "profile"
+            } else if state.cfg.flag_is_true("models.local_llm.auto_tune") {
+                // tune() also clears stale limits for a cloud selection, but measures
+                // (and loads) only a local Ollama model.
+                tokio::spawn(crate::server::model_limits::tune(state.clone(), model.clone()));
+                if state.cloud_chat.is_cloud_selection(&model) || state.backend.provider != "ollama" {
+                    "skipped"
+                } else {
+                    "pending"
+                }
+            } else {
+                "off"
+            })
         })
-        .await
-    };
-    state.audit.log(
-        json!({"event":"model_switched","from_provider":from_provider,"to_provider":to_provider,
-        "model":model,"cloud":cloud.is_some(),"tuning_profile":cloud.as_ref().map(|c| &c["tuning_profile"]),
-        "result":if result.is_ok() {"selected"} else {"refused"}}),
-    );
-    result?;
-    let tuning = if cloud.is_some() {
-        "profile"
-    } else if state.cfg.flag_is_true("models.local_llm.auto_tune") {
-        // tune() also clears stale limits for a cloud selection, but measures
-        // (and loads) only a local Ollama model.
-        tokio::spawn(crate::server::model_limits::tune(state.clone(), model.clone()));
-        if state.cloud_chat.is_cloud_selection(&model) || state.backend.provider != "ollama" {
-            "skipped"
-        } else {
-            "pending"
-        }
-    } else {
-        "off"
+        .await?
     };
     Ok(Json(json!({"model": model, "provider": to_provider, "tuning": tuning,
             "egress_notice":cloud.as_ref().map(|c| format!("Only your newly typed message leaves this machine for {}.",c["egress_host"].as_str().unwrap_or(""))),
