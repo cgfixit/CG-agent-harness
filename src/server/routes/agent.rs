@@ -294,7 +294,8 @@ fn prepare_run_inner(state: &AppState, req: &AgentRunRequest, owner: &str, recur
             "another agent run is already in progress",
         ));
     };
-    let _chat_gate = if agent_run_shares_chat_backend(state) {
+    // A cloud planner never calls the local model, so chat stays free.
+    let _chat_gate = if req.provider.is_none() && agent_run_shares_chat_backend(state) {
         match state.generation_gate.claim("agent") {
             Some(g) => Some(g),
             None => {
