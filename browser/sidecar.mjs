@@ -8,6 +8,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { urlToHttpOptions } from "node:url";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
@@ -474,8 +475,15 @@ function startProxy() {
         },
         (up) => {
           quiet(up);
-          if (!res.headersSent) res.writeHead(up.statusCode || 502, up.headers);
-          up.pipe(res);
+          try {
+            res.writeHead(up.statusCode, forwardable(up.headers));
+          } catch {
+            up.destroy();
+            res.writeHead(502);
+            res.end();
+            return;
+          }
+          pipeline(up, res, () => {});
         },
       );
     } catch {
@@ -484,8 +492,10 @@ function startProxy() {
       return;
     }
     quiet(upstream);
-    upstream.on("error", () => {
-      if (!res.headersSent) res.writeHead(502);
+    // "close", not "error": an unsolicited 101 ends the request without an error.
+    upstream.on("close", () => {
+      if (res.headersSent) return;
+      res.writeHead(502);
       res.end();
     });
     req.pipe(upstream);
