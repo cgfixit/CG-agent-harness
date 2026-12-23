@@ -10,7 +10,7 @@ it. A bare first site implies HTTPS (file-like: submit twice); further
 grants are explicit URLs.
 
 The shim launches `cgagentharness browser run`, which starts the
-[sidecar](../browser/sidecar.mjs) with Playwright 1.65.2, installed Chrome
+[sidecar](../browser/sidecar.mjs) with Playwright 1.66.0, installed Chrome
 and a temporary profile. A clone needs
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`.
 The app writes its compiled-in sidecar to `<home>/browser` beside
