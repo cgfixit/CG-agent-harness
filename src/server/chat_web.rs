@@ -1998,6 +1998,8 @@ async fn run_inner(
                                 let query = evidence::Query {
                                     focus: &focus,
                                     comparison,
+                                    // A model's shorter focus can omit the requested range.
+                                    listing: comparison.is_none().then_some((question, passages.as_slice())),
                                 };
                                 // Readable only because one of this turn's searches
                                 // listed it: marked on the result and audited.
