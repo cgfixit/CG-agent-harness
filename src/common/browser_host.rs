@@ -2307,6 +2307,8 @@ const MAX_GUARDED_REPLY_BYTES: usize = 400_000;
 ///   is cut at 4,000 characters and the long href is dropped;
 /// - the sidecar proxy answers 407 to an unauthenticated CONNECT and to
 ///   absolute-form GETs, and the sidecar keeps answering afterwards;
+/// - a link is listed with the target its own document's base gives it: see
+///   `guard_link_targets`;
 /// - a block rule on a path holds inside the granted origin (#899): see
 ///   `guard_path_denials`;
 /// - a held POST never reaches the server, whether the page sent it on its
@@ -3633,6 +3635,38 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
     Ok(lines.join("\n"))
 }
 
+/// A link's target follows its own document's base, in the page and in a frame.
+/// Playwright shortens a snapshot URL against that base, so resolving it against
+/// the page's address named a granted origin for a link that leaves it.
+fn guard_link_targets(
+    sidecar: &mut Sidecar,
+    lines: &mut Vec<String>,
+    base: &str,
+    elsewhere: &str,
+) -> Result<(), String> {
+    for path in ["/based", "/framing"] {
+        guard_call(sidecar, lines, json!({"op":"navigate","url": format!("{base}{path}")}))?;
+        // The frame may still be loading when the navigation reports.
+        let (page, _) = guard_call(sidecar, lines, json!({"op":"wait","timeout_ms": 500}))?;
+        for (name, want) in [
+            ("Absolute", format!("{elsewhere}/landing")),
+            ("Relative", format!("{elsewhere}/dir/next")),
+        ] {
+            let href = page["elements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|el| el["name"] == name)
+                .map(|el| el["href"].clone());
+            if href != Some(json!(want)) {
+                return Err(format!("{path}: link {name} was listed as {href:?}, not {want}"));
+            }
+        }
+    }
+    lines.push("links under another base, in the page and a frame -> listed with their real target".into());
+    Ok(())
+}
+
 fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Result<String, String> {
     let big = format!(
         "<p>{}</p><a href=\"/?q={}\">Long link</a><a href=\"/new\">Short link</a>",
@@ -3652,6 +3686,13 @@ fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Resu
             Reply::Html(r#"<p>IMAGE-PAGE</p><img src="https://outside.invalid/other.png" alt="">"#.to_string()),
         ),
         ("/elsewhere", Reply::Redirect(format!("{elsewhere}/landing?from=link"))),
+        (
+            "/based",
+            Reply::Html(format!(
+                r#"<base href="{elsewhere}/dir/"><a href="{elsewhere}/landing">Absolute</a><a href="next">Relative</a>"#
+            )),
+        ),
+        ("/framing", Reply::Html(r#"<iframe src="/based"></iframe>"#.to_string())),
         ("/w.js", Reply::Script(GUARD_WORKER_SCRIPT)),
         ("/sw.js", Reply::Script(GUARD_WORKER_SCRIPT)),
         ("/old", Reply::Redirect("/new".to_string())),
@@ -3734,6 +3775,8 @@ fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Resu
         return Err("a refused page redirect did not report its origin alone".into());
     }
     guard_redirect_actions(&mut sidecar, &mut lines, &base, (&elsewhere, &elsewhere_seen))?;
+
+    guard_link_targets(&mut sidecar, &mut lines, &base, &elsewhere)?;
 
     guard_holds(&mut sidecar, &mut lines, &base, &seen)?;
     guard_path_denials(&mut sidecar, &mut lines, (&base, &rules, policy_file), &seen)?;

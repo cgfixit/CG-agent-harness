@@ -330,7 +330,7 @@ DESKTOP_VERIFIED_CRATE_PINS: dict[str, str] = {"tauri": "2.12.7", "reqwest": "0.
 # is written by hand in browser/package.json and docs/Browser-Use.md, and the
 # sidecar inventory row below is built from it: T6 requires every copy to agree
 # with this one, so a bump that misses a file WARNs instead of going stale.
-NPM_VERIFIED_PINS: dict[str, str] = {"playwright": "1.65.2", "playwright-core": "1.65.2"}
+NPM_VERIFIED_PINS: dict[str, str] = {"playwright": "1.66.0", "playwright-core": "1.66.0"}
 # Locked but not declared in package.json (playwright depends on it). Every other
 # pinned name must stay a direct, exact dependency of the sidecar.
 NPM_TRANSITIVE_PINS: frozenset[str] = frozenset({"playwright-core"})
