@@ -168,6 +168,20 @@ impl CargoInputs {
                 linker.display().to_string(),
             );
         }
+        if cfg!(target_os = "linux") {
+            // Debian and Ubuntu link `cc` and `c++` through `/etc/alternatives`,
+            // which the sandbox does not mount: name the compiler itself, still
+            // the one the PATH below finds. The `cc` crate reads CC and CXX.
+            for (name, key) in [("cc", "CC"), ("c++", "CXX")] {
+                if let Ok(compiler) = dunce::canonicalize(Path::new("/usr/bin").join(name)) {
+                    env.insert(key.into(), compiler.display().to_string());
+                }
+            }
+            if let Some(cc) = env.get("CC").cloned() {
+                let arch = std::env::consts::ARCH.to_uppercase();
+                env.insert(format!("CARGO_TARGET_{arch}_UNKNOWN_LINUX_GNU_LINKER"), cc);
+            }
+        }
         let mut paths = vec![self.toolchain.join("bin")];
         paths.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
         env.insert(

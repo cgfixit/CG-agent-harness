@@ -4,6 +4,9 @@
 //! A timed-out run must also take down a live grandchild (no orphans).
 
 #[cfg(target_os = "linux")]
+mod common;
+
+#[cfg(target_os = "linux")]
 use std::{collections::BTreeMap, path::Path};
 
 #[cfg(target_os = "linux")]
@@ -403,4 +406,64 @@ fn linux_bwrap_timeout_kills_a_live_grandchild() {
 #[test]
 fn linux_bwrap_suite_is_linux_only() {
     assert!(!required(), "required linux-bwrap acceptance must run on Linux");
+}
+
+/// Debian and Ubuntu link `/usr/bin/cc` through `/etc/alternatives`, which the
+/// sandbox does not mount. A Cargo check must still link its build script, unit
+/// test and doctest, and a build script must find a C compiler the way the `cc`
+/// crate does (`CC`, else `cc`).
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_bwrap_cargo_check_links_and_finds_a_c_compiler() {
+    use cgagentharness::agentic::executor::{run_verification, Check};
+    if try_bwrap().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, home) = (dir.path().join("candidate"), dir.path().join("home"));
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+    );
+    write(
+        "Cargo.lock",
+        "version = 3\n\n[[package]]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "build.rs",
+        r#"fn main() {
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("a.c"), "int a(void) { return 1; }").unwrap();
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let status = std::process::Command::new(cc).current_dir(&out).args(["-c", "a.c"]).status();
+    assert!(status.expect("no C compiler").success());
+}
+"#,
+    );
+    write(
+        "src/lib.rs",
+        "//! ```\n//! assert_eq!(fixture::one(), 1);\n//! ```\npub fn one() -> u8 { 1 }\n\
+         #[test]\nfn unit() { assert_eq!(one(), 1); }\n",
+    );
+    let prepared = std::process::Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/prepare-cargo.py"))
+        .args([&repo, &home])
+        .output()
+        .unwrap();
+    assert!(
+        prepared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepared.stderr)
+    );
+
+    let audit = cgagentharness::common::audit::Audit::new(home.join("audit.jsonl"), &common::config_with(&home, &[]));
+    let check = Check::with_timeout("cargo-test", vec!["cargo".into(), "test".into()], 120).unwrap();
+    let snapshots = home.join("data/agentic/cargo-prepared");
+    let report = run_verification(&repo, &[check], &audit, None, Some(&snapshots), false).unwrap();
+    assert!(report.ok, "{report:?}");
+    // The unit test and the doctest both linked and ran.
+    assert_eq!(report.results[0].stdout.matches("1 passed").count(), 2, "{report:?}");
 }
