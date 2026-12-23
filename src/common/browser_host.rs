@@ -2191,6 +2191,8 @@ enum Reply {
     Script(&'static str),
     Redirect(String),
     RedirectPreservingMethod(&'static str),
+    /// These bytes exactly, then the connection's close.
+    Raw(&'static str),
 }
 
 /// A loopback server that answers fixed routes and records `METHOD /path` for
@@ -2241,6 +2243,10 @@ fn serve_recording_on(host: &str, routes: Vec<(&'static str, Reply)>) -> Result<
                     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\nconnection: close\r\n\r\n";
                     let _ =
                         socket.write_all(format!("{head}<!doctype html><html><body>{body}</body></html>").as_bytes());
+                    continue;
+                }
+                Some(Reply::Raw(reply)) => {
+                    let _ = socket.write_all(reply.as_bytes());
                     continue;
                 }
                 Some(Reply::Script(body)) => ("200 OK", "text/javascript", (*body).to_string(), String::new()),
@@ -2309,6 +2315,8 @@ const MAX_GUARDED_REPLY_BYTES: usize = 400_000;
 ///   absolute-form GETs, and the sidecar keeps answering afterwards;
 /// - a link is listed with the target its own document's base gives it: see
 ///   `guard_link_targets`;
+/// - a malformed or cut-off reply from the origin costs that request, not the
+///   task: see `guard_broken_replies`;
 /// - a block rule on a path holds inside the granted origin (#899): see
 ///   `guard_path_denials`;
 /// - a held POST never reaches the server, whether the page sent it on its
@@ -3667,6 +3675,33 @@ fn guard_link_targets(
     Ok(())
 }
 
+/// Replies the sidecar proxy cannot pass on as they came. A `Trailer` header
+/// and a status under 100 used to end the sidecar process; the proxy never
+/// finished the other two.
+fn guard_broken_replies(sidecar: &mut Sidecar, lines: &mut Vec<String>, base: &str) -> Result<(), String> {
+    for (path, shown) in [
+        ("/cut-off", Some("CUT-OFF")),
+        ("/switching", None),
+        ("/trailer", Some("TRAILER")),
+        ("/status-050", None),
+    ] {
+        let reply = sidecar
+            .call(json!({"op":"navigate","url": format!("{base}{path}")}))
+            .map_err(|err| format!("{path}: the sidecar stopped answering: {err}"))?;
+        let as_expected = match shown {
+            Some(text) => reply["result"]["text"].as_str().unwrap_or("").contains(text),
+            None => reply.to_string().contains("ERR_HTTP_RESPONSE_CODE_FAILURE"),
+        };
+        if !as_expected {
+            return Err(format!("{path}: {}", truncate(&reply.to_string(), 300)));
+        }
+        // Chrome's error page may still be committing.
+        guard_call(sidecar, lines, json!({"op":"wait","timeout_ms": 500}))?;
+    }
+    lines.push("malformed and cut-off replies -> shown or refused, and the sidecar kept answering".into());
+    Ok(())
+}
+
 fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Result<String, String> {
     let big = format!(
         "<p>{}</p><a href=\"/?q={}\">Long link</a><a href=\"/new\">Short link</a>",
@@ -3693,6 +3728,19 @@ fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Resu
             )),
         ),
         ("/framing", Reply::Html(r#"<iframe src="/based"></iframe>"#.to_string())),
+        ("/status-050", Reply::Raw("HTTP/1.1 050 Odd\r\ncontent-length: 2\r\n\r\nhi")),
+        (
+            "/trailer",
+            Reply::Raw("HTTP/1.1 200 OK\r\ntrailer: x-sum\r\ncontent-type: text/html\r\ncontent-length: 14\r\n\r\n<p>TRAILER</p>"),
+        ),
+        (
+            "/switching",
+            Reply::Raw("HTTP/1.1 101 Switching Protocols\r\nupgrade: x\r\nconnection: upgrade\r\n\r\n"),
+        ),
+        (
+            "/cut-off",
+            Reply::Raw("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 1000\r\n\r\n<p>CUT-OFF</p>"),
+        ),
         ("/w.js", Reply::Script(GUARD_WORKER_SCRIPT)),
         ("/sw.js", Reply::Script(GUARD_WORKER_SCRIPT)),
         ("/old", Reply::Redirect("/new".to_string())),
@@ -3777,6 +3825,7 @@ fn guards_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Resu
     guard_redirect_actions(&mut sidecar, &mut lines, &base, (&elsewhere, &elsewhere_seen))?;
 
     guard_link_targets(&mut sidecar, &mut lines, &base, &elsewhere)?;
+    guard_broken_replies(&mut sidecar, &mut lines, &base)?;
 
     guard_holds(&mut sidecar, &mut lines, &base, &seen)?;
     guard_path_denials(&mut sidecar, &mut lines, (&base, &rules, policy_file), &seen)?;
