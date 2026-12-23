@@ -39,6 +39,20 @@ pub trait HardSandbox {
     fn name(&self) -> &'static str;
 }
 
+/// `truncate_output` for stdout, where test runners print failures last: half
+/// the budget from each end. Stderr keeps its head only, because
+/// `cargo_preparation_failure` would misread a tail that starts mid-diagnostic.
+fn truncate_stdout(text: &str) -> String {
+    if text.chars().count() <= MAX_OUTPUT_CHARS {
+        return text.to_string();
+    }
+    format!(
+        "{}\n... [output truncated at {MAX_OUTPUT_CHARS} chars] ...\n{}",
+        crate::common::clip_chars(text, MAX_OUTPUT_CHARS / 2),
+        crate::common::tail_chars(text, MAX_OUTPUT_CHARS / 2)
+    )
+}
+
 pub fn truncate_output(text: &str) -> String {
     if text.chars().count() <= MAX_OUTPUT_CHARS {
         return text.to_string();
@@ -63,7 +77,7 @@ impl HardSandbox for ArgvListSandbox {
         }) {
             Ok(out) => SandboxOutcome {
                 exit_code: out.status.unwrap_or(-1),
-                stdout: truncate_output(&out.stdout),
+                stdout: truncate_stdout(&out.stdout),
                 stderr: truncate_output(&out.stderr),
                 timed_out: false,
             },
@@ -339,6 +353,19 @@ pub fn production_sandbox(allow_linux_netns_fallback: bool) -> Result<Box<dyn Ha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A long check must still reach the planner with its failure, which test
+    /// runners print last on stdout.
+    #[cfg(unix)]
+    #[test]
+    fn long_stdout_keeps_its_end() {
+        let script = "echo first; i=0; while [ $i -lt 3000 ]; do echo 'test case ok'; i=$((i+1)); done; echo last";
+        let argv: Vec<String> = ["/bin/sh", "-c", script].map(String::from).to_vec();
+        let out = ArgvListSandbox.run(&argv, Path::new("/"), &BTreeMap::new(), 30);
+        assert!(out.stdout.starts_with("first\n"));
+        assert!(out.stdout.trim_end().ends_with("last"));
+        assert!(out.stdout.chars().count() < MAX_OUTPUT_CHARS + 100);
+    }
 
     fn sample_argv(cwd: &Path, scratch: &Path, read_roots: &[PathBuf]) -> Vec<String> {
         bwrap_argv(
