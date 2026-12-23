@@ -486,6 +486,13 @@ def has_prose(text):
     return not missing(text) and len(set(re.findall(r'[^\W\d_]+', text))) >= 3
 
 
+def trailing_credit(text):
+    match = re.search(r'\(([^()]*)\)\s*$', text)
+    if match and not ARXIV_ID.search(match[1]) and not match[1].rstrip().endswith(('.', '!', '?')):
+        return match
+    return None
+
+
 def paper_lines(answer, listing):
     """Join a separate summary to a paper only by an unambiguous bracket label."""
     lines = visible_text(answer).splitlines()
@@ -495,6 +502,14 @@ def paper_lines(answer, listing):
         line = raw.strip()
         if not line:
             continue
+        # An author credit after a complete title still leaves a heading.
+        # Remove it before attaching a summary bullet or a keyed description.
+        if group is headings and (credit := trailing_credit(line)):
+            heading = line[:credit.start()].rstrip()
+            match = ARXIV_ID.search(heading)
+            title = listing.get(match[1]) if match else None
+            if title and words(heading).endswith(words(title)):
+                lines[i] = line = heading
         if re.fullmatch(r'(?i)(?:#{1,6}\s+)?(?:what each (?:paper )?studies|(?:paper )?summaries):?', line):
             lines[i] = ''  # The heading alone is not a description of the preceding paper.
             if group is summaries:
@@ -596,8 +611,7 @@ def grade_papers(top, answer):
             matched.add(paper)
             rest = re.sub(r'^\s*(?:arxiv(?: id)?|id)\b', '', rest).strip()
             # A trailing author list can contain many words and no study description.
-            byline = re.search(r'\(([^()]*)\)\s*$', item)
-            if byline and not byline[1].rstrip().endswith(('.', '!', '?')) and words(byline[1]) == rest:
+            if (byline := trailing_credit(item)) and words(byline[1]) == rest:
                 continue
             if rest != title and has_prose(rest):
                 complete.add(paper)
