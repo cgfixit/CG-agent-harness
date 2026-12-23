@@ -289,9 +289,11 @@ function optionNames(node, budget, out = []) {
   return out;
 }
 
-function absolute(raw) {
+// Playwright shortens a snapshot URL against its own document's base, which is
+// the page's address only without a <base> and outside a frame.
+function absolute(raw, base) {
   try {
-    const href = new URL(raw, page.url()).href;
+    const href = new URL(raw, base).href;
     return href.length <= MAX_HREF ? href : null;
   } catch {
     return null;
@@ -361,7 +363,7 @@ async function readPage(view) {
   const inputChecks = [];
   let matched = 0;
   const optionBudget = { left: MAX_OPTION_CHARS };
-  const walk = async (nodes) => {
+  const walk = async (nodes, base) => {
     for (const node of nodes || []) {
       if (typeof node !== "object" || node === null) continue;
       const name = ACTIONABLE.has(node.role) ? nameOf(node) : "";
@@ -372,7 +374,7 @@ async function readPage(view) {
             ref: node.ref,
             role: node.role,
             name,
-            href: node.url ? absolute(node.url) : null,
+            href: node.url ? absolute(node.url, base) : null,
             input: "none",
           };
           if (TEXT_ROLES.has(node.role)) {
@@ -383,10 +385,13 @@ async function readPage(view) {
           elements.push(element);
         }
       }
-      await walk(node.children);
+      await walk(node.children, node.role === "iframe" ? node.baseURI : base);
     }
   };
-  await walk(await page.ariaSnapshotJSON({ mode: "ai", timeout: 5000 }));
+  // Read before the snapshot: a round trip between the elements and the text
+  // below pairs a replaced frame's stale refs with the new frame's text.
+  const base = await page.locator("body").evaluate((body) => body.baseURI, null, { timeout: 5000 });
+  await walk(await page.ariaSnapshotJSON({ mode: "ai", timeout: 5000 }), base);
   await Promise.all(inputChecks);
   const body = (await page.locator("body").innerText({ timeout: 5000 })).replace(/\s+/g, " ").trim();
   const shown = find ? excerpts(body, find) : body;
