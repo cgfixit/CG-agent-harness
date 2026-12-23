@@ -628,8 +628,15 @@ fn first_listing_entry<'a>(text: &'a str, focus: &str) -> Option<regex::Match<'a
 /// single-result lookups keep their usual ranking.
 fn paper_count(question: &str) -> Option<usize> {
     static FIRST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\bfirst\s+([a-z]+|[0-9]{1,2})\s+(?:arxiv\s+)?(?:papers|submissions|preprints|entries)(?:\s+(?:there|here|listed))?\s*(?:[,.:;!?]|$)")
-            .expect("ordered paper request")
+        // Match an affirmative request at the start of a clause. A mention
+        // such as "skip the first five papers" must not replace a focused query.
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|[.!?;:,\n])\s*(?:please\s+)?",
+            r"(?:list|show(?:\s+me)?|give(?:\s+me)?|summarize|for|what\s+are)\s+",
+            r"(?:the\s+)?first\s+([a-z]+|[0-9]{1,2})\s+(?:arxiv\s+)?",
+            r"(?:papers|submissions|preprints|entries)(?:\s+(?:there|here|listed))?\s*(?:[,.:;!?]|$)",
+        ))
+        .expect("ordered paper request")
     });
     let count = FIRST.captures(question)?.get(1)?.as_str().to_ascii_lowercase();
     let words = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
