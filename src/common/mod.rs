@@ -33,6 +33,7 @@ pub mod ratelimit;
 pub mod repo_paths;
 pub mod sandbox_wrap;
 pub mod tool_broker;
+pub mod typed_urls;
 
 /// Current Unix time as f64 seconds (the shape CyClaw stores in its JSON files).
 pub fn now_ts() -> f64 {
