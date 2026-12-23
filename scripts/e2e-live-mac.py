@@ -486,6 +486,39 @@ def has_prose(text):
     return not missing(text) and len(set(re.findall(r'[^\W\d_]+', text))) >= 3
 
 
+def paper_lines(answer, listing):
+    """Join a separate summary to a paper only by an unambiguous bracket label."""
+    lines = visible_text(answer).splitlines()
+    headings, summaries = {}, {}
+    group = headings
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        if not line:
+            continue
+        if re.fullmatch(r'(?i)(?:#{1,6}\s+)?(?:what each (?:paper )?studies|(?:paper )?summaries):?', line):
+            lines[i] = ''  # The heading alone is not a description of the preceding paper.
+            if group is summaries:
+                break
+            group = summaries
+            continue
+        row = re.fullmatch(r'(?:[-*+]\s+)?\[(\d+)\]\s+(.+)', line)
+        if group is summaries:
+            if not row or ARXIV_ID.search(line):
+                break
+            value = row[2]
+        elif row and (identifier := ARXIV_ID.search(line)):
+            title = listing.get(identifier[1])
+            value = i if title and words(line).endswith(words(title)) else None
+        else:
+            continue
+        group[row[1]] = None if row[1] in group else value
+    for key, summary in summaries.items():
+        index = headings.get(key)
+        if index is not None and summary and not re.match(r'(?i)authors?\s*:', summary):
+            lines[index] += ' ' + summary
+    return lines
+
+
 def paper_entries(answer, listing):
     """Keep each paper's continuation lines, even when later notes use another list style."""
     marker = re.compile(r'(?i)^(?:#{1,6}\s+|\||(?:\[\d+\][.:]?|\d+[.):]|[-*+])\s+'
@@ -493,7 +526,7 @@ def paper_entries(answer, listing):
     item = []
     has_id = False
     under_heading = False
-    for raw in visible_text(answer).splitlines():
+    for raw in paper_lines(answer, listing):
         line = raw.strip()
         if not line or re.match(r'(?i)^(?:[-*+]\s+)?authors?\s*:', line):
             under_heading = False
