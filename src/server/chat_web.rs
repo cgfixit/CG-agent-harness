@@ -443,7 +443,7 @@ const GRANTED_SEARCH_NOTICE: &str =
 /// session.
 pub(crate) const ANSWER_NOW: &str = "Harness note, not a new user turn: no web tools are available for the rest of this turn. Answer now in plain text. Respect the user's source limits and fallback. Cite only URLs in successful results. If required evidence is missing, say so instead of filling the gap from memory.";
 
-/// A forced stop after multiple calls can otherwise end in a promise to read more.
+/// A forced stop after successive reads can otherwise end in a promise to read more.
 /// Preserve exact-output requests, including a user's literal fallback.
 const FINISH_WEB_ANSWER: &str = "Harness note, not a new user turn: web tools are closed for this turn. Give the final answer now from permitted evidence. If asked for an exact value or fallback, output it alone. A shorter list is fine. Include only supported items in the requested range. Copy any identifiers verbatim from results. State gaps if allowed.";
 
@@ -1222,7 +1222,7 @@ async fn run_inner(
     let mut initial_prompt_tools = false;
     let mut initial_extra = 0u64;
     let mut answer_now_sent = false;
-    let mut delivered_this_turn = false;
+    let mut passage_rounds = 0usize;
     // One round past the tool-call ceiling: the single ANSWER_NOW retry, which
     // offers no tools and so cannot spend a call.
     for turn in 0..=web.limits.chat_tool_calls + 1 {
@@ -1388,10 +1388,10 @@ async fn run_inner(
         } else {
             (&[][..], prompt_estimate(sent, token_ratio))
         };
-        // No change to tool choice, single lookups, failed-only turns or the
-        // retry below. Count the serialized message and its separating comma.
+        // Keep the tool result last after a single batch, even if it contains
+        // many calls or a later batch fails. Count the note and its separator.
         let mut closing_note = false;
-        if !round_fits && used_calls > 1 && delivered_this_turn && !answer_now_sent {
+        if !round_fits && passage_rounds >= 2 && !answer_now_sent {
             let note = json!({"role":"user","content":FINISH_WEB_ANSWER});
             let proposed = prompt_estimate(sent + 1 + serde_json::to_vec(&note)?.len(), token_ratio);
             if proposed.saturating_add(reservation) <= web.limits.total_tokens {
@@ -1789,6 +1789,7 @@ async fn run_inner(
                 "refused":calls.len() - affordable,"loop_turn":loop_turn}));
         }
         let mut batch_ok = 0usize;
+        let mut delivered_in_batch = false;
         let mut review_listing = None;
         for (index, call) in calls.iter().enumerate() {
             let id = call["id"]
@@ -2126,7 +2127,7 @@ async fn run_inner(
                         } else {
                             evidence::delivered(&mut result, selected)
                         };
-                        delivered_this_turn |= !delivered.is_empty();
+                        delivered_in_batch |= !delivered.is_empty();
                         evidence_changed |= delivered.iter().any(|p| !passages.iter().any(|old| old.id == p.id));
                         if let (Some(url), Some(hash)) = (result["url"].as_str(), result["content_hash"].as_str()) {
                             if passages.iter().any(|old| old.url == url && old.content_hash != hash) {
@@ -2246,6 +2247,7 @@ async fn run_inner(
             }
             messages.push(tool);
         }
+        passage_rounds += usize::from(delivered_in_batch);
         if insufficient_signal || affordable < calls.len() {
             // #772: a legitimate stop, not a failure: no further round is
             // offered, and the model answers with what it has. A spent call
