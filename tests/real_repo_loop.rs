@@ -1686,6 +1686,41 @@ fn a_denied_read_file_is_refused_before_the_clone_and_the_run_record() {
     assert_eq!(entries("data/agentic/workspaces/runs"), 0, "a run record was written");
 }
 
+#[cfg(unix)]
+fn write_script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A read `gh` refuses prints what `gh` said below the exit code, without terminal
+/// control bytes or text-direction overrides: part of it comes from the remote.
+#[cfg(unix)]
+#[test]
+fn a_failed_gh_read_says_what_gh_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    config_with(&home, &[("agentic.enabled", "true")]);
+    write_script(
+        &dir.path().join("gh"),
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'gh version 2.60.0'; exit 0; }\n\
+         printf '\\033[31m\\342\\200\\256Could not resolve to a PullRequest\\n\\nrun gh auth status\\n' >&2\nexit 1\n",
+    );
+    let path = path_with(dir.path());
+    let (code, out, err) = run_agentic(
+        &home.join("config.yaml"),
+        &["context", "--pr=1"],
+        &[("PATH", &path)],
+        &home,
+    );
+    assert_eq!(code, 2, "stdout={out} stderr={err}");
+    assert!(err.contains("failed with exit code 1\n"), "{err}");
+    assert!(err.contains("Could not resolve to a PullRequest\n"), "{err}");
+    assert!(err.contains("run gh auth status\n"), "{err}");
+    assert!(!err.contains(['\u{1b}', '\u{202e}']), "{err:?}");
+}
+
 // ---------------------------------------------------------------- END-TO-END SMOKE (real binary)
 
 #[cfg(unix)]
@@ -1904,6 +1939,26 @@ async fn real_repo_run_smoke_end_to_end() {
         &home,
     );
     assert_eq!(code, 2);
+    // A push the remote rejects says why, not only that git exited nonzero.
+    let hook = bare.join("hooks/pre-receive");
+    write_script(
+        &hook,
+        "#!/bin/sh\necho 'branch rule: signed commits only' >&2\nexit 1\n",
+    );
+    let (code, _, err) = ra(
+        &config,
+        &[
+            "real-repo-run-push",
+            &format!("--run-id={run_id}"),
+            "--reason=publish fixture branch",
+            "--confirm",
+        ],
+        &env,
+        &home,
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("branch rule: signed commits only"), "{err}");
+    std::fs::remove_file(&hook).unwrap();
     // Push reaches the bare origin; publish opens a draft PR through the fake gh.
     let (code, out, err) = ra(
         &config,
@@ -1937,6 +1992,30 @@ async fn real_repo_run_smoke_end_to_end() {
         &home,
     );
     assert_eq!(code, 4, "publish without --confirm: {err}");
+    // A publish GitHub rejects names the cause too, such as the pull request
+    // an interrupted publish already opened.
+    let refusing = dir.path().join("refusing");
+    std::fs::create_dir_all(&refusing).unwrap();
+    write_script(
+        &refusing.join("gh"),
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'gh version 2.60.0'; exit 0; }\n\
+         echo 'a pull request already exists: https://example.invalid/pull/41' >&2\nexit 1\n",
+    );
+    let refusing_path = path_with(&refusing);
+    let (code, _, err) = ra(
+        &config,
+        &[
+            "real-repo-run-publish",
+            &format!("--run-id={run_id}"),
+            "--reason=r",
+            "--body=Reviewed fixture description",
+            "--confirm",
+        ],
+        &[("PATH", refusing_path.as_str())],
+        &home,
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("https://example.invalid/pull/41"), "{err}");
     let (code, out, err) = ra(
         &config,
         &[

@@ -10,7 +10,8 @@ use crate::common::errors::{HarnessError, Result};
 use crate::llm::backend::resolve_reasoning_effort;
 
 use super::cli::{
-    deepagent_disabled_noop, disabled_noop, exit_code_for, heading, Opts, EXIT_ENV, EXIT_FAIL, EXIT_OK, EXIT_REFUSED,
+    deepagent_disabled_noop, disabled_noop, exit_code_for, heading, message_with_cause, Opts, EXIT_ENV, EXIT_FAIL,
+    EXIT_OK, EXIT_REFUSED,
 };
 use super::cloud_proposer::{cloud_key_available, settings_for, CloudProposerClient};
 use super::context::{self, blocking_context_findings, describe_findings};
@@ -449,7 +450,7 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
         let bundle = match fetch_bundle(ctx, opts, true) {
             Ok(b) => b,
             Err(e) => {
-                err(&e.message);
+                err(&message_with_cause(&e));
                 return Ok(exit_code_for(&e));
             }
         };
@@ -519,7 +520,7 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
     let tools = match RepoWorkspace::clone(ctx) {
         Ok(t) => t,
         Err(e) => {
-            err(&e.message);
+            err(&message_with_cause(&e));
             return Ok(exit_code_for(&e));
         }
     };
@@ -636,7 +637,7 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
             record.error = Some(e.message.clone());
             save_run(&runs_dir, &mut record)?;
             tools.close_after_loop(Some(&e));
-            err(&e.message);
+            err(&message_with_cause(&e));
             return Ok(exit_code_for(&e));
         }
     };
@@ -827,7 +828,7 @@ fn push_record(
                 } else {
                     "failed"
                 },
-                e.message
+                message_with_cause(&e)
             ));
             print_json(&record.to_json());
             Ok(exit_code_for(&e))
@@ -877,7 +878,7 @@ fn publish_record(
                 } else {
                     "failed"
                 },
-                e.message
+                message_with_cause(&e)
             ));
             print_json(&record.to_json());
             Ok(exit_code_for(&e))
@@ -966,7 +967,7 @@ fn cmd_real_repo_run_decide(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
             {
                 settle_failed(&runs_dir, &mut record, &e);
             }
-            err(&e.message);
+            err(&message_with_cause(&e));
             return Ok(exit_code_for(&e));
         }
     };
