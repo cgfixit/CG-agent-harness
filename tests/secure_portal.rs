@@ -1820,6 +1820,53 @@ async fn a_run_step_is_withheld_when_its_account_is_disabled_while_it_runs() {
     );
 }
 
+/// A closed console tab drops the request, not the step it asked for. The
+/// child is what records a pull request it opened, so killing it there leaves
+/// the pull request on GitHub and a run that can never be published again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_step_finishes_after_its_client_disconnects() {
+    use std::os::unix::fs::PermissionsExt;
+    for step in ["decision", "push", "publish", "discard"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, started, recorded) = (
+            dir.path().join("slow-shim"),
+            dir.path().join("started"),
+            dir.path().join("recorded"),
+        );
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\n: > '{}'\nsleep 1\n: > '{}'\nprintf '{{\"status\":\"ok\"}}\\n'\n",
+                started.display(),
+                recorded.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let model = start_mock_model().await;
+        let opts = ServerOptions {
+            shim_exe: Some(exe),
+            ..Default::default()
+        };
+        let server = spawn_server(&model.base_url(), opts).await;
+        let body = match step {
+            "decision" => json!({"decision": "approve", "reason": "ship", "confirm": true}),
+            "publish" => json!({"reason": "ship", "confirm": true, "body": "reviewed"}),
+            "push" => json!({"reason": "ship", "confirm": true}),
+            _ => json!({}),
+        };
+        let path = format!("/api/agent/runs/{}/{step}", "0".repeat(32));
+        let request = server.req(Method::POST, &path).json(&body).send();
+        tokio::select! {
+            reply = request => panic!("{step} answered before its child finished: {}", reply.unwrap().status()),
+            () = eventually("the child to start", || started.exists()) => {}
+        }
+        // `select!` dropped the request here, which closes its connection.
+        eventually(&format!("the {step} child to record its outcome"), || recorded.exists()).await;
+    }
+}
+
 /// Starts `POST /api/agent/run` for operator `worker` against a child that
 /// sleeps 20 seconds, applies `change` once the child runs, and checks the
 /// run stopped early, its child is gone and the stop was audited.

@@ -125,7 +125,7 @@ sandbox-gated test unskipped; a skip is not confinement evidence.
 ## Git approval and publication
 
 [Approval](../INVARIANTS.md#approval-is-bound-to-what-was-reviewed)
-binds the reviewed bytes, modes and base and refuses foreign staged
+binds reviewed bytes, modes and base and refuses foreign staged
 changes. Git helpers isolate environment, config, hooks, filters and
 replacement objects; a candidate's includes, helpers, filters, transport
 rewrites and content-transforming attributes refuse. Literal pathspecs and
@@ -134,10 +134,10 @@ After a durable commit a failure may be indeterminate: inspect the commit
 and clone before discarding; approving again completes a killed approve.
 
 Push pins the recorded origin, destination and approved object ID; publish
-opens the draft against the recorded base only if the remote branch still
+opens the draft against the recorded base only while the remote branch
 reads back as the approved commit. Unpinned legacy runs cannot push. Each
-rechecks gates and needs its own reason and confirmation. HTTPS
-uses the gh credential helper; GitHub.com SSH the operator's SSH
+rechecks gates. Closing the page stops no step; read `/agent status`. HTTPS
+uses the gh credential helper; GitHub.com SSH the operator's
 configuration. Readbacks are point-in-time.
 
 ## Isolation check
