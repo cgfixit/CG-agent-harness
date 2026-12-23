@@ -336,6 +336,26 @@ pub fn parse_file_blocks(text: &str) -> Result<BTreeMap<String, String>> {
     Ok(blocks)
 }
 
+/// The end of each stream, within `MAX_FEEDBACK_CHECK_CHARS` together. A stream
+/// may use what the other leaves over and always gets half, so compiler
+/// warnings on stderr cannot push a test failure on stdout out.
+fn feedback_tails(stdout: &str, stderr: &str) -> String {
+    let budget = |other: &str| {
+        MAX_FEEDBACK_CHECK_CHARS
+            .saturating_sub(other.chars().count())
+            .max(MAX_FEEDBACK_CHECK_CHARS / 2)
+    };
+    [(stdout, budget(stderr)), (stderr, budget(stdout))]
+        .into_iter()
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, max)| match crate::common::tail_chars(text, max) {
+            tail if tail.len() == text.len() => text.to_string(),
+            tail => format!("...[truncated]\n{tail}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn verification_feedback(ctx: &AgenticCtx, verification: &VerificationReport) -> String {
     let mut parts = Vec::new();
     let mut total = 0usize;
@@ -343,23 +363,14 @@ fn verification_feedback(ctx: &AgenticCtx, verification: &VerificationReport) ->
         if r.ok {
             continue;
         }
-        let mut output = [r.stdout.trim(), r.stderr.trim()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !output.is_empty() {
-            if !inspect_candidate_text(&ctx.scanner, &output).is_empty() {
-                ctx.audit
-                    .log(json!({"event": "agentic_real_repo_feedback_injection_finding", "check": r.name}));
-                output = "[output redacted -- matched a governed injection pattern]".into();
-            } else if output.chars().count() > MAX_FEEDBACK_CHECK_CHARS {
-                output = format!(
-                    "...[truncated]\n{}",
-                    crate::common::tail_chars(&output, MAX_FEEDBACK_CHECK_CHARS)
-                );
-            }
-        }
+        let (stdout, stderr) = (r.stdout.trim(), r.stderr.trim());
+        let output = if inspect_candidate_text(&ctx.scanner, &format!("{stdout}\n{stderr}")).is_empty() {
+            feedback_tails(stdout, stderr)
+        } else {
+            ctx.audit
+                .log(json!({"event": "agentic_real_repo_feedback_injection_finding", "check": r.name}));
+            "[output redacted -- matched a governed injection pattern]".into()
+        };
         let timeout_note = if r.timed_out { ", timed out" } else { "" };
         let entry = if output.is_empty() {
             format!("{} (exit {}{timeout_note})", r.name, r.exit_code)
@@ -942,6 +953,20 @@ pub fn finalize_real_repo_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_keeps_the_end_of_both_streams() {
+        let stdout = format!("{}\ntest result: FAILED", "ok ".repeat(2_000));
+        let warnings = format!("{}\nerror: test failed", "warning: unused ".repeat(500));
+        let shown = feedback_tails(&stdout, &warnings);
+        assert!(shown.contains("test result: FAILED"), "{shown}");
+        assert!(shown.ends_with("error: test failed"), "{shown}");
+        assert!(shown.chars().count() <= MAX_FEEDBACK_CHECK_CHARS + 40, "{shown}");
+        assert_eq!(feedback_tails("short", ""), "short");
+        // One stream alone keeps the whole budget.
+        let alone = feedback_tails(&"x".repeat(5_000), "");
+        assert_eq!(alone.matches('x').count(), MAX_FEEDBACK_CHECK_CHARS);
+    }
 
     #[test]
     fn parses_one_block_and_normalizes_crlf() {
