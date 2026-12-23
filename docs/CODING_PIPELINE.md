@@ -91,7 +91,7 @@ that step. Run status records path, span, hash and limits.
 
 With the provider enabled and keyed, stage `/agent planner grok
 confirm-online` or `claude confirm-online` (`local` reverts). The child rechecks provider authority
-before sending; schedules refuse cloud planners. Each attempt can send the
+before sending; schedules refuse cloud; chat stays available. Each attempt can send the
 instruction, staged plan and source windows, selected PR/issue text and
 check feedback. The handoff scans injection and redacts known secret
 shapes; ordinary source can leave. Cloud cannot request

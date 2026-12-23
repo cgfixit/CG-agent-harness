@@ -1108,6 +1108,37 @@ async fn cancelling_a_running_job_aborts_it_and_a_finish_after_cancel_does_not_r
     assert!(!s.state.agent_run_gate.is_held(), "a cancelled job frees the run gate");
 }
 
+/// A run planned by the local model holds chat out; one planned in the cloud
+/// never calls that model, so chat keeps answering.
+#[tokio::test]
+async fn only_a_locally_planned_job_blocks_chat() {
+    for (provider, want) in [(None, 409), (Some("claude"), 200)] {
+        let model = start_mock_model().await;
+        let dir = tempfile::tempdir().unwrap();
+        let options = ServerOptions {
+            shim_exe: Some(slow_shim(dir.path(), 30)),
+            ..Default::default()
+        }
+        .with(
+            "agentic.deepagent_github.base_url",
+            &format!("\"{}\"", model.base_url()),
+        );
+        let s = spawn_server(&model.base_url(), options).await;
+        let mut body = run_body();
+        if let Some(provider) = provider {
+            body["provider"] = json!(provider);
+            body["confirm_online"] = json!(true);
+        }
+        let (status, job) = s.post_json("/api/agent/jobs", body).await;
+        assert_eq!(status, 202, "{provider:?}: {job}");
+        assert!(s.state.agent_run_gate.is_held());
+        let (status, chat) = s.post_json("/api/chat", json!({"message": "hello"})).await;
+        assert_eq!(status, want, "{provider:?}: {chat}");
+        let path = format!("/api/agent/jobs/{}/cancel", job["job_id"].as_str().unwrap());
+        assert_eq!(s.post_json(&path, json!({})).await.0, 200);
+    }
+}
+
 /// A cancel of a job that already ended returns it as it is and is not
 /// audited as a cancellation.
 #[tokio::test]
