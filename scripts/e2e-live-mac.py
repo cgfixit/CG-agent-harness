@@ -32,7 +32,6 @@ import argparse
 import importlib.util
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -43,12 +42,15 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 OLLAMA = 'http://127.0.0.1:11434'
 CHROME = Path('/Applications/Google Chrome.app')
 STAGES = {'structured', 'arxiv', 'browse'}
 ARXIV_ID = re.compile(r'(?<![\w.])(\d{4}\.\d{4,5})(?:v\d+)?(?!\w|\.\d)')
+LISTING_ENTRY = re.compile(r'(?m)^[ \t]*\[\d+\][ \t]+arXiv:(\d{4}\.\d{4,5})\b')
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -441,7 +443,7 @@ def structured_memory(run, backend):
 
 def first_papers(text):
     """Keep each listing title with its own ID, even when a title is missing."""
-    records = re.split(r'(?m)^[ \t]*\[\d+\][ \t]+arXiv:(\d{4}\.\d{4,5})\b', text)
+    records = LISTING_ENTRY.split(text)
     papers = []
     for paper, entry in zip(records[1::2], records[2::2]):
         title = re.search(r'(?m)^[ \t]*Title:[ \t]*(.+)$', entry)
@@ -453,10 +455,14 @@ def words(text):
     return ' '.join(re.findall(r'[^\W_]+', text.casefold()))
 
 
+def visible_text(answer):
+    text = re.sub(r'\[([^\]\n]+)\]\([^\n)]*\)', r'\1', answer)
+    return text.replace('**', '').replace('`', '')
+
+
 def entries(answer):
     """Visible text of numbered items, bullets or table rows, including continuation lines."""
-    text = re.sub(r'\[([^\]\n]+)\]\([^\n)]*\)', r'\1', answer)
-    text = text.replace('**', '').replace('`', '')
+    text = visible_text(answer)
     start = r'(?m)^[ \t]*(?:#{1,6}[ \t]+)?'
     if re.search(start + r'\d+[.)][ \t]+', text):
         return re.split(start + r'\d+[.)][ \t]+', text)[1:]
@@ -480,23 +486,116 @@ def has_prose(text):
     return not missing(text) and len(set(re.findall(r'[^\W\d_]+', text))) >= 3
 
 
-def paper_coverage(top, answer):
-    """Score distinct visible IDs, titles paired to those IDs, then summary presence."""
+def paper_entries(answer, listing):
+    """Keep each paper's continuation lines, even when later notes use another list style."""
+    marker = re.compile(r'(?i)^(?:#{1,6}\s+|\||(?:\[\d+\][.:]?|\d+[.):]|[-*+])\s+'
+                        r'|(?:entry|paper)\s+(?:\[\d+\]|#?\d+\b)\s*)+')
+    item = []
+    has_id = False
+    under_heading = False
+    for raw in visible_text(answer).splitlines():
+        line = raw.strip()
+        if not line or re.match(r'(?i)^(?:[-*+]\s+)?authors?\s*:', line):
+            under_heading = False
+            continue
+        # A title can precede its ID. Labeled fields belong to the current item.
+        line = re.sub(r'(?i)^[-*+]\s+(?=(?:title|summary|description|(?:arxiv )?id)\s*:)', '', line)
+        identifier = ARXIV_ID.search(line)
+        # A single bullet directly under an ID/title heading can be its summary.
+        if under_heading and not identifier:
+            line = re.sub(r'^[-*+]\s+', '', line)
+        under_heading = False
+        # Notes sometimes contain bullets explaining which IDs were omitted.
+        if has_id and (line == 'GOAL_DONE' or re.fullmatch(
+                r"(?i)(?:#{1,6}\s+)?(?:notes?|gaps?(?: note)?|missing information|what(?: is|'s) missing)(?::.*)?",
+                line)):
+            break
+        boundary = marker.match(line)
+        # Even a numbered item can discuss a gap and mention another ID.
+        # Accept a paper heading ending in (arXiv:ID) even outside the requested set.
+        mention = False
+        if identifier and not line.startswith('|'):
+            before = line[boundary.end() if boundary else 0:identifier.start()]
+            title_first = (boundary and line[identifier.end():].strip() == ')'
+                           and re.search(r'(?i)\(\s*(?:arxiv\s*:\s*)?$', before))
+            prefix = words(before).removeprefix('title ')
+            prefix = re.sub(r'\b(?:arxiv(?: id)?|id)$', '', prefix).strip()
+            mention = bool(prefix) and not title_first and prefix != words(listing.get(identifier[1], ''))
+        if boundary or (identifier and has_id) or mention:
+            if has_id:
+                yield ' '.join(item)
+            item = []
+            has_id = False
+        if not mention and (item or boundary or identifier):
+            item.append(line)
+            if identifier:
+                has_id = True
+                title = listing.get(identifier[1])
+                under_heading = bool(title) and words(line).endswith(words(title))
+    if has_id:
+        yield ' '.join(item)
+
+
+class PaperGrade(NamedTuple):
+    coverage: tuple[int, int, int]
+    extras: tuple[str, ...]
+    ordered: bool
+    repeated: bool
+
+
+def grade_papers(top, answer):
+    """Measure coverage separately from extra, repeated or out-of-order entries."""
     listing = dict(top)
-    seen, matched, complete = set(), set(), set()
-    for item in entries(answer):
+    requested, extras = [], []
+    matched, complete = set(), set()
+    for item in paper_entries(answer, listing):
         ids = ARXIV_ID.findall(item)
-        if len(ids) != 1 or ids[0] not in listing:
+        if len(ids) != 1:
             continue
         paper = ids[0]
-        seen.add(paper)
+        if paper not in listing:
+            extras.append(paper)
+            continue
+        requested.append(paper)
         title = words(listing[paper])
         _, found, rest = (' ' + words(ARXIV_ID.sub(' ', item)) + ' ').partition(f' {title} ')
         if found and not missing(title):
             matched.add(paper)
-            if rest.strip() != title and has_prose(rest):
+            rest = re.sub(r'^\s*(?:arxiv(?: id)?|id)\b', '', rest).strip()
+            # A trailing author list can contain many words and no study description.
+            byline = re.search(r'\(([^()]*)\)\s*$', item)
+            if byline and not byline[1].rstrip().endswith(('.', '!', '?')) and words(byline[1]) == rest:
+                continue
+            if rest != title and has_prose(rest):
                 complete.add(paper)
-    return len(seen), len(matched), len(complete)
+    seen = set(requested)
+    ordered = list(dict.fromkeys(requested)) == [paper for paper in listing if paper in seen]
+    return PaperGrade((len(seen), len(matched), len(complete)), tuple(dict.fromkeys(extras)),
+                      ordered, len(seen) != len(requested))
+
+
+def paper_coverage(top, answer):
+    """The three counts used by standalone coverage comparisons."""
+    return grade_papers(top, answer).coverage
+
+
+def check_papers(run, top, answer, listing_text):
+    grade = grade_papers(top, answer)
+    ids, titles, complete = grade.coverage
+    detail = f'{ids}/5 IDs, {titles}/5 matching titles, {complete}/5 with summary text (meaning unchecked)'
+    if grade.extras:
+        listed = set(LISTING_ENTRY.findall(listing_text))
+        for present, label in ((True, 'later in listing'), (False, 'absent from listing')):
+            extra = [paper for paper in grade.extras if (paper in listed) == present]
+            if extra:
+                noun = 'ID' if len(extra) == 1 else 'IDs'
+                detail += f', {len(extra)} extra {noun} {label} ({", ".join(extra)})'
+    if grade.repeated:
+        detail += ', repeated IDs'
+    if not grade.ordered:
+        detail += ', out of order'
+    run.check('first five papers in order with matching titles and a summary each',
+              complete == 5 and not grade.extras and not grade.repeated and grade.ordered, detail, soft=True)
 
 
 def video_coverage(answer):
@@ -554,9 +653,7 @@ def arxiv(run, backend, category):
     answer = reply.get('reply') or ''
     run.log('model:\n' + answer[:3000])
     run.require('the web turn answered', status == 200 and answer.strip() != '', f'{status} {reply.get("detail")}')
-    ids, titles, complete = paper_coverage(top, answer)
-    run.check('five listing IDs with matching titles and a summary each', complete == 5,
-              f'{ids}/5 IDs, {titles}/5 matching titles, {complete}/5 with summary text (meaning unchecked)', soft=True)
+    check_papers(run, top, answer, text)
     rows = '\n'.join(f'{n}. [{i}](https://arxiv.org/abs/{i}) {t}' for n, (i, t) in enumerate(top, 1))
     run.notes['arXiv'] = f'Newest in `{category}` (harness fetch):\n\n{rows}\n\nModel summary:\n\n> ' + \
         answer.strip()[:2500].replace('\n', '\n> ')
