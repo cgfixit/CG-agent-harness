@@ -32,8 +32,9 @@ help.
 `/loop [auto] [--web off|fetch|all] [n] [text]` continues local chat:
 bare `/loop` runs three turns, text sets a goal, auto starts after five
 seconds and the last turn requests a complete answer. A run ends on a
-goal change, a repeated reply, the turn or completion-token cap, or
-`loop.max_failures` consecutive failed turns (all web reads failing counts). Replies show token use;
+goal change, a repeated reply, a persistent web refusal, the turn or
+completion-token cap, or `loop.max_failures` consecutive failed turns or,
+counted separately, turns whose web reads all fail. Replies show tokens;
 compaction summaries and server runs' failed or stopped turns also count.
 A final `GOAL_DONE` line signals model-reported completion; at
 `web.run_limits` the server requests a tools-off answer. Opt-in publication corrections also stop at their
@@ -43,11 +44,11 @@ cap. Two zero caps warn; a missing key uses the shipped cap
 ([reloadable limits](INSTALL.md#reload-limits-without-a-restart)).
 
 An unattended browser loop retries a rate-limited turn once, within five
-minutes; a timer over a minute late (hidden tabs) stops the loop.
+minutes; a timer over a minute late (hidden tabs) stops it.
 
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist state under `loops/` and recheck the owner per turn;
-restart does not resume them (the next start marks them `failed`).
+a restart marks them `failed`.
 Attachment and manual loops run in the browser. Each turn has its own
 `web.run_limits` counters; loops wait out a bounded rate-limit delay. A
 failed server-run turn retries after a doubling pause; while the model server is down (refused or reset
