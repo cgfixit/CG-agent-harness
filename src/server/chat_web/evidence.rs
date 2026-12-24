@@ -205,8 +205,7 @@ impl RunEvidence {
                     saved_passages.sort_by_key(|saved| saved.start);
                     for saved in saved_passages {
                         let passage = available.iter().find(|p| p.id == saved.id).cloned().or_else(|| {
-                            sentence_passage(&page.text, &available, saved.start, saved.end)
-                                .filter(|p| p.id == saved.id)
+                            source_span(&page.text, &available, saved.start, saved.end).filter(|p| p.id == saved.id)
                         });
                         if let Some(passage) = passage {
                             if saved.anchor {
@@ -290,6 +289,7 @@ impl<'a> Comparison<'a> {
 pub(super) struct Query<'a> {
     pub focus: &'a str,
     pub comparison: Option<Comparison<'a>>,
+    pub listing: Option<(&'a str, &'a [Passage])>,
 }
 
 impl<'a> From<&'a str> for Query<'a> {
@@ -297,6 +297,7 @@ impl<'a> From<&'a str> for Query<'a> {
         Self {
             focus,
             comparison: None,
+            listing: None,
         }
     }
 }
@@ -440,12 +441,14 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
 // A requested relationship can fall across two retrieval chunks. Deliver its
 // complete source sentence in one existing slot, with offsets bound to the cache.
 fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
+    source_span(text, available, start, end)
+        .filter(|p| p.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS || describes_capacity(&p.text))
+}
+
+// A receipt always describes one contiguous piece of the original snapshot.
+fn source_span(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
     let slice = text.get(start..end)?;
-    let length = slice.chars().count();
-    if slice.is_empty()
-        || length > crate::server::retrieval_ranking::CHUNK_CHARS
-        || (length > super::revision_answer::MAX_EXCERPT_CHARS && !describes_capacity(slice))
-    {
+    if slice.is_empty() || slice.chars().count() > crate::server::retrieval_ranking::CHUNK_CHARS {
         return None;
     }
     let mut passage = available.iter().find(|p| p.start <= start && start < p.end)?.clone();
@@ -621,6 +624,75 @@ fn first_listing_entry<'a>(text: &'a str, focus: &str) -> Option<regex::Match<'a
     ENTRY.find(text)
 }
 
+/// Only a request for the unfiltered prefix of a listing. Topic searches and
+/// single-result lookups keep their usual ranking.
+fn paper_count(question: &str) -> Option<usize> {
+    static FIRST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // Match an affirmative request at the start of a clause. A mention
+        // such as "skip the first five papers" must not replace a focused query.
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|[.!?;:,\n])\s*(?:please\s+)?",
+            r"(?:list|show(?:\s+me)?|give(?:\s+me)?|summarize|for|what\s+are)\s+",
+            r"(?:the\s+)?first\s+([a-z]+|[0-9]{1,2})\s+(?:arxiv\s+)?",
+            r"(?:papers|submissions|preprints|entries)(?:\s+(?:there|here|listed))?\s*(?:[,.:;!?]|$)",
+        ))
+        .expect("ordered paper request")
+    });
+    let count = FIRST.captures(question)?.get(1)?.as_str().to_ascii_lowercase();
+    let words = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    count
+        .parse()
+        .ok()
+        .or_else(|| words.iter().position(|&word| word == count).map(|i| i + 2))
+        .filter(|&n| n >= 2)
+}
+
+/// Keep each ID with its own title and as much of its abstract as fits. Only
+/// complete, previously delivered ranges from this snapshot advance the list.
+fn paper_passages(
+    page: &Page,
+    policy: &crate::server::web_policy::Policy,
+    count: usize,
+    shown: &[String],
+) -> Option<Vec<Passage>> {
+    static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^[ \t]*\[([0-9]+)\][ \t]+arXiv:([0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?\b")
+            .expect("numbered arXiv listing")
+    });
+    let mut headers = HEADER.captures_iter(&page.text).peekable();
+    let available = passages(page, policy);
+    let mut ids = std::collections::HashSet::new();
+    let mut selected = Vec::new();
+    for number in 1..=count {
+        let header = headers.next()?;
+        if header[1].parse::<usize>().ok()? != number || !ids.insert(header.get(2)?.as_str()) {
+            return None;
+        }
+        let start = header.get(0)?.start();
+        let end = headers
+            .peek()
+            .and_then(|h| h.get(0))
+            .map_or(page.text.len(), |h| h.start());
+        let entry = &page.text[start..end];
+        let mut prefix = crate::common::clip_chars(entry, crate::server::retrieval_ranking::CHUNK_CHARS);
+        if prefix.len() < entry.len() {
+            prefix.truncate(prefix.rfind(char::is_whitespace)?);
+        }
+        let title = entry.lines().skip(1).find(|line| !line.trim().is_empty())?;
+        if !title.starts_with("Title:") || title["Title:".len()..].trim().is_empty() || !prefix.contains(title) {
+            return None;
+        }
+        let passage = source_span(&page.text, &available, start, start + prefix.trim_end().len())?;
+        if !shown.contains(&passage.id) {
+            selected.push(passage);
+            if selected.len() == 3 {
+                break;
+            }
+        }
+    }
+    (!selected.is_empty()).then_some(selected)
+}
+
 /// `known_refusal` is this run's remembered final answer for the URL
 /// (`RunEvidence::refusal`). It stands in for the network read only: the
 /// policy check and a fresh cached copy come first, so a revoked rule still
@@ -679,6 +751,18 @@ pub(super) async fn read<'a>(
     let selected_page = page.clone();
     let query = query.into();
     let question = query.focus.to_owned();
+    let papers = query
+        .listing
+        .filter(|_| page.url.starts_with("https://arxiv.org/list/"))
+        .and_then(|(request, shown)| {
+            let count = paper_count(request)?;
+            let ids = shown
+                .iter()
+                .filter(|p| p.url == page.url && p.content_hash == page.content_hash)
+                .map(|p| p.id.clone())
+                .collect::<Vec<_>>();
+            Some((count, ids))
+        });
     let comparison = query.comparison.is_some();
     let wants_issue_date = query.comparison.is_some_and(|c| c.issue_date);
     let wants_funder_role = query.comparison.is_some_and(|c| c.original_funder_role);
@@ -697,6 +781,12 @@ pub(super) async fn read<'a>(
         permit,
         move |checkpoint| {
             checkpoint()?;
+            if let Some((count, shown)) = papers {
+                if let Some(selected) = paper_passages(&selected_page, &policy, count, &shown) {
+                    checkpoint()?;
+                    return Ok(selected);
+                }
+            }
             let focused = retrieve(std::slice::from_ref(&selected_page), &policy, &question, None, 3)?;
             let entry = (!comparison)
                 .then(|| first_listing_entry(&selected_page.text, &question))
@@ -1049,7 +1139,11 @@ mod tests {
             let (_, found, _) = read(
                 &web,
                 url,
-                Query { focus, comparison },
+                Query {
+                    focus,
+                    comparison,
+                    listing: None,
+                },
                 false,
                 true,
                 None,
@@ -1120,7 +1214,11 @@ mod tests {
             let (result, delivered, _) = read(
                 &web,
                 url,
-                Query { focus, comparison },
+                Query {
+                    focus,
+                    comparison,
+                    listing: None,
+                },
                 false,
                 true,
                 None,
@@ -1408,6 +1506,7 @@ mod tests {
         );
         web.cache_page(&revision_page(url, text), None).unwrap();
         let query = Query {
+            listing: None,
             comparison: Comparison::for_goal("What eligibility and reimbursement deadlines changed in the correction?"),
             focus: "eligibility reimbursement deadline",
         };
@@ -1446,6 +1545,7 @@ mod tests {
         );
         web.cache_page(&revision_page(url, text), None).unwrap();
         let query = Query {
+            listing: None,
             comparison: Comparison::for_goal("What eligibility and reimbursement deadlines changed in the correction?"),
             focus: "eligibility reimbursement deadline",
         };
@@ -1488,6 +1588,7 @@ mod tests {
             );
             web.cache_page(&revision_page(url, text), None).unwrap();
             let query = Query {
+                listing: None,
                 comparison: Comparison::for_goal(
                     "Where did the correction say the eligibility decision is documented?",
                 ),
@@ -1550,7 +1651,11 @@ mod tests {
             let found = read(
                 &web,
                 &url,
-                Query { focus, comparison },
+                Query {
+                    focus,
+                    comparison,
+                    listing: None,
+                },
                 false,
                 false,
                 None,
