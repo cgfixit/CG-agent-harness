@@ -225,6 +225,24 @@ for (const [extra, conclusion] of [[{}, 'success'], [{ CONCLUSION: 'neutral', TH
     assert.equal(f.writes[0].conclusion, conclusion);
   });
 }
+// A run cancelled as a whole closes neutral and publishes no verdict, whether the
+// cancel landed before or after evaluate reached one. A timeout cancels evaluate
+// alone, and a failed evaluation or a moved head stays red.
+const replaced = { EVAL_RESULT: 'cancelled', RUN_CANCELLED: 'true' };
+const moved = { ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } };
+for (const [extra, conclusion, livePr] of [
+  [{ ...replaced, FINISHED: '', CONCLUSION: '', THREAD_COUNT: '', RUNNING_COUNT: '', STALE_BODY: '' }, 'neutral'],
+  [replaced, 'neutral'],
+  [{ ...replaced, CONCLUSION: 'neutral', THREAD_COUNT: '2' }, 'neutral'],
+  [{ ...replaced, RUN_CANCELLED: 'false' }, 'failure'],
+  [{ ...replaced, EVAL_RESULT: 'failure' }, 'failure'],
+  [replaced, 'failure', moved],
+]) {
+  await check(publish, { env: extra, livePr }, f => {
+    assert.equal(f.writes[0].conclusion, conclusion, JSON.stringify(extra));
+    assert.equal(f.writes[0].output.title.startsWith('Superseded'), conclusion === 'neutral');
+  });
+}
 for (const key of ['MARKER_RESULT', 'EVAL_RESULT']) {
   await check(publish, { env: { [key]: 'skipped' } }, f => assert.equal(f.writes.length, 0));
 }

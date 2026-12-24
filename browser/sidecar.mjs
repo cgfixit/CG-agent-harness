@@ -1163,6 +1163,7 @@ async function locatorFor(target) {
 // a script starts during another action stays in the Page request details.
 function watchRedirect() {
   let outside;
+  let refusedFrame;
   // A throw here would end the sidecar, so nothing in it may.
   const seen = (response) => {
     try {
@@ -1178,12 +1179,24 @@ function watchRedirect() {
       const location = response.headers().location;
       if (!location) return;
       const target = new URL(location, response.url()).href;
-      if (!allowed(target)) outside = originOf(target);
+      if (!allowed(target)) {
+        outside = originOf(target);
+        refusedFrame = frame;
+      }
     } catch {}
   };
   context.on("response", seen);
   return {
     origin: () => outside,
+    // A failed link action can return before Chrome commits its error page.
+    // Only that tab's pending main-frame commit can interrupt our next goto.
+    async waitForErrorPage() {
+      if (!refusedFrame || refusedFrame !== page.mainFrame() || refusedFrame.url().startsWith("chrome-error:")) return;
+      await page.waitForEvent("framenavigated", {
+        predicate: (frame) => frame === refusedFrame && frame.url().startsWith("chrome-error:"),
+        timeout: 1000,
+      }).catch(() => {});
+    },
     stop: () => {
       context.off("response", seen);
       return outside;
@@ -1263,7 +1276,10 @@ async function loadingAction(run) {
       failure = error;
     }
     const outside = redirect.origin();
-    if (outside) throw redirectRefused(outside);
+    if (outside) {
+      await redirect.waitForErrorPage();
+      throw redirectRefused(outside);
+    }
     const actionBlocked = failure && String(failure.message || failure).includes("ERR_BLOCKED_BY_CLIENT");
     let failed = blockedNav.seen() || blockedErrorPage() || actionBlocked;
     if (!failed && blockedLoads !== before) {

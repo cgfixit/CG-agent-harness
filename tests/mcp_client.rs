@@ -402,6 +402,31 @@ async fn network_denial_and_explicit_unrestricted_grant_match_an_owned_listener(
     }
 }
 
+/// glibc takes its name servers from `/etc/resolv.conf`, so a server granted the
+/// network resolves no host name without it. A server denied the network is not
+/// shown it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_a_network_grant_shows_a_server_the_host_resolver() {
+    let host = std::fs::read_to_string("/etc/resolv.conf").expect("this host resolves names");
+    // `fs_probe` reads this much of a file.
+    let host: String = host.chars().take(1024).collect();
+    for (policy, expected) in [("deny", "denied"), ("unrestricted", host.as_str())] {
+        let yaml = stdio_yaml().replace("\"network\":\"deny\"", &format!("\"network\":\"{policy}\""));
+        let server = McpServer::boot(&yaml, &[]).await;
+        let (status, body) = server
+            .call(json!({"server":"fixture","tool":"fs_probe","confirm":true,
+            "arguments":{"reads":{"resolver":"/etc/resolv.conf"},"writes":{}}}))
+            .await;
+        if !stdio_executed(status, &body) {
+            continue;
+        }
+        assert_eq!(status, 200, "{body}");
+        let result: Value = serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["resolver"], expected, "network: {policy}");
+    }
+}
+
 fn named_backends() -> &'static [&'static str] {
     &["darwin-seatbelt", "linux-bwrap", "linux-bwrap-fs"]
 }
