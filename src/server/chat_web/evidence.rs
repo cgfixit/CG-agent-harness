@@ -230,7 +230,7 @@ impl RunEvidence {
     }
 }
 
-fn fresh(fetched_at: f64, stale_seconds: u64) -> bool {
+pub(super) fn fresh(fetched_at: f64, stale_seconds: u64) -> bool {
     let age = crate::common::now_ts() - fetched_at;
     age >= 0.0 && age <= stale_seconds as f64
 }
