@@ -91,21 +91,23 @@ chronologies). Omitted `refresh` permits reuse only after delivery within
 that loop; `true` refreshes once per URL per turn; `false` permits
 policy-checked reuse.
 
-[Capture and observation](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation)
-label cache reuse `cached-passages`, goal context `restored-passages`;
-neither needs fresh HTML; a Google challenge may supply HTML without
-listings. Observation never changes routing. For successful calls, compare
-delivery `web_observation` hashes with fitted bytes by turn and channel;
-missing scans leave coverage unknown; time scans separately.
+[Capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation)
+never changes routing. Check fitted `web_observation` hashes per
+turn/channel. Time scans separately. Missing scans leave coverage
+unknown. `cached-passages` and `restored-passages` need no HTML. Google challenges
+can lack listings.
 
-A useful changed batch is digested (≤1,024 tokens) before the next
-decision; invalid digest JSON keeps valid passages, showing the failure.
-Quotes must match supplied passages (whitespace aside) and still need
-semantic review; one over 160 characters drops its claim. Each run starts
-empty, keeping the 9 latest URL/hash references (3 passage IDs each), 16
-queries and one validated packet; restore checks permissions, age and
-hashes, mapping citations to URLs. `web.carry_forward_sources` lists
-permitted earlier URLs and queries from `web_sources`.
+Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replayed
+batches on one unchanged cached page can prompt tools-off synthesis
+before dispatch. Refresh requests run normally. Duplicate deliveries
+can also trigger synthesis.
+
+Changed evidence gets a digest (≤1,024 tokens). Invalid JSON preserves
+passages and reports failure. Quotes must match modulo whitespace and need
+semantic review. Quotes over 160 characters invalidate claims. Runs retain
+9 latest URL/hash pairs (3 passage IDs each), 16 queries and one validated
+packet. Restore rechecks permissions, age and hashes, mapping citations to URLs. `web.carry_forward_sources` lists permitted prior URLs and queries
+from `web_sources`.
 
 Batches are validated before dispatch; bounds fail per call; overflow
 (`WEB_TOOL_LIMIT`) or total failure withdraws tools (typed selection may

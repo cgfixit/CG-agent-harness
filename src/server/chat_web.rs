@@ -265,6 +265,71 @@ fn effective_refresh(sent: Option<bool>, loop_turn: bool, delivered: bool, refre
     }
 }
 
+/// Some models append the whole completed read plan to a final answer.
+/// A single follow-up may deliberately advance a listing, even with the
+/// same query. Only consider a batch replaying the entire sequence on one
+/// page. A new focus, explicit refresh or incomplete result always runs.
+async fn repeats_plan(web: &WebTool, calls: &[Value], events: &[Value]) -> bool {
+    if calls.len() < 2 || web.limits.run_limits.reads != 0 {
+        return false;
+    }
+    let reads: Vec<_> = events.iter().filter(|e| e["tool"] != "web_evidence").collect();
+    if reads.is_empty() || !calls.len().is_multiple_of(reads.len()) {
+        return false;
+    }
+    let first = reads[0];
+    let Some(url) = first["target"].as_str() else {
+        return false;
+    };
+    let Some(hash) = first["result"]["content_hash"].as_str() else {
+        return false;
+    };
+    for (call, read) in calls.iter().zip(reads.into_iter().cycle()) {
+        let f = &call["function"];
+        let Some(args) = f["arguments"].as_str() else {
+            return false;
+        };
+        let result = &read["result"];
+        if f["name"] != "web_fetch"
+            || read["tool"] != "web_fetch"
+            || read["ok"] != true
+            || result["url"] != url
+            || result["content_hash"] != hash
+            || read["target"] != url
+            || result.get("redirected_from").is_some()
+            || result["receipts"].as_array().is_none_or(Vec::is_empty)
+            || !fetch_args(args).is_ok_and(|a| a.url == url && a.refresh != Some(true))
+            || tool_args_record("web_fetch", args) != read["args"]
+        {
+            return false;
+        }
+    }
+    let (url, hash) = (url.to_owned(), hash.to_owned());
+    web.off_worker(move |web, _| {
+        let page = web.read_page(&web.cache_path(&url), None)?;
+        Ok(page.url == url && page.content_hash == hash && evidence::fresh(page.fetched_at, web.limits.stale_seconds))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// A loop can repeat several earlier calls together. Compare only with
+/// completed batches in this turn, never other calls in the current batch.
+fn repeated_read(read: &Value, prior: &[Value]) -> bool {
+    let result = &read["result"];
+    read["tool"] == "web_fetch"
+        && read["ok"] == true
+        && result["cache_reused"] == true
+        && result["receipts"].as_array().is_some_and(|ids| !ids.is_empty())
+        && prior.iter().any(|old| {
+            old["tool"] == "web_fetch"
+                && old["ok"] == true
+                && old["target"] == read["target"]
+                && old["args"] == read["args"]
+                && old["result"]["receipts"] == result["receipts"]
+        })
+}
+
 /// Estimated tokens of a model call: UTF-8 bytes / 4 of what is sent, calibrated.
 pub(crate) fn prompt_estimate(bytes: usize, token_ratio: f64) -> u64 {
     super::compaction::calibrated_tokens((bytes as u64).div_ceil(4), token_ratio)
@@ -1213,6 +1278,7 @@ async fn run_inner(
     };
     let extra_system_tokens = super::compaction::estimate_tokens(system).saturating_sub(base_system_tokens);
     let mut evidence_changed = false;
+    let mut complete_selections = true;
     let mut peak_extra = 0u64;
     let mut tools_withheld = !web_mode.enabled();
     let mut initial_prompt_tools = false;
@@ -1761,12 +1827,35 @@ async fn run_inner(
                 "message":format!("web.total_tokens has no room for a minimal result from each call in this {}-call batch; none ran, and web tools were withdrawn", calls.len())}));
             continue;
         }
+        let marked = loop_turn
+            && message["content"]
+                .as_str()
+                .is_some_and(super::routes::core::reply_has_goal_done);
+        if marked
+            && complete_selections
+            && comparison.is_none()
+            && affordable == calls.len()
+            && repeats_plan(web, calls, &events).await
+        {
+            check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+            // Discard the entire mixed message. The next model call gets only
+            // the prior conversation and evidence, with no tools available.
+            tools_withheld = true;
+            state
+                .audit
+                .log(json!({"event":"web_loop_finish","withheld":calls.len()}));
+            events.push(json!({"tool":"web","ok":true,"code":"WEB_TOOLS_WITHHELD",
+                "message":"The model reported completion and repeated its read plan. Asking for a final answer without rerunning it."}));
+            continue;
+        }
         used_calls += affordable;
         messages.push(batch);
         if affordable < calls.len() {
             state.audit.log(json!({"event":"web_tool_overflow","ran":affordable,
                 "refused":calls.len() - affordable,"loop_turn":loop_turn}));
         }
+        let batch_start = events.len();
+        let mut new_ranges = 0usize;
         let mut batch_ok = 0usize;
         let mut review_listing = None;
         for (index, call) in calls.iter().enumerate() {
@@ -2099,6 +2188,7 @@ async fn run_inner(
             let result = match result {
                 Ok(mut result) => {
                     if name == "web_fetch" {
+                        let selected_count = selected.len();
                         let bounded_revision = comparison.is_some_and(evidence::Comparison::uses_verbatim_answer);
                         let delivered = if bounded_revision {
                             run_evidence.revision_passages.deliver(&mut result, selected)
@@ -2119,6 +2209,9 @@ async fn run_inner(
                                 }
                             }
                         }
+                        // A partial selection cannot establish that the requested
+                        // evidence was already delivered, even on a matching page.
+                        complete_selections &= selected_count == delivered.len() && selected_count != 0;
                         run_evidence.remember(&delivered, comparison);
                         if let Some(id) = run_id {
                             // A failed inference can retry the turn after its read allowance was spent.
@@ -2126,6 +2219,9 @@ async fn run_inner(
                         }
                         for passage in delivered {
                             if !passages.iter().any(|p| p.id == passage.id) {
+                                // Only whole fitted passages enter this set. IDs
+                                // bind the URL, content hash and source range.
+                                new_ranges += 1;
                                 passages.push(passage);
                             }
                         }
@@ -2229,6 +2325,27 @@ async fn run_inner(
             // offered, and the model answers with what it has. A spent call
             // allowance ends the rounds the same way.
             tools_withheld = true;
+        }
+        if loop_turn {
+            let (prior, current) = events.split_at(batch_start);
+            let finish = marked
+                && complete_selections
+                && comparison.is_none()
+                && new_ranges == 0
+                && calls.iter().all(|call| call["function"]["name"] == "web_fetch")
+                && current.len() == calls.len()
+                && current.iter().all(|read| repeated_read(read, prior));
+            state.audit.log(
+                json!({"event":"web_loop_batch","calls":calls.len(),"new_ranges":new_ranges,
+                "marked":marked,"finish":finish}),
+            );
+            // Ask for a normal final reply. Text accompanying calls is never
+            // promoted to an answer or trusted as permission to skip a read.
+            if finish {
+                events.push(json!({"tool":"web","ok":true,"code":"WEB_TOOLS_WITHHELD",
+                    "message":"The completed batch repeated earlier passages. Answering without further tools."}));
+                tools_withheld = true;
+            }
         }
         if batch_ok == 0 && !fetch_retries.as_ref().is_some_and(|r| r.offered_in(turn)) {
             // Every call in this batch failed and no shortened retry was offered. Each failure is already that
