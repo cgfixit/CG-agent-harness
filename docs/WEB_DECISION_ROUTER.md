@@ -79,16 +79,17 @@ Firecrawl's 402/429.
 
 ### Passage selection and loop carryover
 
-[Evidence selection](../src/server/chat_web/evidence.rs) runs focused
-BM25: ≤3 passages per read, 2 per page across pages, receipts over whole
-passages. Markdown headings end dated-revision continuations; revision
-quotes may span adjacent passages of one snapshot in either order. Facts
-keep assigned evidence IDs, affiliation pairs included. [Revision answers](../src/server/chat_web/revision_answer.rs) keep
-requested issue dates, probabilities, funder roles and collaboration
-sentences (600 characters, with actor and capacity), and set per-kind
-citations (editions, issues, notices, signers, salaries, corrections,
-chronologies). Omitted `refresh` permits reuse only after delivery within
-that loop; `true` refreshes once per URL per turn; `false` permits
+[Focused BM25](../src/server/chat_web/evidence.rs) selects ≤3 passages/read,
+2/page across pages. Receipts require whole passages. Ordered arXiv
+requests prioritize unseen entries, keeping IDs, titles and openings
+together (≤1,200 characters each). Headings end dated-revision
+continuations. Revision quotes span adjacent passages of one snapshot
+in either order. Facts retain evidence IDs, affiliation pairs included.
+[Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
+dates, probabilities, funder roles and collaboration sentences (600 characters,
+actor and capacity), citing editions, issues, notices, signers, salaries,
+corrections and chronologies. Omitting `refresh` allows reuse only after
+in-loop delivery. `true` refreshes once per URL per turn. `false` permits
 policy-checked reuse.
 
 [Capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation)

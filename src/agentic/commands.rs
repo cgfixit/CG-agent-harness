@@ -280,20 +280,29 @@ fn bundle_context_text(bundle: &Value) -> Option<String> {
             parts.push(format!("Issue body:\n{b}"));
         }
     }
-    if let Some(d) = bundle.get("diff").and_then(|d| d.as_str()).filter(|d| !d.is_empty()) {
-        parts.push(format!("Diff:\n{d}"));
+    let prose = parts.join("\n\n");
+    let diff = match bundle.get("diff").and_then(|d| d.as_str()) {
+        Some(d) if !d.is_empty() => format!("Diff:\n{d}"),
+        _ => String::new(),
+    };
+    let fed: Vec<String> = [clip_beside(&prose, &diff), clip_beside(&diff, &prose)]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!fed.is_empty()).then(|| fed.join("\n\n"))
+}
+
+/// `text` clipped to what `other` leaves of the context budget, and never below
+/// half of it: neither a long description nor a long diff crowds the other out.
+fn clip_beside(text: &str, other: &str) -> String {
+    let room = MAX_LOOP_CONTEXT_CHARS
+        .saturating_sub(other.chars().count())
+        .max(MAX_LOOP_CONTEXT_CHARS / 2);
+    if text.chars().count() <= room {
+        return text.to_string();
     }
-    if parts.is_empty() {
-        return None;
-    }
-    let text = parts.join("\n\n");
-    if text.chars().count() > MAX_LOOP_CONTEXT_CHARS {
-        return Some(format!(
-            "{}\n... [context truncated at {MAX_LOOP_CONTEXT_CHARS} chars]",
-            crate::common::clip_chars(&text, MAX_LOOP_CONTEXT_CHARS)
-        ));
-    }
-    Some(text)
+    let kept = crate::common::clip_chars(text, room);
+    format!("{kept}\n... [context truncated at {room} chars]")
 }
 
 fn refuse_if_injected(ctx: &AgenticCtx, text: &str, field: &str, verb: &str) -> Option<u8> {
@@ -1152,5 +1161,24 @@ mod tests {
             blocking.iter().all(|f| f["field"] != "issue.comments[0].body"),
             "{blocking:?}"
         );
+    }
+
+    #[test]
+    fn a_long_description_and_a_long_diff_both_reach_the_planner() {
+        let max = MAX_LOOP_CONTEXT_CHARS;
+        let fed = |body: usize, diff: usize| {
+            let (body, diff) = ("#".repeat(body), "+".repeat(diff));
+            let text = bundle_context_text(&json!({"pr": {"title": "t", "body": body}, "diff": diff})).unwrap();
+            let count = |mark: char| text.chars().filter(|c| *c == mark).count();
+            (count('#'), count('+'), text.contains("[context truncated at"))
+        };
+        assert_eq!(fed(100, 100), (100, 100, false));
+        let (_, diff, clipped) = fed(2 * max, 100);
+        assert_eq!((diff, clipped), (100, true), "a long description");
+        let (body, _, clipped) = fed(100, 2 * max);
+        assert_eq!((body, clipped), (100, true), "a long diff");
+        let (body, diff, _) = fed(2 * max, 2 * max);
+        assert!(body > max / 3 && diff > max / 3, "body {body}, diff {diff}");
+        assert!(body + diff <= max, "body {body}, diff {diff}");
     }
 }

@@ -15,15 +15,15 @@ and a temporary profile. A clone needs
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`.
 The app writes its compiled-in sidecar to `<home>/browser` beside
 `browser prepare`'s Playwright, refusing a bundled sidecar, manifest or
-lockfile differing from the build. Its environment holds no provider
-or GitHub credentials; task text travels in a private file, hashed for
-audit.
+lockfile unlike the build. Its environment holds no keys, so
+`models.local_llm.api_key` must be literal, not `env:NAME`; task
+text travels in a private file, hashed for audit.
 
 Observations carry expiring ARIA refs, 40 elements and 4,000 characters;
 `observe` takes `page` and `find`. A tuned window too small for the task
 returns `409 BROWSER_WINDOW` before launch. Shipped limits: 12 turns, 300
 seconds (20 reserved to report); turn exhaustion or a later model timeout
-returns a partial report (`finished: false`, reason in `report.stopped`).
+returns a partial report (`finished: false`, see `report.stopped`).
 Three consecutive failures stop a task; a tab or cross-site frame stuck in
 a script costs each action a bounded wait. Tasks run as detached jobs.
 
@@ -54,7 +54,7 @@ a script costs each action a bounded wait. Tasks run as detached jobs.
   and `/loop` have no browser tools.
 
 Tests: [source](../src/common/browser_host.rs), [fixtures](../.github/workflows/README.md),
-`scripts/browse-console-acceptance.mjs` (console takeover).
+`scripts/browse-console-acceptance.mjs`.
 
 ## Roadmap: broader browser use
 
