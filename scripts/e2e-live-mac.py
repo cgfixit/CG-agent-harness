@@ -494,7 +494,7 @@ def trailing_credit(text):
 
 
 def paper_lines(answer, listing):
-    """Join a separate summary to a paper only by an unambiguous bracket label."""
+    """Join a separate summary to a paper only by an unambiguous matching list label."""
     lines = visible_text(answer).splitlines()
     headings, summaries = {}, {}
     group = headings
@@ -516,21 +516,27 @@ def paper_lines(answer, listing):
                 break
             group = summaries
             continue
-        row = re.fullmatch(r'(?:[-*+]\s+)?\[(\d+)\]\s+(.+)', line)
+        row = re.fullmatch(r'(?:[-*+]\s+)?(\[\d+\]|\d+[.)])\s+(.+)', line)
         if group is summaries:
             if not row or ARXIV_ID.search(line):
                 break
             value = row[2]
         elif row and (identifier := ARXIV_ID.search(line)):
             title = listing.get(identifier[1])
-            value = i if title and words(line).endswith(words(title)) else None
+            # Match the complete title after the ID. When both lists carry
+            # the same unique label, the ID's field name is immaterial.
+            prefix = line[row.start(2):identifier.start()].strip()
+            field = not prefix or re.fullmatch(r'(?i)\w+(?:\s+id)?\s*:', prefix)
+            paired = field and title and words(line[identifier.end():]) == words(title)
+            value = (i, identifier.start()) if paired else None
         else:
             continue
         group[row[1]] = None if row[1] in group else value
     for key, summary in summaries.items():
-        index = headings.get(key)
-        if index is not None and summary and not re.match(r'(?i)authors?\s*:', summary):
-            lines[index] += ' ' + summary
+        heading = headings.get(key)
+        if heading is not None and summary and not re.match(r'(?i)authors?\s*:', summary):
+            index, start = heading
+            lines[index] = f'{key} {lines[index][start:]} {summary}'
     return lines
 
 
