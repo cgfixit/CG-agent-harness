@@ -109,9 +109,9 @@ permitted earlier URLs and queries from `web_sources`.
 
 Harness validates batches before dispatch, enforcing per-call limits.
 Overflow (`WEB_TOOL_LIMIT`) or total failure withdraws tools. Typed selection
-can retry shortened, rechecked overlong fetch queries. When tools close
-after multiple rounds with passages, a reminder requests supported
-answers if space permits. Empty answers get one tools-off retry. Loops keep
+can retry shortened, rechecked overlong fetch queries. After multiple
+rounds deliver passages, Harness adds a closing reminder if space permits.
+Overflow includes one. Empty answers get one tools-off retry. Loops keep
 passages through inference failures. `WEB_FINAL_EMPTY` increments
 `tool_failures` despite successful reads. Recovery resets the streak, retaining
 errors. The last counted turn requests gaps. `GOAL_DONE` reports unverified

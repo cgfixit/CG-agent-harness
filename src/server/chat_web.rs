@@ -1223,6 +1223,7 @@ async fn run_inner(
     let mut initial_extra = 0u64;
     let mut answer_now_sent = false;
     let mut passage_rounds = 0usize;
+    let mut overflow_notice_sent = false;
     // One round past the tool-call ceiling: the single ANSWER_NOW retry, which
     // offers no tools and so cannot spend a call.
     for turn in 0..=web.limits.chat_tool_calls + 1 {
@@ -1391,7 +1392,7 @@ async fn run_inner(
         // Keep the tool result last after a single batch, even if it contains
         // many calls or a later batch fails. Count the note and its separator.
         let mut closing_note = false;
-        if !round_fits && passage_rounds >= 2 && !answer_now_sent {
+        if !round_fits && passage_rounds >= 2 && !overflow_notice_sent && !answer_now_sent {
             let note = json!({"role":"user","content":FINISH_WEB_ANSWER});
             let proposed = prompt_estimate(sent + 1 + serde_json::to_vec(&note)?.len(), token_ratio);
             if proposed.saturating_add(reservation) <= web.limits.total_tokens {
@@ -1810,6 +1811,8 @@ async fn run_inner(
                 .ok_or_else(|| error("WEB_TOOL_ARGUMENTS", "invalid tool arguments"))?;
             if index >= affordable {
                 // Past the allowance: nothing is resolved, charged or sent.
+                // This tool result already tells the model that tools are closed.
+                overflow_notice_sent = true;
                 let message = "this turn's web call allowance (web.chat_tool_calls) is spent; this call did not run";
                 events.push(json!({"tool":name,"ok":false,"target":tool_argv(name, args).first(),
                     "args":tool_args_record(name, args),"code":"WEB_TOOL_LIMIT","message":message}));
