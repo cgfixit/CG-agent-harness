@@ -509,6 +509,10 @@ const GRANTED_SEARCH_NOTICE: &str =
 /// session.
 pub(crate) const ANSWER_NOW: &str = "Harness note, not a new user turn: no web tools are available for the rest of this turn. Answer now in plain text. Respect the user's source limits and fallback. Cite only URLs in successful results. If required evidence is missing, say so instead of filling the gap from memory.";
 
+/// A forced stop after successive reads can otherwise end in a promise to read more.
+/// Preserve exact-output requests, including a user's literal fallback.
+const FINISH_WEB_ANSWER: &str = "Harness note, not a new user turn: web tools are closed for this turn. Give the final answer now from permitted evidence. If asked for an exact value or fallback, output it alone. A shorter list is fine. Include only supported items in the requested range. Copy any identifiers verbatim from results. State gaps if allowed.";
+
 /// On the no-tools retry, a second URL in the question can be permitted
 /// but still unread. Keep the usual note for any successes or prior evidence.
 fn web_retry_note(events: &[Value], has_evidence: bool) -> &'static str {
@@ -1217,6 +1221,8 @@ async fn run_inner(
     let mut initial_prompt_tools = false;
     let mut initial_extra = 0u64;
     let mut answer_now_sent = false;
+    let mut passage_rounds = 0usize;
+    let mut overflow_notice_sent = false;
     // One round past the tool-call ceiling: the single ANSWER_NOW retry, which
     // offers no tools and so cannot spend a call.
     for turn in 0..=web.limits.chat_tool_calls + 1 {
@@ -1377,11 +1383,23 @@ async fn run_inner(
                 .saturating_add(reservation)
                 <= web.limits.total_tokens;
         // Charge what is sent: the tool definitions only when tools are offered.
-        let (available, estimate) = if round_fits {
+        let (available, mut estimate) = if round_fits {
             (offered.as_slice(), with_tools)
         } else {
             (&[][..], prompt_estimate(sent, token_ratio))
         };
+        // Keep the tool result last after a single batch, even if it contains
+        // many calls or a later batch fails. Count the note and its separator.
+        let mut closing_note = false;
+        if !round_fits && passage_rounds >= 2 && !overflow_notice_sent && !answer_now_sent {
+            let note = json!({"role":"user","content":FINISH_WEB_ANSWER});
+            let proposed = prompt_estimate(sent + 1 + serde_json::to_vec(&note)?.len(), token_ratio);
+            if proposed.saturating_add(reservation) <= web.limits.total_tokens {
+                messages.push(note);
+                estimate = proposed;
+                closing_note = true;
+            }
+        }
         if estimate.saturating_add(reservation) > web.limits.total_tokens {
             return Err(error("WEB_TOKEN_BUDGET", "chat web token budget exhausted"));
         }
@@ -1471,6 +1489,10 @@ async fn run_inner(
                 )
                 .await
         };
+        if closing_note {
+            // The empty-answer retry must see the original transcript and budget.
+            messages.pop();
+        }
         let call = ModelCall {
             path: "web",
             model,
@@ -1790,6 +1812,7 @@ async fn run_inner(
         let batch_start = events.len();
         let mut new_ranges = 0usize;
         let mut batch_ok = 0usize;
+        let mut delivered_in_batch = false;
         let mut review_listing = None;
         for (index, call) in calls.iter().enumerate() {
             let id = call["id"]
@@ -1810,6 +1833,8 @@ async fn run_inner(
                 .ok_or_else(|| error("WEB_TOOL_ARGUMENTS", "invalid tool arguments"))?;
             if index >= affordable {
                 // Past the allowance: nothing is resolved, charged or sent.
+                // This tool result already tells the model that tools are closed.
+                overflow_notice_sent = true;
                 let message = "this turn's web call allowance (web.chat_tool_calls) is spent; this call did not run";
                 events.push(json!({"tool":name,"ok":false,"target":tool_argv(name, args).first(),
                     "args":tool_args_record(name, args),"code":"WEB_TOOL_LIMIT","message":message}));
@@ -2130,6 +2155,7 @@ async fn run_inner(
                         } else {
                             evidence::delivered(&mut result, selected)
                         };
+                        delivered_in_batch |= !delivered.is_empty();
                         evidence_changed |= delivered.iter().any(|p| !passages.iter().any(|old| old.id == p.id));
                         if let (Some(url), Some(hash)) = (result["url"].as_str(), result["content_hash"].as_str()) {
                             if passages.iter().any(|old| old.url == url && old.content_hash != hash) {
@@ -2255,6 +2281,7 @@ async fn run_inner(
             }
             messages.push(tool);
         }
+        passage_rounds += usize::from(delivered_in_batch);
         if insufficient_signal || affordable < calls.len() {
             // #772: a legitimate stop, not a failure: no further round is
             // offered, and the model answers with what it has. A spent call

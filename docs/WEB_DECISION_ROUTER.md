@@ -110,15 +110,16 @@ semantic review. Quotes over 160 characters invalidate claims. Runs retain
 packet. Restore rechecks permissions, age and hashes, mapping citations to URLs. `web.carry_forward_sources` lists permitted prior URLs and queries
 from `web_sources`.
 
-Batches are validated before dispatch; bounds fail per call; overflow
-(`WEB_TOOL_LIMIT`) or total failure withdraws tools (typed selection may
-retry an overlong fetch focus, shortened, rechecked, for a read). Empty
-answers get one tools-off retry; loops keep passages through inference
-failures. `WEB_FINAL_EMPTY` counts toward `tool_failures` despite successful
-reads; recovery resets the streak, keeping per-call errors. On its last turn a
-counted loop asks for an answer naming gaps. `GOAL_DONE` reports unverified completion
-and, for opt-in publication revisions with retained passages, asks for one
-tools-off synthesis within limits.
+Harness validates batches before dispatch, enforcing per-call limits.
+Overflow (`WEB_TOOL_LIMIT`) or total failure withdraws tools. Typed selection
+can retry shortened, rechecked overlong fetch queries. After multiple
+rounds deliver passages, Harness adds a closing reminder if space permits.
+Overflow includes one. Empty answers get one tools-off retry. Loops keep
+passages through inference failures. `WEB_FINAL_EMPTY` increments
+`tool_failures` despite successful reads. Recovery resets the streak, retaining
+errors. The last counted turn requests gaps. `GOAL_DONE` reports unverified
+completion and requests one bounded tools-off synthesis for opt-in publication
+revisions with retained passages.
 
 ### Budgets and verification
 
