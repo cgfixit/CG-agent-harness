@@ -282,10 +282,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the fixture binds only ephemeral loopback.
         let primary = format!("http://{}/v1", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 because this fixture uses no credentials and binds only to loopback.
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        // Bound but never listening: the fallback refuses connections.
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap(); // DevSkim: ignore DS162092 because this unit test needs a refused loopback port.
-        let fallback = format!("http://127.0.0.1:{}/v1", reserved.local_addr().unwrap().port()); // DevSkim: ignore DS162092 because this unit test needs a refused loopback origin.
+        let fallback = format!("http://127.0.0.1:{}/v1", crate::common::refused_port()); // DevSkim: ignore DS162092 because this unit test needs a refused loopback origin.
         let picked = resolved(&format!(
             concat!(
                 "models:\n  local_llm:\n",
@@ -301,7 +298,6 @@ mod tests {
         .await;
         assert_eq!((picked.source.as_str(), picked.model.as_str()), ("primary", "llama3.2"));
         assert!(!picked.degraded, "an installed primary is a positive selection");
-        drop(reserved);
         server.abort();
     }
 

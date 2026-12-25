@@ -203,14 +203,13 @@ async fn job_cancel_stops_observed_nested_sandbox_groups_and_preserves_a_sibling
     let store = cgagentharness::server::agent_jobs::JobStore::new();
     store.insert_running("local", "fixture", "real-repo-run", task);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !marker.exists() && Instant::now() < deadline {
+    // The shell creates the marker before it writes the pid: poll for the pid,
+    // not the file, which a reader can find empty.
+    let recorded = || std::fs::read_to_string(&marker).ok()?.trim().parse::<i32>().ok();
+    while recorded().is_none() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let check = std::fs::read_to_string(&marker)
-        .expect("actual native sandbox check must start")
-        .trim()
-        .parse::<i32>()
-        .unwrap();
+    let check = recorded().expect("actual native sandbox check must start");
     let wrapper = std::fs::read_to_string(tmp.path().join("scratch/wrapper-pid"))
         .unwrap()
         .trim()
