@@ -52,6 +52,7 @@ fi
 # text after the footer keeps it from being last, so it is not stripped, and a
 # look-alike link or an earlier footer is left in place. With no such footer the
 # body is unchanged.
+tooling_footer=0
 if stripped="$(printf '%s\n' "$body" | tr -d '\r' | awk '
   {
     line[NR] = $0
@@ -65,6 +66,7 @@ if stripped="$(printf '%s\n' "$body" | tr -d '\r' | awk '
   }
 ')"; then
   body="$stripped"
+  tooling_footer=1
 fi
 
 # Claude Code cloud sessions sign PR bodies with a second footer: a line that is
@@ -72,10 +74,13 @@ fi
 # optionally followed by a line that is exactly a
 # `https://claude.ai/code/session_...` link. Only when that line (or that pair)
 # is the last non-blank text is it, with the blank lines before it, dropped.
+# When a session edits a body, the tooling removes the first line, keeps the link
+# and adds its own footer, so a link that stood right above that footer is
+# dropped too; a link with no footer at all is not.
 # Same contract as the footer above: text after it, a look-alike link, or a
 # footer above the stamp leaves the body unchanged, so the stamp still has to
 # be the last line the author wrote.
-if stripped="$(printf '%s\n' "$body" | tr -d '\r' | awk '
+if stripped="$(printf '%s\n' "$body" | tr -d '\r' | awk -v tooling="$tooling_footer" '
   {
     line[NR] = $0
     t = $0
@@ -88,6 +93,7 @@ if stripped="$(printf '%s\n' "$body" | tr -d '\r' | awk '
     cut = 0
     if (n >= 2 && text[n] ~ session && text[n - 1] ~ robot) cut = at[n - 1]
     else if (n >= 1 && text[n] ~ robot) cut = at[n]
+    else if (n >= 1 && tooling == 1 && text[n] ~ session) cut = at[n]
     if (cut == 0) exit 2
     for (i = 1; i < cut; i++) print line[i]
   }
