@@ -28,6 +28,7 @@ struct RetainedPassage {
     end: usize,
     best_rank: usize,
     anchor: bool,
+    listing_id: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,6 +119,7 @@ impl RunEvidence {
                     end: passage.end,
                     best_rank: rank,
                     anchor: false,
+                    listing_id: compact_listing_id(passage),
                 },
             };
             saved.best_rank = saved.best_rank.min(rank);
@@ -132,7 +134,14 @@ impl RunEvidence {
             receipt.passages.sort_by_key(|p| (!p.anchor, p.best_rank, p.start));
             receipt.passages.truncate(3);
         } else {
-            while receipt.passages.len() > 3 {
+            // Only compact, whole numbered headers can exceed the normal
+            // three-passage window. A mixed selection keeps the usual limit.
+            let limit = if receipt.passages.iter().all(|p| p.listing_id) {
+                MAX_LIST_IDS
+            } else {
+                3
+            };
+            while receipt.passages.len() > limit {
                 let oldest = receipt.passages.iter().position(|p| !p.anchor).unwrap();
                 receipt.passages.remove(oldest);
             }
@@ -624,9 +633,15 @@ fn first_listing_entry<'a>(text: &'a str, focus: &str) -> Option<regex::Match<'a
     ENTRY.find(text)
 }
 
+const MAX_LIST_IDS: usize = 10;
+static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^[ \t]*\[([0-9]+)\][ \t]+arXiv:([0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?\b")
+        .expect("numbered arXiv listing")
+});
+
 /// Only a request for the unfiltered prefix of a listing. Topic searches and
 /// single-result lookups keep their usual ranking.
-fn paper_count(question: &str) -> Option<usize> {
+fn paper_request(question: &str) -> Option<(usize, bool)> {
     static FIRST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         // Match an affirmative request at the start of a clause. A mention
         // such as "skip the first five papers" must not replace a focused query.
@@ -638,13 +653,70 @@ fn paper_count(question: &str) -> Option<usize> {
         ))
         .expect("ordered paper request")
     });
-    let count = FIRST.captures(question)?.get(1)?.as_str().to_ascii_lowercase();
+    let request = FIRST.captures(question)?;
+    let count = request.get(1)?.as_str().to_ascii_lowercase();
     let words = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-    count
+    let count = count
         .parse()
         .ok()
         .or_else(|| words.iter().position(|&word| word == count).map(|i| i + 2))
-        .filter(|&n| n >= 2)
+        .filter(|&n| n >= 2)?;
+    // An explicit IDs-only list can use short, independently verifiable headers.
+    static IDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\s*(?:with\s+)?only\s+(?:their\s+)?arxiv\s+ids\s+in\s+order\s*(?:[.!?;]|$)")
+            .expect("ordered ID request")
+    });
+    let clause = request.get(0)?;
+    let ids_only = count <= MAX_LIST_IDS && clause.as_str().ends_with(',') && IDS.is_match(&question[clause.end()..]);
+    Some((count, ids_only))
+}
+
+fn compact_listing_id(passage: &Passage) -> bool {
+    passage.url.starts_with("https://arxiv.org/list/")
+        && HEADER
+            .find(&passage.text)
+            .is_some_and(|m| m.start() == 0 && m.end() == passage.text.len())
+}
+
+/// Render only a complete, explicitly requested ID list. Use the same fitted
+/// ranges that reached the model, including any reauthorized carryover.
+pub(super) fn ordered_id_answer(question: &str, shown: &[Passage]) -> Option<String> {
+    let (count, true) = paper_request(question)? else {
+        return None;
+    };
+    let mut urls = super::operator_urls(question);
+    let url = urls.next()?;
+    if urls.any(|other| other != url) {
+        return None;
+    }
+    let first = shown.first()?;
+    let mut ids = vec![None; count];
+    for passage in shown {
+        if passage.url != url || passage.content_hash != first.content_hash || first.content_hash.is_empty() {
+            return None;
+        }
+        if !compact_listing_id(passage) {
+            continue;
+        }
+        let header = HEADER.captures(&passage.text)?;
+        let index = header[1].parse::<usize>().ok()?.checked_sub(1)?;
+        let id = header.get(2)?.as_str();
+        let slot = ids.get_mut(index)?;
+        if slot.is_some_and(|old| old != id) {
+            return None;
+        }
+        *slot = Some(id);
+    }
+    let mut answer = String::new();
+    let mut unique = std::collections::HashSet::new();
+    for (index, id) in ids.into_iter().enumerate() {
+        let id = id?;
+        if !unique.insert(id) {
+            return None;
+        }
+        answer.push_str(&format!("{}. {id}\n", index + 1));
+    }
+    Some(answer)
 }
 
 /// Resolve a bare ordinal ID lookup against the numbered listing.
@@ -672,12 +744,9 @@ fn paper_passages(
     page: &Page,
     policy: &crate::server::web_policy::Policy,
     requested: std::ops::RangeInclusive<usize>,
+    ids_only: bool,
     shown: &[String],
 ) -> Option<Vec<Passage>> {
-    static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?m)^[ \t]*\[([0-9]+)\][ \t]+arXiv:([0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?\b")
-            .expect("numbered arXiv listing")
-    });
     let mut headers = HEADER.captures_iter(&page.text).peekable();
     let available = passages(page, policy);
     let mut ids = std::collections::HashSet::new();
@@ -704,7 +773,12 @@ fn paper_passages(
         if !title.starts_with("Title:") || title["Title:".len()..].trim().is_empty() || !prefix.contains(title) {
             return None;
         }
-        let passage = source_span(&page.text, &available, start, start + prefix.trim_end().len())?;
+        let end = if ids_only {
+            header.get(0)?.end()
+        } else {
+            start + prefix.trim_end().len()
+        };
+        let passage = source_span(&page.text, &available, start, end)?;
         if !shown.contains(&passage.id) {
             selected.push(passage);
             if selected.len() == 3 {
@@ -777,17 +851,17 @@ pub(super) async fn read<'a>(
         .listing
         .filter(|_| page.url.starts_with("https://arxiv.org/list/"))
         .and_then(|(request, shown)| {
-            let Some(count) = paper_count(request) else {
+            let Some((count, ids_only)) = paper_request(request) else {
                 // Rechecking a specific position must return that same entry.
                 let position = paper_id_position(&question)?;
-                return Some((position..=position, Vec::new()));
+                return Some((position..=position, false, Vec::new()));
             };
             let ids = shown
                 .iter()
                 .filter(|p| p.url == page.url && p.content_hash == page.content_hash)
                 .map(|p| p.id.clone())
                 .collect::<Vec<_>>();
-            Some((1..=count, ids))
+            Some((1..=count, ids_only, ids))
         });
     let comparison = query.comparison.is_some();
     let wants_issue_date = query.comparison.is_some_and(|c| c.issue_date);
@@ -808,9 +882,9 @@ pub(super) async fn read<'a>(
         permit,
         move |checkpoint| {
             checkpoint()?;
-            let finished_list = match papers
-                .and_then(|(requested, shown)| paper_passages(&selected_page, &policy, requested, &shown))
-            {
+            let finished_list = match papers.and_then(|(requested, ids_only, shown)| {
+                paper_passages(&selected_page, &policy, requested, ids_only, &shown)
+            }) {
                 None => false,
                 Some(selected) if selected.is_empty() => true,
                 Some(selected) => {
@@ -984,6 +1058,34 @@ mod tests {
             "last_modified": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn compact_ids_require_an_explicit_ordered_id_list() {
+        assert_eq!(
+            paper_request("List the first ten papers there, with only their arXiv IDs in order."),
+            Some((10, true))
+        );
+        assert_eq!(
+            paper_request("List the first five papers, with titles and abstracts."),
+            Some((5, false))
+        );
+        assert_eq!(
+            paper_request("List the first eleven papers, with only their arXiv IDs in order."),
+            None
+        );
+        assert_eq!(
+            paper_request("List the first 11 papers, with only their arXiv IDs in order."),
+            Some((11, false))
+        );
+        assert_eq!(
+            paper_request("List the first ten papers, with only their arXiv IDs in order and titles."),
+            Some((10, false))
+        );
+        assert_eq!(
+            paper_request("Skip the first ten papers, with only their arXiv IDs in order."),
+            None
+        );
     }
 
     #[test]
