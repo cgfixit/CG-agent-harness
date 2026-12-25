@@ -605,7 +605,8 @@ def check_let_go_ports(report, added, read):
                 report.add(
                     "warning", "CG013", path, number,
                     "this port is free again before it is used, so another process can answer on it. For a refused "
-                    "address keep a bound `TcpSocket` that never listens; for a child server let it bind and prove "
+                    "address keep an accepted connection open after its listener closes (macOS drops, not refuses, a "
+                    "connection to a socket that never listens); for a child server let it bind and prove "
                     "the answer came from it.",
                 )
 
