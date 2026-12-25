@@ -1607,6 +1607,14 @@ async fn run_inner(
                     |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
                 );
             }
+            // A completed list can omit IDs that the model actually received.
+            // Keep its completion decision and render only verified positions.
+            if loop_turn && comparison.is_none() && super::routes::core::reply_has_goal_done(&reply.body_text) {
+                if let Some(mut list) = evidence::ordered_id_answer(question, &passages) {
+                    list.push_str("\nGOAL_DONE");
+                    reply.body_text = list;
+                }
+            }
             // No text on a call that offered no tools, after web activity this
             // turn. Before, only a turn whose every web call failed kept a
             // reply; any other one (a search that succeeded and a read that was
