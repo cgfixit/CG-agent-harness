@@ -815,9 +815,7 @@ async fn an_unreachable_ollama_names_the_outage_when_a_tuned_window_is_checked()
     let model = tuned.state.current_model();
     let tuning = (*tuned.state.tuning_for(&model).expect("tuned")).clone();
     // The same tuning on a server whose Ollama has gone away.
-    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let port = common::refused_port();
     let down = spawn_server(
         &format!("http://127.0.0.1:{port}/v1"), // DevSkim: ignore DS137138 because this synthetic model uses no credentials and binds only to loopback.
         ServerOptions::default(),

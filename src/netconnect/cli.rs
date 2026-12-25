@@ -282,17 +282,12 @@ mod tests {
     fn diag_probes_loopback_and_reports_budget_truncation() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // DevSkim: ignore DS162092 because this fixture listener is loopback only.
         let open = listener.local_addr().unwrap().port();
-        let closed = std::net::TcpListener::bind("127.0.0.1:0") // DevSkim: ignore DS162092 because this spare port is bound on loopback only to find a closed one.
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let closed = crate::common::refused_port();
         let base = format!(
             "netconnect:\n  enabled: true\n  diagnostics: true\n  allowed_cidrs: ['127.0.0.0/16']\n  \
              diagnostics_targets: ['127.0.0.1']\n  port_allowlist: [{open}, {closed}]\n  connect_timeout_ms: 5000\n" // DevSkim: ignore DS162092 because the diag fixture must target the loopback listener it owns.
         );
-        // why: connect_timeout_ms 5000 because Windows takes about two seconds to report a
-        // closed loopback port (it retries the SYN after the RST); 1000 would read as timeout.
+        // why: connect_timeout_ms 5000 so a loaded runner still reports the refusal as closed.
         let (_dir, path) = write_config(&base);
         let outcome = execute(Some(path), Action::Diag);
         assert_eq!(outcome.code, EXIT_OK, "{}", outcome.body);

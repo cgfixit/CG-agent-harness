@@ -193,6 +193,23 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 /// Fixed byte ceiling for an explicitly reviewed pull-request description.
 pub const MAX_PR_BODY_BYTES: usize = 65_536;
 
+/// A loopback port that refuses connections for the life of the test process.
+/// One socket is bound and never listens, so the port stays reserved. Binding a
+/// listener and dropping it frees the port instead, and a parallel test's
+/// server can take it and answer.
+#[cfg(test)]
+pub(crate) fn refused_port() -> u16 {
+    static RESERVED: std::sync::OnceLock<(tokio::net::TcpSocket, u16)> = std::sync::OnceLock::new();
+    RESERVED
+        .get_or_init(|| {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into()).unwrap(); // DevSkim: ignore DS162092 because the unit tests need a refused loopback port.
+            let port = socket.local_addr().unwrap().port();
+            (socket, port)
+        })
+        .1
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
