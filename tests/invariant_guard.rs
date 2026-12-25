@@ -3141,7 +3141,7 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // 945 words, rounded up to the next 100. Renamed from cg-doc-sync on operator request (2026-12-08).
     (".claude/skills/doc-sync/SKILL.md", Agent, 1000),
     (".claude/skills/fable-protocol/SKILL.md", Agent, 740),
-    (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 500),
+    (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 440),
     (".claude/skills/verification-specialist/SKILL.md", Agent, 550),
     // why: Linux and macOS loopback verification skill (2026-12-08). Replaces the
     // Mac-only .cursor skill #1314 deleted. 1143 words, cap 1200.
@@ -3219,7 +3219,9 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // template, CLAUDE.md and INVARIANTS.md already own went, every rule stayed; lowered to 1140.
     // why: operator-requested (2026-12-18) sync trimmed it to about 1015 words (exit codes moved to TROUBLESHOOTING.md);
     // the operator then raised the cap by 20 (2026-12-18) to 1040.
-    ("AGENTS.md", Agent, 1040),
+    // why: operator-requested (2026-12-25) refresh-and-trim (1013 to 908 words); lowered to 930, which leaves
+    // room only for the rule-enforcer rows of the CI lint change made the same day.
+    ("AGENTS.md", Agent, 930),
     // why: the per-session summary moved here from .claude/CLAUDE.md so Claude Code loads one file.
     // why: now `@AGENTS.md` plus Claude-only lines; 183 words, rounded up to the next 100.
     // why: operator-requested (2026-11-22) ~10% trim (377 to 334 words); lowered to 340.

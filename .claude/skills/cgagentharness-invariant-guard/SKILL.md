@@ -12,11 +12,7 @@ The checker is the Rust tests; any core-path diff (`AGENTS.md` intro) triggers i
 ## Workflow
 
 1. **Read the contracts.** Open `INVARIANTS.md` end-to-end and the core-path
-   list in `AGENTS.md`. Note I6, guard chain, browser-never-supplies-command,
-   write gates, clone jail, judged-before-land, approval binding (including
-   `/browse` takeover), secrets redaction, detached-run gates, and
-   weaker-than-name signals. Code wins over prose: fix the doc, never delete
-   the test.
+   list in `AGENTS.md`. Code wins over prose: fix the doc, never delete the test.
 
 2. **Run the locking tests that apply.** Prefer the narrowest set that covers
    the diff; expand when the change is shared routing/config/security:
@@ -29,7 +25,7 @@ The checker is the Rust tests; any core-path diff (`AGENTS.md` intro) triggers i
    cargo test --locked --test auth_guards --test security_headers --test secure_portal --test owner_isolation
    ```
 
-   Map areas to evidence (non-exhaustive):
+   Areas to evidence (non-exhaustive):
 
    | Concern | Primary evidence |
    |---|---|
@@ -46,9 +42,12 @@ The checker is the Rust tests; any core-path diff (`AGENTS.md` intro) triggers i
    | Detached jobs lockstep | `invariant_guard::agent_run_and_jobs_share_prepare_run`, job cancel/finish tests in `shim_and_agent_routes` |
    | CSRF placeholders | `invariant_guard::console_asset_is_verbatim_with_both_placeholders` |
    | Auth / headers | `auth_guards`, `security_headers` |
+   | Config reload; private MCP server | `secure_portal` reload tests; `mcp_server` |
+   | netconnect scope, dialer | `netconnect_flags`, `netconnect_scope`; `invariant_guard::netconnect_dials_only_through_the_budgeted_dialer` |
+   | Outbound TLS roots, telemetry bans, no blocking work in async fns | `invariant_guard::every_reqwest_builder_names_its_tls_verifier`, `deny_lists_ban_the_same_telemetry_crates`, `async_fns_leave_blocking_file_and_database_work_to_the_blocking_pool` |
    | Roles / capability table | `cargo test --lib -- authz::tests routes::tests guards::tests`; `invariant_guard::account_role_comparisons_stay_pinned_to_authz` |
 
-3. **Diff-read the boundary.** Manually inspect imports across `src/server` ↔
+3. **Diff-read the boundary.** Inspect imports across `src/server` ↔
    `src/agentic` (only `src/shim` may spawn). Check that new routes landed in
    `REGISTERED_PATHS` and `ROUTE_CAPS`, new actions updated `shim::ACTIONS` + CLI + whitelist
    together, and that gate defaults in `assets/config.default.yaml` remain
@@ -57,11 +56,11 @@ The checker is the Rust tests; any core-path diff (`AGENTS.md` intro) triggers i
 
 4. **Report PASS/FAIL per invariant section** with evidence: test name + result,
    or file:line for structural scans. Separate FACT (observed) from INFERENCE.
-   Residual risk and skipped coverage must be explicit.
+   State residual risk and skipped coverage.
 
 5. **Never weaken tests to green.** A failing assertion is a blocking finding.
-   Do not delete, skip, or loosen invariant coverage to obtain a pass. Quarantine
-   only with an explicit human decision and a tracked follow-up.
+   Never delete, skip or loosen coverage to pass; quarantine needs an explicit
+   human decision and a tracked follow-up.
 
 ## Boundary
 

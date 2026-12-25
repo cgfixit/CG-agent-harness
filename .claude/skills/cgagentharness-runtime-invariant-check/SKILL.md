@@ -9,8 +9,7 @@ compatibility: |
 
 # Runtime invariant verification
 
-Read current `INVARIANTS.md` and source first, not old guard diagrams. This
-checks the supplied implementation and authorizes no policy change.
+Read `INVARIANTS.md` and source first. This authorizes no policy change.
 
 | Boundary | Current contract | Runnable evidence |
 |---|---|---|
@@ -19,19 +18,17 @@ checks the supplied implementation and authorizes no policy change.
 | Browser arguments | Fixed check-profile names, bounded arguments, no arbitrary command; reason/confirm explicit | `cargo test --locked --test shim_and_agent_routes` |
 | Default configuration | Master/deepagent/clone-write gates false; fresh auth/TLS and web settings true, URL allowlist seeded with only `https://www.google.com/*`; existing choices retained; quoted security switches invalid | `cargo test --locked --test invariant_guard --test common_layer` |
 | Mutation policy | Reloaded write gates, clone jail, exact edits and reviewed-tree approval before commit/push/publication; the env kill switch only disables | `cargo test --locked --test write_policy --test real_repo_loop --test write_kill_switch` |
-| `/browse` takeover | Administrator's own job; one held request sent only with id, hash, `confirm` and `reason` after both gates and the block list are rechecked; `read_only` never asks; a sidecar or lockfile unlike the build is refused | `cargo test --locked --test secure_portal --test auth_guards approving_a_held`; `cargo test --locked --lib -- browser_jobs browser_host`; `browser takeover` and `browse-console-acceptance.mjs` (CI, non-root) |
-| Web evidence | Exact/wildcard permission, checked DNS pinning, bounded retrieval and current-policy revocation | `cargo test --locked --test panels --test web_research` |
-| Native TLS | Owned handshake, exact certificate/origin and platform trust validation | Desktop tests plus actual native acceptance recorded in the PR body |
+| `/browse` takeover | Administrator's own job; one held request sent only with id, hash, `confirm` and `reason` after both gates and the block list are rechecked; `read_only` never asks; a sidecar or lockfile unlike the build is refused | `cargo test --locked --test secure_portal --test auth_guards approving_a_held`; `cargo test --locked --lib -- browser_jobs browser_host`; fixtures in CI (non-root) |
+| Web evidence | Exact/wildcard permission, checked DNS pinning, bounded retrieval, current-policy revocation; redirects refused unless `web.follow_permitted_redirects` is on, then at most three permitted HTTPS hops | `cargo test --locked --test panels --test web_research --test chat_web` |
+| netconnect | Off, empty scope; only `diag` dials, through the budgeted `Dialer` | `cargo test --locked --test netconnect_flags --test netconnect_scope --test netconnect_cli` |
+| Native TLS | Owned handshake, exact certificate/origin and platform trust validation | Desktop tests plus native acceptance in the PR body |
 
-The optional harness API key grants no authority or login bypass.
+The harness API key grants no authority.
 `writes_enabled: true` and mode `write` do not arm the combined coding policy.
-Web selection, chat sessions,
-detached jobs and schedules are private to the account (unassigned legacy records
-stay quarantined until explicit adoption); persona, pinned notes, model selection,
-spend and agentic run records remain shared portal resources.
+Web selection, chat sessions, detached jobs and schedules are private to the
+account (unassigned legacy records stay quarantined until adopted); persona, pinned
+notes, model selection, spend and agentic run records are shared.
 
-Use isolated homes without provider credentials; check Cargo's exit status
-and every failure or skip. Native sandbox tests may need the operator's
-normal terminal, not an outer restricted sandbox; never weaken the profile.
-Verify native GUI and live models separately from fixture tests. Record tested
-source, commands, outcomes and unresolved limits.
+Use isolated homes without provider credentials; check Cargo's exit status and
+every failure or skip. Never weaken the sandbox profile. Fixture tests prove no
+native GUI or live model. Record commands and limits.
