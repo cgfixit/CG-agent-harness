@@ -443,14 +443,10 @@ mod tests {
     async fn live_connector_reports_open_and_closed_on_loopback() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture listener is loopback only.
         let open = listener.local_addr().unwrap().port();
-        let closed = {
-            let spare = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // DevSkim: ignore DS162092 because this spare port is bound on loopback only to find a closed one.
-            spare.local_addr().unwrap().port()
-        };
+        let closed = crate::common::refused_port();
         let scope = Scope::parse(&["127.0.0.0/16".to_string()]).unwrap();
         let rate = RateBucket::new();
-        // why: Windows retries a SYN after the RST from a closed port, so a refusal there takes
-        // about two seconds; a 100 ms connect timeout would report it as a timeout (PR #451 CI).
+        // why: on a loaded runner a 100 ms connect timeout would report a refusal as a timeout.
         let mut live = budget(4, 100, 4, 10_000);
         live.connect = Duration::from_secs(5);
         let dialer = Dialer::new(&scope, live, &rate, LiveConnector);

@@ -1413,8 +1413,10 @@ fn cloud_proposer_gates_sanitizes_and_retries() {
     .unwrap_err()
     .message
     .contains("injection scan"));
-    // Retries share one planner deadline: a slow 503 that uses most of it is not
-    // followed by a backoff and another attempt the shim never budgeted.
+    // Retries share one planner deadline: a slow 503 that uses part of it is not
+    // followed by a backoff and another attempt the shim never budgeted. The 5 s
+    // backoff fits the whole 6 s deadline but not the 4 s the reply leaves, and
+    // those 4 s are also a loaded runner's slack before the reply times out.
     let slow_hits = std::sync::Arc::new(std::sync::Mutex::new(0u32));
     let counted = slow_hits.clone();
     let slow = Router::new().route(
@@ -1423,10 +1425,10 @@ fn cloud_proposer_gates_sanitizes_and_retries() {
             let counted = counted.clone();
             async move {
                 *counted.lock().unwrap() += 1;
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 (
                     axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    [("retry-after", "1")],
+                    [("retry-after", "5")],
                     "busy",
                 )
             }
@@ -1440,7 +1442,7 @@ fn cloud_proposer_gates_sanitizes_and_retries() {
             provider: "claude".into(),
             model: "claude-sonnet-5".into(),
             max_handoff_chars: 10_000,
-            timeout_sec: 2,
+            timeout_sec: 6,
         },
         &audit,
         &scanner,
@@ -1460,8 +1462,8 @@ fn cloud_proposer_gates_sanitizes_and_retries() {
         "a retry that cannot fit the deadline is not started"
     );
     assert!(
-        elapsed < std::time::Duration::from_millis(2500),
-        "{elapsed:?} exceeds the 2 s planner deadline"
+        elapsed < std::time::Duration::from_secs(6),
+        "{elapsed:?} exceeds the 6 s planner deadline"
     );
     std::env::remove_var("ANTHROPIC_API_KEY");
     assert!(CloudProposerClient::new(
