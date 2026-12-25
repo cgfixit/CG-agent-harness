@@ -322,6 +322,24 @@ assert_eq!(status, 200, "{first}"); // lint-diff: allow CG011 until 2001-01-01 a
         self.assertIsNone(module.agrees(module.claimed("off"), 0))
         self.assertIsNone(module.agrees(module.claimed("true"), None))
 
+class LetGoPortTests(unittest.TestCase):
+    BIND = 'let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();'
+
+    def flagged(self, *lines):
+        return module.port_let_go(list(lines), 0)
+
+    def test_the_three_shapes_that_free_a_port_before_its_use(self):
+        self.assertTrue(self.flagged(self.BIND, "let port = socket.local_addr().unwrap().port();", "drop(socket);"))
+        self.assertTrue(self.flagged(self.BIND, "socket.local_addr().unwrap().port()", "};"))
+        self.assertTrue(self.flagged('let closed = std::net::TcpListener::bind("127.0.0.1:0")', ".unwrap()", ".local_addr()"))
+
+    def test_a_listener_that_is_kept_or_served_is_clean(self):
+        self.assertFalse(self.flagged(self.BIND, "let port = socket.local_addr().unwrap().port();", "serve(socket);"))
+        self.assertFalse(self.flagged(self.BIND, "let taken = socket.local_addr().unwrap().port();", "one();", "two();", "drop(socket);"))
+        self.assertFalse(self.flagged("// " + self.BIND, "drop(socket);", "}"))
+        self.assertFalse(self.flagged(self.BIND, "let address = socket.local_addr().unwrap();", "}"))
+
+
 class RepositoryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -471,14 +489,17 @@ class RepositoryTests(unittest.TestCase):
         code, out = self.lint()
         self.assertEqual(code, 1, out)
         self.assertIn("tests/invariant_guard.rs: error CG008: `docs/OLD.md` was deleted; remove it from DOCS_BUDGET_OWNER_EXEMPT", out)
-        self.assertIn("tests/invariant_guard.rs:4: warning CG008: `docs/OLD.md` was deleted; remove its DOCS_BUDGET row", out)
+        self.assertIn("tests/invariant_guard.rs:4: error CG008: `docs/OLD.md` was deleted; remove its DOCS_BUDGET row", out)
         self.assertIn("docs/README.md: warning CG008: still names `OLD.md`", out)
-        # Dropping the exempt entry clears the error; the dead row and the link stay warnings.
+        # The dead row alone still fails: the guard refuses it (main, 2026-12-07).
         self.write("tests/invariant_guard.rs", GUARD.format(agents=5, extra='    ("docs/OLD.md", Guide, 10),\n'))
         code, out = self.lint()
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out.count("warning CG008"), 2, out)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out.count("error CG008"), 1, out)
         self.write("tests/invariant_guard.rs", GUARD.format(agents=5, extra=""))
+        code, out = self.lint()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("warning CG008"), 1, out)
         self.write("docs/README.md", "Nothing old.\n")
         code, out = self.lint()
         self.assertNotIn("CG008", out)
@@ -511,6 +532,62 @@ class RepositoryTests(unittest.TestCase):
         code, out = self.lint("--staged")
         self.assertEqual(code, 1, out)
         self.assertIn("scripts/build-self-manual.py: error CG008: `docs/IN.md` was deleted", out)
+
+    def test_an_unregistered_module_path_is_an_error(self):
+        registered = '// ("common/auth_store.rs", "auth_sqlite.rs")\n'
+        self.write("tests/invariant_guard.rs", GUARD.format(agents=5, extra="") + registered)
+        self.write("src/common/auth_store.rs", '#[path = "auth_sqlite.rs"]\nmod sqlite;\n')
+        self.write("tests/a.rs", '#[path = "support.rs"]\nmod support;\n')
+        self.git("add", "-A")
+        self.assertNotIn("CG012", self.lint()[1])
+        self.write("src/server/routes.rs", '// #[path = "old.rs"]\n#[path = "auth_sqlite.rs"]\nmod routes;\n')
+        self.git("add", "-A")
+        for scope in ([], ["--staged"]):
+            code, out = self.lint(*scope)
+            self.assertEqual(code, 1, out)
+            self.assertIn("src/server/routes.rs:2: error CG012", out)
+            self.assertEqual(out.count("CG012"), 1, out)
+
+    def test_a_heading_link_is_checked_from_both_ends(self):
+        # The #1396 shape: the heading moves, the string that names it is untouched.
+        self.write("docs/PLAN.md", "# Plan\n\n## Computer use: `phase 2`\n\n## Twice\n\n## Twice\n")
+        self.write("src/lib.rs", 'const SEE: &str = "docs/PLAN.md#computer-use-phase-2";\n')
+        self.write("docs/README.md", "[a](PLAN.md#twice-1) [b](#here) [c](https://x.example/PLAN.md#gone)\n\n## Here\n")
+        self.commit("add a plan")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertNotIn("CG014", self.lint()[1])
+        self.write("docs/PLAN.md", "# Plan\n\n## Desktop control\n\n```\n## Computer use: phase 2\n```\n\n## Twice\n")
+        self.git("add", "-A")
+        for scope in ([], ["--staged"]):
+            code, out = self.lint(*scope)
+            self.assertEqual(code, 1, out)
+            self.assertIn("src/lib.rs:1: error CG014: `docs/PLAN.md` has no heading `#computer-use-phase-2`", out)
+            self.assertIn("docs/README.md:1: error CG014: `docs/PLAN.md` has no heading `#twice-1`", out)
+            self.assertEqual(out.count("CG014"), 2, out)
+        # Old breakage elsewhere is not this branch's finding; a new line is.
+        self.commit("break them")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write("src/new.rs", '// docs/PLAN.md#nowhere\n')
+        self.git("add", "-A")
+        code, out = self.lint()
+        self.assertEqual(out.count("CG014"), 1, out)
+        self.assertIn("src/new.rs:1: error CG014", out)
+
+    def test_staged_rust_is_read_whole_for_the_line_window_rules(self):
+        self.write("tests/a.rs", "\n".join([
+            'let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();',
+            "let port = l.local_addr().unwrap().port();",
+            "drop(l);",
+            "async fn as_account(c: &Client) -> (u16, String) { send(c.header(\"cookie\", session)).await }",
+            "let (status, body) = as_account(&client).await;",
+            'assert!(ok, "{body}");',
+            "",
+        ]))
+        self.git("add", "-A")
+        code, out = self.lint("--staged")
+        self.assertIn("tests/a.rs:1: warning CG013", out)
+        # Read as empty, a staged file hid every CG011 finding from the commit hook.
+        self.assertIn("tests/a.rs:6: error CG011", out)
 
     def test_a_missing_base_is_a_usage_error(self):
         self.assertEqual(self.lint("--base", "origin/absent")[0], 2)
