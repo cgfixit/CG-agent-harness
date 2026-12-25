@@ -94,7 +94,7 @@ jobs:
           save-if: false
       - name: Install Linux credential-store build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - name: Flag, scope, collector, and untrusted-string tests
         run: cargo test --locked --test netconnect_flags --test netconnect_scope --test netconnect_collectors --test netconnect_untrusted --test netconnect_workflow --test netconnect_syscall --test netconnect_cli
 
@@ -121,15 +121,14 @@ jobs:
           shared-key: dev-${{ runner.os }}
           save-if: false
       - name: Install Linux credential-store build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - name: Build netconnect CLI
         run: cargo build --locked --bin cgagentharness
       - name: Require strace
         run: |
           set -euo pipefail
           if ! command -v strace >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y strace
+            scripts/ci-apt-install.sh strace
           fi
           command -v strace >/dev/null 2>&1
           command -v unshare >/dev/null 2>&1

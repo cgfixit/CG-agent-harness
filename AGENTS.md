@@ -104,7 +104,8 @@ Guide and `INVARIANTS.md` section first:
 |------|-------------|
 | Duplicated constants (never deduplicate), `/loop` limits | `duplicated_constants_still_agree` |
 | Async fns: no SQLite, file or hash work (`off_worker`) | `async_fns_leave_blocking_…` |
-| Secret-free assertion messages | `lint-diff.py` CG011 |
+| Secret-free assertion messages, held test ports, live doc headings | `lint-diff.py` CG011–CG014 |
+| Workflows: retried apt, complete path filters | `lint-actions.py` |
 | Verify credential writes/rollback | `update_verified` |
 | Recheck authority after waits | `owner_permits` (copies fail) |
 | Sandbox-gated tests run unskipped in `linux-bwrap` | `every_sandbox_gated_test_…` |
