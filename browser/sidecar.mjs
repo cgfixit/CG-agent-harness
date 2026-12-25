@@ -475,6 +475,12 @@ function startProxy() {
         },
         (up) => {
           quiet(up);
+          // Chrome can disconnect while the origin is still sending headers.
+          // pipeline throws synchronously for a closed destination.
+          if (res.closed || res.destroyed) {
+            up.destroy();
+            return;
+          }
           try {
             res.writeHead(up.statusCode, forwardable(up.headers));
           } catch {
@@ -494,7 +500,7 @@ function startProxy() {
     quiet(upstream);
     // "close", not "error": an unsolicited 101 ends the request without an error.
     upstream.on("close", () => {
-      if (res.headersSent) return;
+      if (res.headersSent || res.closed || res.destroyed) return;
       res.writeHead(502);
       res.end();
     });
