@@ -216,6 +216,19 @@ pub(crate) fn refused_port() -> u16 {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    /// Tests that need a refusal would report a timeout instead, far from here,
+    /// on a platform that drops the connection.
+    #[test]
+    fn the_refused_port_refuses_at_once_and_stays_reserved() {
+        let port = super::refused_port();
+        let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)); // DevSkim: ignore DS162092 because the test names only its reserved loopback port.
+        for _ in 0..50 {
+            let error = std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(5)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
+        assert_eq!(super::refused_port(), port);
+    }
+
     /// Parent components refuse, dotted names do not, and the allowed path
     /// comes back unchanged. Spend, audit and structured memory all rely on it.
     #[test]
