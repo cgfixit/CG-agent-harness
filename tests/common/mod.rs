@@ -549,19 +549,21 @@ pub async fn recorded_pid(path: &Path) -> i32 {
 }
 
 /// A loopback port that refuses connections for the life of the test process.
-/// One socket is bound and never listens, so the port stays reserved. Binding a
-/// listener and dropping it frees the port instead, and a parallel test's
-/// server can take it and answer.
+/// An accepted connection holds the port after its listener closes, so a
+/// parallel test's server cannot take it and answer. A socket that is bound but
+/// never listens also holds it, but macOS drops a connection to one instead of
+/// refusing it, and the caller waits for a timeout.
 pub fn refused_port() -> u16 {
-    static RESERVED: std::sync::OnceLock<(tokio::net::TcpSocket, u16)> = std::sync::OnceLock::new();
+    static RESERVED: std::sync::OnceLock<(std::net::TcpStream, std::net::TcpStream, u16)> = std::sync::OnceLock::new();
     RESERVED
         .get_or_init(|| {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into()).unwrap(); // DevSkim: ignore DS162092 because the fixture reserves a loopback port only to refuse connections.
-            let port = socket.local_addr().unwrap().port();
-            (socket, port)
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap(); // DevSkim: ignore DS162092 because the fixture reserves a loopback port only to refuse connections.
+            let address = listener.local_addr().unwrap();
+            let client = std::net::TcpStream::connect(address).unwrap();
+            let (held, _) = listener.accept().unwrap();
+            (client, held, address.port())
         })
-        .1
+        .2
 }
 
 /// Error code from a `{"detail": {...}}` envelope.
