@@ -54,12 +54,13 @@ Per [content permission](../INVARIANTS.md#public-web-evidence-requires-current-c
 an administrator's own listings grant exact result URLs per turn or `/loop`
 run (`web.search.result_reads`, off only via literal false; `max_urls` ships
 20, later rows carry `needs_url_permission`; `arxiv_pdf` adds a listed
-abstract's PDF). Operators use URL policy only. A composed URL only a
-wildcard rule or denylist mode allows needs live administrator approval
-(`web.fetch_provenance`); `/loop`, JSON and other-role turns get
-`WEB_FETCH_COMPOSED`. Chat asks models to honor source limits and requested
-fallbacks; retries after failed reads keep unread URLs apart from evidence.
-Verify receipts independently. [Direct fetch](SECURE_RESEARCH.md#fetch-discovery-and-research)
+abstract's PDF). Operators use URL policy alone. Composed URLs
+allowed only by wildcards or denylist mode need live administrator approval
+(`web.fetch_provenance`). `/loop`, JSON and other-role turns get
+`WEB_FETCH_COMPOSED`. Chat prompts reinforce source limits and fallbacks. Retries
+distinguish unread URLs. “Search results” queries favor the first marked
+title when requested or acceptable. Verify receipts independently.
+[Direct fetch](SECURE_RESEARCH.md#fetch-discovery-and-research)
 may follow three permitted HTTPS redirects; cite the final page.
 
 Opt-in Firecrawl retries original URLs after 403/429/503, oversize bodies,

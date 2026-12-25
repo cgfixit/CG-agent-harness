@@ -609,14 +609,34 @@ fn retain_original_funder_role(selected: &mut Vec<Passage>, text: &str, availabl
     }
 }
 
-/// Preserve the first numbered entry for result-title requests. A more
-/// specific follow-up can still select a different paper by its subject.
-fn first_listing_entry<'a>(text: &'a str, focus: &str) -> Option<regex::Match<'a>> {
+/// The model may omit the requested field when shortening a search query.
+/// Carry forward a request for the first title or any one title on each read.
+fn listing_title_request(focus: &str, request: Option<&str>) -> bool {
     let focus = focus.to_ascii_lowercase();
-    let mut words = focus.split(|c: char| !c.is_ascii_alphanumeric());
-    if !words.clone().any(|w| matches!(w, "title" | "titles")) || !words.any(|w| matches!(w, "result" | "results")) {
-        return None;
+    let mut words = focus
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty());
+    if words.clone().any(|w| matches!(w, "title" | "titles")) {
+        return words.any(|w| matches!(w, "result" | "results"));
     }
+    // A paper's research results are different from its search listing.
+    if !words.any(|w| w == "search") || words.next() != Some("results") {
+        return false;
+    }
+    static FIRST_OR_ANY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|[.!?;:\n])\s*(?:please\s+)?(?:give|show|return|name|quote|find)(?:\s+me)?\s+",
+            r"(?:(?:one|any|an?|the\s+first)\s+(?:(?:article|paper|publication|study)\s+)?title\s+",
+            r"(?:from|in|on)\s+(?:(?:these|the|those)\s+)?(?:search\s+)?results\s*(?:[.!?;]|$)",
+            r"|(?:the\s+)?(?:(?:exact|complete)\s+)?first(?:\s+and\s+[a-z0-9]+)?\s+",
+            r"(?:search\s+)?result\s+titles?\s*(?:[,.!?;]|$))",
+        ))
+        .expect("first or unspecified result title")
+    });
+    request.is_some_and(|text| FIRST_OR_ANY.is_match(text))
+}
+
+fn first_listing_entry(text: &str) -> Option<regex::Match<'_>> {
     static ENTRY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?im)^[ \t]*1[.)]?[ \t]*\r?\n\s*(?:cite[ \t]*\r?\n\s*|# +|title:[ \t]+)[^\r\n]+")
             .expect("numbered listing entry")
@@ -763,6 +783,7 @@ pub(super) async fn read<'a>(
                 .collect::<Vec<_>>();
             Some((count, ids))
         });
+    let result_title = listing_title_request(&question, query.listing.map(|(request, _)| request));
     let comparison = query.comparison.is_some();
     let wants_issue_date = query.comparison.is_some_and(|c| c.issue_date);
     let wants_funder_role = query.comparison.is_some_and(|c| c.original_funder_role);
@@ -788,8 +809,8 @@ pub(super) async fn read<'a>(
                 }
             }
             let focused = retrieve(std::slice::from_ref(&selected_page), &policy, &question, None, 3)?;
-            let entry = (!comparison)
-                .then(|| first_listing_entry(&selected_page.text, &question))
+            let entry = (!comparison && result_title)
+                .then(|| first_listing_entry(&selected_page.text))
                 .flatten();
             let available =
                 (comparison || entry.is_some() || focused.is_empty()).then(|| passages(&selected_page, &policy));
@@ -947,10 +968,48 @@ mod tests {
     #[test]
     fn listing_anchor_requires_a_result_title_request_and_a_marked_entry() {
         let listing = "1\nTitle: Coastal observations\nSnippet: An unrelated story.";
-        let title = first_listing_entry(listing, "title of the first search result").unwrap();
+        assert!(listing_title_request("title of the first search result", None));
+        let title = first_listing_entry(listing).unwrap();
         assert_eq!(title.as_str(), "1\nTitle: Coastal observations");
-        assert!(first_listing_entry(listing, "full article title about a specific observatory").is_none());
-        assert!(first_listing_entry("1\nSnippet: A Story.", "result titles").is_none());
+        assert!(!listing_title_request(
+            "full article title about a specific observatory",
+            None
+        ));
+        assert!(first_listing_entry("1\nSnippet: A Story.").is_none());
+    }
+
+    #[test]
+    fn only_broad_or_first_title_requests_carry_into_search_results_queries() {
+        let request = "Read once. Give one article title from these search results. Use only this URL.";
+        let focus = "search results for bioluminescence";
+        assert!(listing_title_request(focus, Some(request)));
+        assert!(listing_title_request(focus, Some("Give the first result title.")));
+        assert!(listing_title_request(
+            focus,
+            Some("Give the exact first and tenth result titles, in that order.")
+        ));
+        assert!(listing_title_request(
+            "search results for circadian",
+            Some("Show me a title from the results")
+        ));
+        assert!(!listing_title_request(focus, None));
+        assert!(!listing_title_request(
+            "Molecular Mechanisms of Bacterial Bioluminescence",
+            Some(request)
+        ));
+        assert!(!listing_title_request("result number 11", Some(request)));
+        assert!(!listing_title_request(
+            "research results for circadian rhythm",
+            Some(request)
+        ));
+        for question in [
+            "Give the complete title of result number 11 on this page.",
+            "Give the exact tenth result title.",
+            "Give one article title from these search results about circadian rhythm.",
+            "Do not give one article title from these search results.",
+        ] {
+            assert!(!listing_title_request(focus, Some(question)));
+        }
     }
 
     #[test]
