@@ -553,3 +553,30 @@ async fn an_operator_reads_the_current_persona_to_propose_but_never_its_history(
         "SECOND_PERSONA"
     );
 }
+
+/// A save keeps the replaced persona under its revision first. If that file
+/// already holds other text, saving would lose the only good copy, so the save
+/// is refused and both files stay as they were.
+#[tokio::test]
+async fn a_save_is_refused_while_the_backup_of_the_current_persona_is_wrong() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let soul = s.home.join("soul.md");
+    std::fs::write(&soul, "CURRENT").unwrap();
+    let (_, doc) = s.get_json("/api/soul/document").await;
+    let save = json!({"content":"NEXT", "base_revision":doc["revision"], "reason":"Edit", "confirm":true});
+    let history = s.home.join("soul-history");
+    std::fs::create_dir_all(&history).unwrap();
+    let backup = history.join(format!("{}.md", doc["revision"].as_str().unwrap()));
+    std::fs::write(&backup, "NOT THE CURRENT TEXT").unwrap();
+    let (status, body) = s.post_json("/api/soul/document", save.clone()).await;
+    assert_eq!((status, code(&body).as_str()), (400, "SOUL_BACKUP"), "{body}");
+    assert_eq!(std::fs::read_to_string(&soul).unwrap(), "CURRENT");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "NOT THE CURRENT TEXT");
+
+    std::fs::remove_file(&backup).unwrap();
+    let (status, body) = s.post_json("/api/soul/document", save).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(std::fs::read_to_string(&soul).unwrap(), "NEXT");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "CURRENT");
+}

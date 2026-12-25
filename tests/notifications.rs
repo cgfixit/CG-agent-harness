@@ -406,6 +406,67 @@ async fn guarded_replay_requires_review_and_never_restarts_the_job() {
     task.abort();
 }
 
+/// A replay sends outside the machine again, so it is refused while a send is
+/// still pending and once `notifications.max_replays` is used up.
+#[tokio::test]
+async fn a_replay_is_refused_while_pending_and_past_its_limit() {
+    let (url, records, task) = receiver(vec![200]).await;
+    let model = start_mock_model().await;
+    let destination =
+        json!([{"id":"fixture","owner":"local","enabled":true,"url":url,"events":["finished"],"rate_per_minute":120}])
+            .to_string();
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("notifications.enabled", "true")
+            .with("notifications.destinations", &destination)
+            .with("notifications.private_url_allowlist", &json!([url]).to_string())
+            .with("notifications.max_replays", "2")
+            // A replayed delivery stays pending this long, so the second call below meets it.
+            .with("notifications.batch_interval_sec", "3"),
+    )
+    .await;
+    let id = "e".repeat(32);
+    s.state
+        .jobs
+        .insert_running("local", &id, "fixture", tokio::spawn(async {}));
+    s.state.jobs.finish(&id, Ok(json!({"ok":true})));
+    let delivered = || async {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let (_, body) = s.get_json("/api/notifications").await;
+                if body["deliveries"][0]["state"] == "delivered" {
+                    break body["deliveries"][0]["delivery_id"].as_str().unwrap().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let path = format!("/api/notifications/{}/replay", delivered().await);
+    let replay = || s.post_json(&path, json!({"confirm":true,"reason":"fixture resend"}));
+
+    assert_eq!(replay().await.0, 200);
+    let (status, body) = replay().await;
+    assert_eq!(
+        (status, code(&body).as_str()),
+        (409, "DELIVERY_REPLAY_REFUSED"),
+        "still pending: {body}"
+    );
+    delivered().await;
+    assert_eq!(replay().await.0, 200, "the refusal spent no replay");
+    delivered().await;
+    let (status, body) = replay().await;
+    assert_eq!(
+        (status, code(&body).as_str()),
+        (409, "DELIVERY_REPLAY_REFUSED"),
+        "both replays are used: {body}"
+    );
+    assert_eq!(records.lock().unwrap().len(), 3, "the first send and two replays");
+    task.abort();
+}
+
 #[tokio::test]
 async fn oversized_completion_is_dropped_without_persisting_sending_or_logging_content() {
     use cgagentharness::server::notifications::Completion;

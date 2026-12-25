@@ -996,6 +996,26 @@ async fn https_bootstrap_roles_revocation_and_private_web_context() {
             }
         };
         stored(false).await;
+        // An IP literal never reaches the sidecar's DNS check, so a private one is
+        // refused here, also beside a public origin. The held gate would answer
+        // BROWSER_BUSY for a task this check let through.
+        for origins in [
+            json!(["https://127.0.0.1"]), // DevSkim: ignore DS162092 because the test asserts that this loopback origin is refused.
+            json!(["https://169.254.169.254"]),
+            json!(["https://[::1]"]),
+            json!(["https://example.com", "https://10.0.0.5"]),
+        ] {
+            for path in ["/api/browser/run", "/api/browser/jobs"] {
+                let browse = json!({"task":"read the page","origins":origins});
+                let reply = request(&server, &admin, Method::POST, path, browse).await;
+                assert_eq!(reply.status(), 403, "{path} {origins}");
+                assert_eq!(
+                    reply.json::<Value>().await.unwrap()["detail"]["code"],
+                    "BROWSER_PRIVATE_ADDRESS",
+                    "{path} {origins}"
+                );
+            }
+        }
         let block = json!({"urls":["https://example.com"]});
         assert_eq!(
             request(&server, &admin, Method::POST, "/api/web/block", block)
