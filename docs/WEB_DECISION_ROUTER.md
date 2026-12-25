@@ -80,11 +80,12 @@ Firecrawl's 402/429.
 ### Passage selection and loop carryover
 
 [Focused BM25](../src/server/chat_web/evidence.rs) selects ≤3 passages/read,
-2/page across pages. Receipts require whole passages. Ordered arXiv
-requests prioritize unseen entries, keeping IDs, titles and openings
-together (≤1,200 characters each). Headings end dated-revision
-continuations. Revision quotes span adjacent passages of one snapshot
-in either order. Facts retain evidence IDs, affiliation pairs included.
+2/page across pages. Receipts require whole passages. arXiv prefixes
+favor unseen entries (ID/title/opening, ≤1,200 characters). “Second
+paper arXiv ID” selects #2. Contiguous follow-ups favor source order.
+Headings end dated-revision continuations. Revision quotes span adjacent
+passages of one snapshot in either order. Facts retain evidence IDs,
+including affiliation pairs.
 [Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
 dates, probabilities, funder roles and collaboration sentences (600 characters,
 actor and capacity), citing editions, issues, notices, signers, salaries,
@@ -100,8 +101,7 @@ can lack listings.
 
 Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replayed
 batches on one unchanged cached page can prompt tools-off synthesis
-before dispatch. Refresh requests run normally. Duplicate deliveries
-can also trigger synthesis.
+before dispatch. Refresh requests proceed. Duplicate deliveries can trigger synthesis.
 
 Changed evidence gets a digest (≤1,024 tokens). Invalid JSON preserves
 passages and reports failure. Quotes must match modulo whitespace and need
