@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static lint for mistakes that kept reaching review or CI (PRs #742-#810).
 
-Seconds, no compile. Checks what the branch changes against its merge base
+Rules from later PRs name them. Seconds, no compile. Checks what the branch changes against its merge base
 with origin/main, reading file content from the working tree. With --staged
 it checks the pending commit instead: staged lines, and file content from an
 index snapshot, so unstaged edits neither hide nor cause a finding.
@@ -33,9 +33,10 @@ index snapshot, so unstaged edits neither hide nor cause a finding.
                  #1034 and #1035; mint test passwords per run instead)
   CG008 error    deleted Markdown file still in DOCS_BUDGET_OWNER_EXEMPT
                  (invariant_guard fails; #881 broke main and the branches
-                 that merged it until #888) or in the self-manual INPUTS
-        warning  ... still has a DOCS_BUDGET row (dead, not a CI failure),
-                 or another tracked file still names it
+                 that merged it until #888), in DOCS_BUDGET (the same guard
+                 fails; it broke main on 2026-12-07) or in the self-manual
+                 INPUTS
+        warning  ... another tracked file still names it
   CG009 error    Markdown says a full config key ships a value that
                  assets/config.default.yaml does not (browser.enabled after
                  #887, fixed in 49db7bf; #785; #66; the config-guard skill
@@ -46,8 +47,19 @@ index snapshot, so unstaged edits neither hide nor cause a finding.
                  (`result_reads.arxiv_pdf`); a claim the config cannot
                  confirm (unknown key, mapping, null, other type) is skipped
 
-tests/invariant_guard.rs stays the authority for CG002-CG004 and CG008's
-exempt entries; this is the fast copy. CG006 is a warning: its pattern comes
+  CG012 error    added `#[path = "..."]` in src/ that invariant_guard does not
+                 register: the I6 scan cannot follow it, so the guard refuses
+                 it (broke main on 2026-12-02)
+  CG013 warning  added Rust that binds a port and lets it go within three
+                 lines to use the number. Another process can take it first:
+                 a test then talked to a stranger's server and main failed on
+                 2026-12-07
+  CG014 error    `FILE.md#heading` names a heading FILE.md does not have, when
+                 the diff adds the reference or changes FILE.md (a shipped
+                 refusal pointed at a removed heading for three weeks, #1396)
+
+tests/invariant_guard.rs stays the authority for CG002-CG004, CG008's table
+entries and CG012; this is the fast copy. CG006 is a warning: its pattern comes
 from the alerts above, not from DevSkim's rule files. Hex-digest literals
 (DS173237) are not linted: 24 unsuppressed runs on main drew no open alert,
 so a pattern built from the alerts would flag lines DevSkim does not.
@@ -110,6 +122,15 @@ STRING = re.compile(r'"[^"]*"')
 EXEMPT_TABLE = re.compile(r"^const DOCS_BUDGET_OWNER_EXEMPT:[^=]*=\s*&\[(.*?)\];", re.M | re.S)
 EXEMPT_ENTRY = re.compile(r'\(\s*"([^"]+)"\s*,')
 FOLDER_README_WORDS = re.compile(r"^const FOLDER_README_WORDS: usize = ([0-9_]+);", re.M)
+MODULE_PATH = re.compile(r'#\[(?:cfg_attr\([^"]*,\s*)?path\s*=\s*"([^"]+)"')
+# CG013: a bound listener by name, and the shape that never names it.
+LISTENER = re.compile(r"\blet\s+(?:mut\s+)?(\w+)\s*=\s*[\w:]*TcpListener::bind\(")
+LET_GO_LINES = 3
+# CG014: `path/FILE.md#slug` anywhere, and a relative Markdown link's target.
+DOC_ANCHOR = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.md)#([\w-]+)")
+DOC_LINK = re.compile(r"\]\(([^)\s#]*)#([^)\s]+)\)")
+ATX_HEADING = re.compile(r" {0,3}#{1,6}\s+(.*?)\s*#*\s*$")
+HTML_ANCHOR = re.compile(r"<a\s+(?:id|name)=\"([^\"]+)\"")
 ELAPSED_BOUND = re.compile(r"elapsed\(\)\s*<=?\s*(?:[A-Za-z_:]*::)?Duration::from_(millis|secs)\(\s*([0-9_]+)\s*\)")
 TIMING_FLOOR_MS = 5000
 MARKDOWN = (".md", ".markdown", ".mdx")
@@ -425,8 +446,8 @@ def check_deleted_docs(report, deleted, guard_text, builder_text, references, tr
             )
         if path in rows:
             report.add(
-                "warning", "CG008", GUARD, rows[path][1] + 1,
-                f"`{path}` was deleted; remove its DOCS_BUDGET row and lower no other cap (AGENTS.md Docs policy).",
+                "error", "CG008", GUARD, rows[path][1] + 1,
+                f"`{path}` was deleted; remove its DOCS_BUDGET row (invariant_guard fails on a row with no file).",
             )
         if path in inputs:
             report.add("error", "CG008", BUILDER, 0, f"`{path}` was deleted; remove it from INPUTS and regenerate {MANUAL}.")
@@ -462,11 +483,11 @@ def check_self_manual(report, root):
 def index_snapshot(tmp, changed):
     """Writes the index copy of each file the content checks read under `tmp`
     and returns that directory: the generator, its inputs, the manual, the
-    guard and the changed Markdown. Everything, when the inputs are unknown."""
+    guard and the changed Markdown and Rust. Everything, when the inputs are unknown."""
     inputs = re.search(r"^INPUTS = \[(.*?)^\]", git("show", f":{BUILDER}", check=False), re.M | re.S)
     if inputs:
         paths = {BUILDER, MANUAL, GUARD, *(text[1:-1] for text in STRING.findall(inputs.group(1)))}
-        paths.update(path for path in changed if path.lower().endswith(MARKDOWN))
+        paths.update(path for path in changed if path.lower().endswith((*MARKDOWN, ".rs")))
         selection = ["--", *sorted(paths)]
     else:
         selection = ["-a"]
@@ -537,6 +558,103 @@ def check_timing(report, added):
                     f"{millis} ms wall-clock bound: a busy runner fails it. Assert order or causality, or move "
                     "the bound an order of magnitude from the expected time.",
                 )
+
+
+def check_module_paths(report, added, guard_text):
+    """CG012: the guard registers a module path as `("file under src", "target")`."""
+    for path, lines in sorted(added.items()):
+        if not path.startswith("src/") or not path.endswith(".rs"):
+            continue
+        for number, text in sorted(lines.items()):
+            for target in MODULE_PATH.findall(code_part(text)):
+                if f'("{path[len("src/"):]}", "{target}")' not in guard_text:
+                    report.add(
+                        "error", "CG012", path, number,
+                        f'`#[path = "{target}"]` hides that module from the I6 scan and invariant_guard refuses it. '
+                        "Use a plain `mod`; registering an exception in the guard needs operator review.",
+                    )
+
+
+def port_let_go(lines, index):
+    """True when the listener bound on `lines[index]` is gone within
+    LET_GO_LINES and its address outlives it: dropped by name, left behind by
+    the block whose value is its address, or a temporary never bound at all."""
+    text = code_part(lines[index])
+    after = [code_part(line).strip() for line in lines[index + 1:index + 1 + LET_GO_LINES]]
+    if "TcpListener::bind(" not in text:
+        return False
+    if ".local_addr()" in " ".join([text[text.index("TcpListener::bind("):], *after]).split(";")[0]:
+        return True
+    named = LISTENER.search(text)
+    if not named:
+        return False
+    name = re.escape(named.group(1))
+    if any(re.search(rf"\bdrop\({name}\)", line) for line in after):
+        return True
+    return any(re.match(rf"{name}\.local_addr\(\)[^;]*$", line) and following.startswith("}")
+               for line, following in zip(after, after[1:]))
+
+
+def check_let_go_ports(report, added, read):
+    for path, lines in sorted(added.items()):
+        if not path.endswith(".rs"):
+            continue
+        whole = read(path).splitlines()
+        for number in sorted(lines):
+            if number <= len(whole) and port_let_go(whole, number - 1):
+                report.add(
+                    "warning", "CG013", path, number,
+                    "this port is free again before it is used, so another process can answer on it. For a refused "
+                    "address keep a bound `TcpSocket` that never listens; for a child server let it bind and prove "
+                    "the answer came from it.",
+                )
+
+
+def heading_slugs(text):
+    """The fragment GitHub gives each heading of a Markdown file."""
+    slugs, seen, fenced = set(), {}, False
+    for line in text.splitlines():
+        if re.match(r"\s*(```|~~~)", line):
+            fenced = not fenced
+        if fenced:
+            continue
+        slugs.update(HTML_ANCHOR.findall(line))
+        heading = ATX_HEADING.match(line)
+        if not heading:
+            continue
+        words = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading.group(1)).replace("`", "")
+        words = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", words)
+        slug = re.sub(r"[^\w\- ]", "", words.lower()).replace(" ", "-")
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        slugs.add(f"{slug}-{count}" if count else slug)
+    return slugs
+
+
+def doc_anchors(path, line):
+    """(document, fragment) for each heading this line names, repository-relative."""
+    if not path.lower().endswith(MARKDOWN):
+        return DOC_ANCHOR.findall(line)
+    found = []
+    for target, fragment in DOC_LINK.findall(line):
+        if "://" not in target:
+            document = os.path.normpath(os.path.join(os.path.dirname(path), target)) if target else path
+            found.append((document.replace(os.sep, "/"), fragment))
+    return found
+
+
+def check_doc_anchors(report, added, changed, tracked, read, holders):
+    """`holders()` yields (path, line number, text) for every tracked line that names a heading."""
+    slugs = {}
+    for path, number, text in holders():
+        for document, fragment in doc_anchors(path, text):
+            touched = document in changed or number in added.get(path, {})
+            if not touched or document not in tracked or not document.lower().endswith(MARKDOWN):
+                continue
+            if document not in slugs:
+                slugs[document] = heading_slugs(read(document))
+            if fragment.lower() not in slugs[document]:
+                report.add("error", "CG014", path, number, f"`{document}` has no heading `#{fragment}`; name one it has.")
 
 
 CONFIG = "assets/config.default.yaml"
@@ -707,7 +825,7 @@ def main():
         # `git diff` cannot see a file that was never added; it is still part of the branch.
         for path in git("ls-files", "--others", "--exclude-standard").splitlines():
             changed.add(path)
-            if os.path.splitext(path)[1] in DIGEST_LANGUAGES:
+            if os.path.splitext(path)[1] in DIGEST_LANGUAGES or path.lower().endswith(MARKDOWN):
                 with open(os.path.join(root, path), encoding="utf-8", errors="replace") as handle:
                     added[path] = dict(enumerate(handle.read().splitlines(), 1))
 
@@ -758,6 +876,23 @@ def main():
 
         tracked = git("ls-files", "--cached", check=False).splitlines()
         check_deleted_docs(report, deleted, guard_text, read_text(content, BUILDER), references, tracked)
+        check_module_paths(report, added, guard_text)
+        check_let_go_ports(report, added, lambda path: read_text(content, path))
+
+        def holders():
+            scope = grep_scope if args.staged else ["--untracked"]
+            # The manual is regenerated from its sources, which are checked themselves.
+            found = git("grep", "-n", "-I", "-E", *scope, "-e", r"\.md#|\]\(#", "--", f":!{MANUAL}", check=False)
+            for line in found.splitlines():
+                path, number, text = line.split(":", 2)
+                yield path, int(number), text
+
+        def current(path):
+            if path in changed:
+                return read_text(content, path)
+            return git("show", f":{path}", check=False) if args.staged else read_text(root, path)
+
+        check_doc_anchors(report, added, changed, (set(tracked) | changed) - deleted, current, holders)
     print(f"lint-diff: {report.errors} error(s), {report.warnings} warning(s) against {base[:12]}")
     return 1 if report.errors else 0
 

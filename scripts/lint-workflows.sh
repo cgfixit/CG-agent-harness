@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs workflow-lint.yml's two linters locally, so a workflow edit is linted
+# Runs workflow-lint.yml's two linters and lint-actions.py locally, so a workflow edit is linted
 # before it is pushed instead of being reported as "not installed here".
 # Each tool comes from PATH, else a pinned fallback that needs no root:
 #   actionlint  the container image pinned in workflow-lint.yml, else `go run`
@@ -30,6 +30,9 @@ elif command -v go >/dev/null 2>&1; then
 else
   echo "lint-workflows: actionlint, a running docker and go are all missing" >&2; exit 3
 fi
+
+echo "== lint-actions"
+python3 scripts/lint-actions.py || rc=1
 
 echo "== zizmor ${zizmor_version} (offline audits)"
 if command -v zizmor >/dev/null 2>&1; then

@@ -59,7 +59,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Linux credential-store build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - name: Release build
         run: cargo build --release --locked
       - name: Stage, checksum, extract-verify and smoke

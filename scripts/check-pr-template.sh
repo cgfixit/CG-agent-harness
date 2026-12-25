@@ -185,6 +185,8 @@ fi
 if [[ "$stamp_ok" -ne 1 ]]; then
   missing+=("Last updated timestamp (last line, YYYY-MM-DD HH:MM ET)")
   fail=1
+  # Most failures here are a footer the strips above do not know, so show it.
+  printf 'check-pr-template: the line judged as the last one: %.200s\n' "$last_nonempty" >&2
 fi
 
 # CI measures the trimmed body; a whitespace-padded stub must not pass here

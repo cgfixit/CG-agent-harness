@@ -119,7 +119,7 @@ jobs:
           # test-support changes the build, so it keeps its own cache.
           shared-key: browser-guards-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+      - run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - name: Prepare the sidecar (Playwright only; Chrome is the runner's own)
         working-directory: browser
         env:
@@ -196,7 +196,7 @@ jobs:
           # each branch saving its own and evicting the others (10 GB repo cap).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Linux credential-store build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
   test:
@@ -255,7 +255,7 @@ jobs:
         run: python3 scripts/test-prepare-cargo.py
       - name: Install bubblewrap on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh bubblewrap pkg-config libdbus-1-dev
       - name: Build (all targets)
         run: cargo build --all-targets --locked
       - name: Prepare dependency inventory for required native Cargo fixture
@@ -318,7 +318,7 @@ jobs:
             --env CGAH_REQUIRE_LINUX_MCP=1 \
             --env CGAH_REQUIRE_CHECK_SANDBOX=1 \
             rust:1.89-bookworm@sha256:948f9b08a66e7fe01b03a98ef1c7568292e07ec2e4fe90d88c07bb14563c84ff \
-            sh -ec 'apt-get update && apt-get install -y --no-install-recommends bubblewrap python3 git pkg-config libdbus-1-dev
+            sh -ec 'scripts/ci-apt-install.sh bubblewrap python3 git pkg-config libdbus-1-dev
                     cargo test --test real_repo_loop an_indeterminate_approve_settles_the_run_record --locked -- --nocapture
                     cargo test --test real_repo_loop a_killed_approve_settles_the_run_record_when_decided_again --locked -- --nocapture
                     cargo test --test linux_bwrap --test mcp_client --locked -- --nocapture
@@ -349,7 +349,7 @@ jobs:
           # Restores the test job's Linux build; only that job saves dev-Linux.
           shared-key: dev-${{ runner.os }}
           save-if: false
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap pkg-config libdbus-1-dev
+      - run: scripts/ci-apt-install.sh bubblewrap pkg-config libdbus-1-dev
       - name: Build the native lifecycle fixture
         run: cargo test --locked --test mcp_lifecycle --no-run --message-format=json > /tmp/mcp-build.jsonl
       - name: Required service ownership, resource limits and crash cleanup
@@ -381,7 +381,7 @@ jobs:
           shared-key: dev-${{ runner.os }}
           save-if: false
       - name: Install Linux credential-store build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - run: cargo test --test invariant_guard --locked
         env:
           # Same contract as the test job: the operator's real keys and the
@@ -412,7 +412,7 @@ jobs:
           shared-key: dev-${{ runner.os }}
           save-if: false
       - name: Install Linux credential-store build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - run: cargo build --locked
       # Archived harness product gate (scripts/bakeoff/archive/bakeoff_harness.py)
       # through a disposable `serve`: setup-code login, auto_tune at a pinned

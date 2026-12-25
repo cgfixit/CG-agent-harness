@@ -1,7 +1,6 @@
 # AGENTS.md — CGagentHarness operating manual
 
-Every coding agent follows this file; a "never" bends only with explicit
-operator approval. Read [INVARIANTS.md](INVARIANTS.md) before core paths:
+A "never" bends only with explicit operator approval. Read [INVARIANTS.md](INVARIANTS.md) before core paths:
 `src/shim/`, `src/server/{guards,headers,routes/mod}.rs`,
 `src/common/authz.rs`, `src/agentic/{writer,workspace}.rs`,
 `src/agentic/executor/sandbox.rs`, `assets/config.default.yaml`.
@@ -66,7 +65,7 @@ Read the guide and `INVARIANTS.md` section first ([sources](src/README.md)):
 - Console contracts: `__CYCLAW_CSRF_TOKEN__`, `__CYCLAW_CSP_NONCE__`, the
   `X-CyClaw-CSRF` header stay verbatim; replies check `sessionRevision`
   before rendering.
-- Operator machines set `GROK_API_KEY` and
+- Operators set `GROK_API_KEY` and
   `CGAGENTHARNESS_AGENTIC_WRITE_DISABLE`: tests never assert on provider keys
   (CI blanks them) and isolate the kill switch. Never flip `EXECUTION_ENABLED` or OR the switch to go green.
 - Publish a live setting only after its save (`panels::commit_setting`);
@@ -86,15 +85,17 @@ Read the guide and `INVARIANTS.md` section first ([sources](src/README.md)):
 - CI gate: `cargo fmt --all -- --check`, `cargo clippy --all-targets
   --all-features -- -D warnings`, `cargo test --all-targets`,
   `cargo deny --all-features check`. Rust 1.89 (desktop 1.90).
-  `verify-local.sh` skipping cargo-deny is not deny evidence.
+  A skipped cargo-deny is not evidence.
 - Locally: lint (fmt, clippy, `python3 scripts/lint-diff.py`), then run the
   changed code and focused tests; full suites are CI's. Docs:
   `cargo test --locked --test invariant_guard markdown_stays_on_the_docs_budget`;
   workflows: `scripts/lint-workflows.sh`.
 - Windows is unsupported (#1222). Green is not desktop evidence:
   `desktop-check.yml` runs only on a path-regex match.
-- Changed a shipped default, refusal order or exit code? `rg` the tests; run
-  every match.
+- Changed a shipped default, refusal order or exit code? Run every test `rg`
+  finds. Refusal tests compare the code, not only the status.
+- Never merge a bump with red `check_otel`; move its reviewed pin in that PR.
+  Re-running an old CI run cancels a newer one.
 - New routes: `routes/mod.rs::REGISTERED_PATHS`, `ROUTE_CAPS` (and
   `views.rs` if listed). New shim actions: `shim::ACTIONS` (and
   `JSON_ACTIONS`), `agentic/commands.rs::dispatch`, the guard's whitelist.
@@ -104,18 +105,17 @@ Read the guide and `INVARIANTS.md` section first ([sources](src/README.md)):
   `[prefix] - Sentence`, template body (`scripts/check-pr-template.sh`);
   core-path changes need an invariant statement. Before publishing, refresh
   `origin/main` and open PRs; trial-merge overlaps, manual and doc caps too.
-- Read the advisory `review gate` before merging. Never comment
-  `@codex review` without operator approval.
+- Read the `review gate` before merging. `@codex review` comments
+  need operator approval.
 
 ## Rule enforcers
-
-Add highest-level checks here.
 
 | Rule | Enforcer |
 |------|-------------|
 | Duplicated constants (never deduplicate), `/loop` limits | `duplicated_constants_still_agree` |
 | Async fns: no SQLite, file or hash work (`off_worker`) | `async_fns_leave_blocking_…` |
-| Secret-free assertion messages | `lint-diff.py` CG011 |
+| Secret-free assertion messages, held test ports, live doc headings | `lint-diff.py` CG011–CG014 |
+| Workflows: retried apt, complete path filters | `lint-actions.py` |
 | Verify credential writes/rollback | `update_verified` |
 | Recheck policy, authority after waits | `owner_permits` (copies fail); calling: prose |
 | Sandbox-gated tests run unskipped in `linux-bwrap` | `every_sandbox_gated_test_…` |
@@ -123,14 +123,14 @@ Add highest-level checks here.
 ## Docs policy
 
 Before pushing feature or core changes, run `python3 scripts/docs-impact.py`;
-update the owning guides or add a source-backed `Docs-Impact` trailer. Edit in place; only folder README indexes may be new
-(150 words unless budgeted). Link shared facts; evidence goes in PRs,
-screenshots in `docs/screenshots/`. `DOCS_BUDGET` caps every `.md` (1
+update the owning guides or add a source-backed `Docs-Impact` trailer. Edit in
+place; only folder README indexes may be new (150 words unless budgeted).
+Evidence goes in PRs, screenshots in `docs/screenshots/`. `DOCS_BUDGET` caps every `.md` (1
 MiB/file): lower trimmed caps; new rows or raises need approval and
-`// why:`. Remove deleted docs from budgets and references (CG008). Broad
+`// why:`. Unlist deleted docs (CG008). Broad
 syncs: `doc-sync`, `dep-sync`; `cgfixit` reviews Markdown diffs and
 [dependency watches](docs/DEPENDENCIES.md#retained-constraints) weekly.
-Edited a `scripts/build-self-manual.py::INPUTS` source (this file too)?
+Edited a `scripts/build-self-manual.py::INPUTS` source (or this)?
 Regenerate and commit `assets/self/MANUAL.md`.
 
 ## Project skills

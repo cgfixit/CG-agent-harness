@@ -4,7 +4,7 @@ name: Copilot - Setup steps
 # The only setup it needs from this repo: point git at the tracked .githooks/
 # so its commits go through the same security gate as every other driver
 # (scripts/ensure-githooks.sh, docs/GITHOOKS.md). Runs on edits to this file
-# to validate it, and on demand.
+# or that script to validate them, and on demand.
 permissions: {}
 
 on:
@@ -13,9 +13,11 @@ on:
     branches: [main]
     paths:
       - .github/workflows/copilot-setup-steps.yml
+      - scripts/ensure-githooks.sh
   pull_request:
     paths:
       - .github/workflows/copilot-setup-steps.yml
+      - scripts/ensure-githooks.sh
 
 concurrency:
   group: copilot-setup-steps-${{ github.ref }}
