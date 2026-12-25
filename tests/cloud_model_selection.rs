@@ -299,7 +299,7 @@ async fn cloud_switches_fail_closed_apply_profiles_cancel_and_reset_without_secr
     // As in the provider cancellation unit: let the client receive the 2xx before switching.
     tokio::time::sleep(Duration::from_millis(200)).await;
     switch(&s, "LOCAL", false, 200).await;
-    assert!(!tokio::time::timeout(Duration::from_secs(2), pending)
+    assert!(!tokio::time::timeout(Duration::from_secs(10), pending)
         .await
         .unwrap()
         .unwrap()

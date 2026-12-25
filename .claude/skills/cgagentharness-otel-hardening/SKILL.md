@@ -79,6 +79,7 @@ it actually calls, and an arm's names are never re-pinned at a site.
    | rustup | `RUSTUP_AUTO_INSTALL=0` still the auto-install switch? |
    | cargo / pip | `CARGO_NET_OFFLINE`, `PIP_NO_INDEX`, `PIP_DISABLE_PIP_VERSION_CHECK` unchanged? |
    | reqwest / rmcp / tauri / tantivy / lopdf / keyring-core + stores | changelog since the verified pin: any new default egress (update checks, crash reporting, a telemetry feature flag)? When a changelog will not load, grep the pinned source under `~/.cargo/registry/src` for sockets and HTTP clients and say which you did. |
+   | playwright | `python3 scripts/playwright-pin-bump.py` diffs both releases for new network code; `--apply` moves the pin and the docs sentence |
    | huggingface_hub / chromadb | still the names a verified Python repo reads (CyClaw's rows are the reference) |
 
 4. **Close a real gap** (additive, low-risk): change the Rust site AND

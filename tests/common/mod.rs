@@ -451,6 +451,14 @@ impl TestServer {
         self.answered(resp).await
     }
 
+    /// The status and refusal code of a POST that must not succeed. A refusal
+    /// checked by status alone passes when an earlier gate answers instead of
+    /// the one the test names, so the code is part of the comparison.
+    pub async fn refused(&self, path: &str, body: Value) -> (u16, String) {
+        let (status, reply) = self.post_json(path, body).await;
+        (status, code(&reply))
+    }
+
     pub async fn open_get(&self, path: &str) -> (u16, Value) {
         let resp = self.client.get(self.url(path)).send().await.unwrap();
         self.answered(resp).await
@@ -503,7 +511,6 @@ pub async fn hold_audit_lease(home: &Path) -> cgagentharness::common::file_lease
     panic!("the audit lease stayed busy");
 }
 
-/// Error code from a `{"detail": {...}}` envelope.
 /// Wait until `ready` holds, polling every 10 ms, and fail naming `what` after
 /// ten seconds. For a test that must see another task's effect before its next
 /// step: a fixed sleep guesses that task's speed and loses on a loaded runner.
@@ -532,6 +539,34 @@ pub fn slow_shim(dir: &Path, secs: u32) -> PathBuf {
     exe
 }
 
+/// The pid a fixture script records with `echo $$ > path`. The shell creates
+/// the file before it writes it, so a reader that only waits for the path to
+/// exist can find it empty; this waits until the pid parses.
+pub async fn recorded_pid(path: &Path) -> i32 {
+    let read = || std::fs::read_to_string(path).ok()?.trim().parse::<i32>().ok();
+    eventually("a fixture to record its pid", || read().is_some()).await;
+    read().expect("a recorded pid stays recorded")
+}
+
+/// A loopback port that refuses connections for the life of the test process.
+/// An accepted connection holds the port after its listener closes, so a
+/// parallel test's server cannot take it and answer. A socket that is bound but
+/// never listens also holds it, but macOS drops a connection to one instead of
+/// refusing it, and the caller waits for a timeout.
+pub fn refused_port() -> u16 {
+    static RESERVED: std::sync::OnceLock<(std::net::TcpStream, std::net::TcpStream, u16)> = std::sync::OnceLock::new();
+    RESERVED
+        .get_or_init(|| {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap(); // DevSkim: ignore DS162092 because the fixture reserves a loopback port only to refuse connections.
+            let address = listener.local_addr().unwrap();
+            let client = std::net::TcpStream::connect(address).unwrap();
+            let (held, _) = listener.accept().unwrap();
+            (client, held, address.port())
+        })
+        .2
+}
+
+/// Error code from a `{"detail": {...}}` envelope.
 pub fn code(body: &Value) -> String {
     body["detail"]["code"].as_str().unwrap_or("").to_string()
 }

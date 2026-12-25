@@ -374,10 +374,9 @@ async fn guarded_replay_requires_review_and_never_restarts_the_job() {
     .unwrap();
     let path = format!("/api/notifications/{delivery}/replay");
     assert_eq!(
-        s.post_json(&path, json!({"confirm":false,"reason":"fixture resend"}))
-            .await
-            .0,
-        400
+        s.refused(&path, json!({"confirm":false,"reason":"fixture resend"}))
+            .await,
+        (400, "CONFIRM_REQUIRED".into())
     );
     let (status, result) = s
         .post_json(&path, json!({"confirm":true,"reason":"fixture resend"}))

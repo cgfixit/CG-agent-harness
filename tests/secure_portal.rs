@@ -300,53 +300,73 @@ async fn configuration_reload_is_admin_csrf_guarded_atomic_and_effective() {
     content.abort();
 }
 
-/// Spawn `serve` on a free loopback port and wait for `/api/status`. The port
-/// is found by binding and releasing it, so another process can take it before
-/// the child binds; `serve` then exits ("may already be running"). That exit is
-/// retried on a fresh port, a bounded number of times.
+/// Spawn `serve` on a free loopback port and wait until it serves. The port
+/// is found by binding and releasing it, so a parallel test's server can take it
+/// before the child binds; `serve` then exits ("may already be running"). That
+/// exit is retried on a fresh port, a bounded number of times.
 #[cfg(unix)]
 async fn spawn_serve(home: &std::path::Path) -> (tokio::process::Child, u16, reqwest::Client) {
-    // tls-verifier: loopback
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .unwrap();
     for _ in 0..5 {
         let port = std::net::TcpListener::bind("127.0.0.1:0") // DevSkim: ignore DS162092 because this is an owned loopback fixture.
             .unwrap()
             .local_addr()
             .unwrap()
             .port();
-        let mut child = tokio::process::Command::new(BIN)
-            .args(["serve", "--port", &port.to_string()])
-            .env("CGAGENTHARNESS_HOME", home)
-            .env("GROK_API_KEY", "")
-            .env("ANTHROPIC_API_KEY", "")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let url = format!("http://127.0.0.1:{port}/api/status"); // DevSkim: ignore DS162092 DS137138 because this is the owned loopback-only HTTP fixture.
-        let ready = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                if client.get(&url).send().await.is_ok() {
-                    return true;
-                }
-                if child.try_wait().unwrap().is_some() {
-                    return false;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            }
-        })
-        .await
-        .expect("fixture server did not answer within 10 s");
-        if ready {
+        if let Some((child, client)) = serve_on(home, port).await {
             return (child, port, client);
         }
     }
     panic!("fixture server exited during startup on 5 ports");
+}
+
+/// `serve` on `port`, or `None` when it exits instead of serving. Ready means
+/// the child itself logged that it bound the port: an answer on the port alone
+/// also comes from whoever took it first, and that server's own test ends (and
+/// drops this one's requests) whenever it likes.
+#[cfg(unix)]
+async fn serve_on(home: &std::path::Path, port: u16) -> Option<(tokio::process::Child, reqwest::Client)> {
+    // tls-verifier: loopback
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(30)) // Sign-ins hash with scrypt: slow on a loaded runner.
+        .build()
+        .unwrap();
+    let log = home.join(format!("serve-{port}.log"));
+    let mut child = tokio::process::Command::new(BIN)
+        .args(["serve", "--port", &port.to_string()])
+        .env("CGAGENTHARNESS_HOME", home)
+        .env("GROK_API_KEY", "")
+        .env("ANTHROPIC_API_KEY", "")
+        .env("RUST_LOG", "info")
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let bound = format!("console on http://127.0.0.1:{port}/"); // DevSkim: ignore DS162092 DS137138 because this is the owned loopback-only HTTP fixture.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if std::fs::read_to_string(&log).unwrap().contains(&bound) {
+                return Some((child, client));
+            }
+            if child.try_wait().unwrap().is_some() {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("fixture server did not bind within 30 s")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_already_on_the_port_is_not_mistaken_for_the_spawned_one() {
+    let other = start_mock_model().await;
+    let taken = url::Url::parse(&other.base_url()).unwrap().port().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    config_with(dir.path(), &[]);
+    assert!(serve_on(dir.path(), taken).await.is_none());
 }
 
 /// Status and error code of one sign-in with a wrong password.
@@ -430,6 +450,12 @@ async fn sighup_reloads_the_owned_server_and_invalid_reload_keeps_it_running() {
     );
     let (mut child, port, client) = spawn_serve(dir.path()).await;
     let url = format!("http://127.0.0.1:{port}/api/status"); // DevSkim: ignore DS162092 DS137138 because this is the owned loopback-only HTTP fixture.
+    let first = client.get(&url).send().await.unwrap();
+    assert_eq!(
+        first.status(),
+        200,
+        "one request in the window, so the reloaded limit of 1 refuses the next"
+    );
     let mut next = cfg.raw.clone();
     next["api"]["rate_limit"]["max_requests"] = serde_yaml_ng::Value::from(1);
     let audit_path = dir.path().join("logs/audit.jsonl");
@@ -1806,13 +1832,7 @@ async fn a_run_step_is_withheld_when_its_account_is_disabled_while_it_runs() {
     let started = std::time::Instant::now();
     let step = request(&server, &session, Method::POST, &push, body.clone());
     let disable = async {
-        for _ in 0..200 {
-            if pidfile.exists() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(pidfile.exists(), "the child started");
+        recorded_pid(&pidfile).await;
         auth.disable_user("worker").unwrap();
     };
     let (response, ()) = tokio::join!(step, disable);
@@ -1873,16 +1893,11 @@ async fn sync_run_stops_when(change: impl FnOnce(&cgagentharness::common::auth_s
     let started = std::time::Instant::now();
     let run = request(&server, &session, Method::POST, "/api/agent/run", body);
     let disable = async {
-        for _ in 0..200 {
-            if pidfile.exists() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        assert!(pidfile.exists(), "the child started");
+        let pid = recorded_pid(&pidfile).await;
         change(auth);
+        pid
     };
-    let (response, ()) = tokio::join!(run, disable);
+    let (response, pid) = tokio::join!(run, disable);
     assert_eq!(response.status(), 401);
     let reply: Value = response.json().await.unwrap();
     assert_eq!(reply["detail"]["code"], "AUTH_REQUIRED");
@@ -1891,11 +1906,11 @@ async fn sync_run_stops_when(change: impl FnOnce(&cgagentharness::common::auth_s
         "the run stopped without waiting for its child"
     );
 
-    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_string();
     let mut alive = true;
     for _ in 0..100 {
         alive = std::process::Command::new("kill")
-            .args(["-0", &pid])
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|status| status.success());
         if !alive {

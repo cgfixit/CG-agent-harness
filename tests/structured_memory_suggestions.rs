@@ -202,15 +202,20 @@ async fn completed_chat_generates_owner_scoped_pending_drafts_until_explicit_app
     assert!(payload.get("facts").is_none());
     assert_eq!(payload["input"], "I prefer metric units.");
     let proposal = &proposals[0];
-    for body in [
-        json!({"revision":proposal.revision,"reason":"Reviewed","apply":true}),
-        json!({"revision":proposal.revision,"reason":" ","confirm":true,"apply":true}),
+    for (body, refusal) in [
+        (
+            json!({"revision":proposal.revision,"reason":"Reviewed","apply":true}),
+            "STRUCTURED_MEMORY_CONFIRM",
+        ),
+        (
+            json!({"revision":proposal.revision,"reason":" ","confirm":true,"apply":true}),
+            "STRUCTURED_MEMORY_CONTENT",
+        ),
     ] {
         assert_eq!(
-            s.post_json(&format!("/api/structured-memory/proposals/{}", proposal.id), body)
-                .await
-                .0,
-            400
+            s.refused(&format!("/api/structured-memory/proposals/{}", proposal.id), body)
+                .await,
+            (400, refusal.into())
         );
     }
     assert!(store.list_facts("local").unwrap().is_empty());
@@ -1618,13 +1623,12 @@ async fn shipped_defaults_capture_suggest_consolidate_and_retrieve_reviewed_fact
         .unwrap();
     let route = format!("/api/structured-memory/proposals/{}", proposal.id);
     assert_eq!(
-        s.post_json(
+        s.refused(
             &route,
             json!({"revision":proposal.revision,"apply":true,"reason":"reviewed"})
         )
-        .await
-        .0,
-        400
+        .await,
+        (400, "STRUCTURED_MEMORY_CONFIRM".into())
     );
     assert_eq!(
         s.post_json(

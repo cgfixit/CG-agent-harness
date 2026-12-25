@@ -163,19 +163,28 @@ async fn cron_activation_requires_exact_fresh_single_use_preview_and_retains_fir
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
     let req = staged_request(&s).await;
     let mut body = json!({"schema_version":1,"schedule":{"kind":"cron","expression":"*/5 * * * *","timezone":"UTC"},"request":req});
-    assert_eq!(s.post_json("/api/agent/schedules", body.clone()).await.0, 400);
+    assert_eq!(
+        s.refused("/api/agent/schedules", body.clone()).await,
+        (400, "SCHEDULE_PREVIEW_REQUIRED".into())
+    );
     let (status, preview) = s.post_json("/api/agent/schedules/preview", body.clone()).await;
     assert_eq!(status, 200, "{preview}");
     assert!(s.state.schedules.list("local").is_empty());
     body["preview_id"] = preview["preview_id"].clone();
     let mut changed = body.clone();
     changed["schedule"]["timezone"] = json!("America/New_York");
-    assert_eq!(s.post_json("/api/agent/schedules", changed).await.0, 400);
+    assert_eq!(
+        s.refused("/api/agent/schedules", changed).await,
+        (400, "SCHEDULE_PREVIEW_REQUIRED".into())
+    );
     let (status, created) = s.post_json("/api/agent/schedules", body.clone()).await;
     assert_eq!(status, 201, "{created}");
     assert_eq!(created["next_fire_at"], preview["occurrences"][0]["at"]);
     assert_eq!(created["next_occurrence_id"], preview["occurrences"][0]["identity"]);
-    assert_eq!(s.post_json("/api/agent/schedules", body).await.0, 400);
+    assert_eq!(
+        s.refused("/api/agent/schedules", body).await,
+        (400, "SCHEDULE_PREVIEW_REQUIRED".into())
+    );
     let next = created["next_fire_at"].as_f64().unwrap();
     // Existing process-wide gate prohibits overlap; occurrence is consumed.
     let held = s.state.agent_run_gate.claim("overlap-fixture").unwrap();

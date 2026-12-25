@@ -148,8 +148,8 @@ async fn api_keys_panel_writes_dotenv_and_never_returns_values() {
         std::os::unix::fs::symlink(&foreign, s.home.join(".env")).unwrap();
         assert_eq!(s.get_json("/api/keys").await.0, 500);
         assert_eq!(
-            s.post_json("/api/keys", json!({"clear":["DEEPAGENT_API_KEY"]})).await.0,
-            400
+            s.refused("/api/keys", json!({"clear":["DEEPAGENT_API_KEY"]})).await,
+            (400, "ENV_KEY_REJECTED".into())
         );
         assert_eq!(std::fs::read_to_string(foreign).unwrap(), retained);
     }

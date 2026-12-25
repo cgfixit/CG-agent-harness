@@ -3141,7 +3141,7 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // 945 words, rounded up to the next 100. Renamed from cg-doc-sync on operator request (2026-12-08).
     (".claude/skills/doc-sync/SKILL.md", Agent, 1000),
     (".claude/skills/fable-protocol/SKILL.md", Agent, 740),
-    (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 500),
+    (".claude/skills/run-cg-agent-harness/SKILL.md", Agent, 440),
     (".claude/skills/verification-specialist/SKILL.md", Agent, 550),
     // why: Linux and macOS loopback verification skill (2026-12-08). Replaces the
     // Mac-only .cursor skill #1314 deleted. 1143 words, cap 1200.
@@ -3219,7 +3219,9 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // template, CLAUDE.md and INVARIANTS.md already own went, every rule stayed; lowered to 1140.
     // why: operator-requested (2026-12-18) sync trimmed it to about 1015 words (exit codes moved to TROUBLESHOOTING.md);
     // the operator then raised the cap by 20 (2026-12-18) to 1040.
-    ("AGENTS.md", Agent, 1040),
+    // why: operator-requested (2026-12-25) refresh-and-trim (1013 to 908 words); lowered to 930, which leaves
+    // room only for the rule-enforcer rows of the CI lint change made the same day.
+    ("AGENTS.md", Agent, 930),
     // why: the per-session summary moved here from .claude/CLAUDE.md so Claude Code loads one file.
     // why: now `@AGENTS.md` plus Claude-only lines; 183 words, rounded up to the next 100.
     // why: operator-requested (2026-11-22) ~10% trim (377 to 334 words); lowered to 340.
@@ -3295,7 +3297,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator decision (2026-11-12): +200 after the 2026-11-11 trim left this row at 2950, within a few words of the file.
     // why: the 2026-12-08 doc-sync trim cut 60 words (1166 to 1106); the row drops by the same amount, rounded up to the next 10.
     // why: operator-requested (2026-12-18) sync trimmed it to 958 words; rounded up to the next 10 so the cut stays cut.
-    ("docs/CODING_PIPELINE.md", Guide, 960),
+    // why: the 2026-12-25 doc sync cut 49 words (960 to 911); lowered to that count plus about 2%, so the cut stays cut.
+    ("docs/CODING_PIPELINE.md", Guide, 930),
     // why: #246 folded CHAT_WORKFLOWS.md and CHAT_STREAMING.md in here.
     // why: read-only /net panel and slash row; 6605 words, rounded up to the next 100.
     // why: operator-approved +150 (2026-10-18), shared by the same four compaction follow-up PRs.
@@ -3310,7 +3313,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-12-08 doc-sync trim cut 115 words (2050 to 1935); the row drops by the same amount, rounded up to the next 10.
     // why: operator decision (2026-12-15): raise to 2220 so the #1315 post-check note reads plainly (2207 words).
     // why: operator-requested (2026-12-18) sync trimmed it to 1997 words; rounded up to the next 10 so the cut stays cut.
-    ("docs/CONSOLE.md", Guide, 2000),
+    // why: the 2026-12-25 doc sync cut 105 words (1996 to 1891); lowered to that count plus about 2%, so the cut stays cut.
+    ("docs/CONSOLE.md", Guide, 1930),
     // why: dependency refresh removed 72 words of retired Tantivy and Reqwest constraints; keep the cut with prior headroom.
     // why: the 2026-10-20 dep-sync folded the dated 2026-09 audit notes into Retained constraints; 944 words, keep the cut.
     // why: operator-approved +200 (2026-10-22) so dated advisory notes such as RUSTSEC-2026-0384 fit without trimming history.
@@ -3404,7 +3408,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-12-16 doc sync cut 30 words (1150 to 1120) by linking the TLS trust invariant; the row drops by the same amount, rounded to 10, so the cut stays cut.
     // why: operator-requested (2026-12-18) sync trimmed it to 1007 words; rounded up to the next 10 so the cut stays cut.
     // why: merging main's #1425, #1435 and #1442 text into that trim measured 1067 words, under main's 1120 row; set to the count.
-    ("docs/SECURE_RESEARCH.md", Guide, 1067),
+    // why: the 2026-12-25 doc sync cut 56 words (1067 to 1011); lowered to that count plus about 2%, so the cut stays cut.
+    ("docs/SECURE_RESEARCH.md", Guide, 1040),
     // why: operator-approved (2026-10-14) fold of ANALYTICS.md in here; 2157 words, cap set to 2750 for room to grow.
     // why: the 2026-11-11 trim-and-refresh pass cut 308 words net (now 1747); the cap drops by the same amount, rounded up to the next 10, keeping its earlier headroom.
     // why: the 2026-12-16 doc sync cut 32 words (625 to 593) by linking the notification invariant; the row drops by the same amount, rounded to 10, so the cut stays cut.
@@ -3440,7 +3445,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: the 2026-12-08 doc-sync trim cut 60 words (1190 to 1130); the row drops by the same amount, rounded up to the next 10.
     // why: operator-requested (2026-12-18) sync trimmed it to 1003 words; rounded up to the next 10 so the cut stays cut.
     // why: merging main's #1429, #1436, #1437 and #1442 text into that trim measured 1090 words, under main's 1120 row; set to the count.
-    ("docs/WEB_DECISION_ROUTER.md", Guide, 1090),
+    // why: the 2026-12-25 doc sync cut 71 words (1088 to 1017); lowered to that count plus about 2%, so the cut stays cut.
+    ("docs/WEB_DECISION_ROUTER.md", Guide, 1040),
     // why: operator netconnect user guide; 3293 words after the doc-sync trim and the diag tier, rounded up to the next 100.
     // why: the 2026-11-06 doc sync trimmed stale and duplicated text; set to the measured count so the cut stays cut.
     // why: the 2026-11-11 trim-and-refresh pass cut 577 words net of the post-#834 additions; measured 2538, rounded up to the next 10 so the cut stays cut.

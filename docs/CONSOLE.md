@@ -8,10 +8,9 @@ confers no shell, file, account or repository authority.
 ### 7.1 Sessions and bounded chat continuation
 
 **Enter** sends up to 32,768 Unicode characters; **Shift+Enter** adds a
-line. Multiline chat keeps indentation and skips direct listing search.
-**Up** at the start recalls the last 50 prompts (separate from model
-history); **Down** at the end restores your draft. Managed-key commands
-omit values.
+line. Multiline chat skips direct listing search. **Up** at the start
+recalls the last 50 prompts; **Down** at the end restores your draft.
+Managed-key commands omit values.
 
 Sessions own goals, transcripts, skills, styles, pins and selected facts. New sessions keep shared persona, pinned notes and account web selection;
 switching stops chat and discards stale replies. **Clear my session
@@ -23,11 +22,10 @@ exchanges (500 messages maximum).
 `/goal [--web off|fetch|all] <text>` saves the goal and mode: `off`
 excludes web tools/context, `fetch` reads without search;
 `web.goal_web_default` sets the unspecified mode. A mistyped flag
-(`--web=all`, `-web all`, `--web-allow-all`, one typo such as `--wbe al`)
-runs as `--web <mode>` and echoes a `normalized:` line; a flag with no
-readable mode is refused; `/browser` is `/browse`. A failed `/web` read
-names the HTTP status and Firecrawl fallback code, and whether a retry can
-help.
+(`--web=all`, `--wbe al`) runs as `--web <mode>` and echoes a
+`normalized:` line; a flag with no readable mode is refused; `/browser` is
+`/browse`. A failed `/web` read names the HTTP status and Firecrawl
+fallback code, and whether a retry can help.
 
 `/loop [auto] [--web off|fetch|all] [n] [text]` continues local chat:
 bare `/loop` runs three turns, text sets a goal, auto starts after five
@@ -47,55 +45,49 @@ An unattended browser loop retries a rate-limited turn once, within five
 minutes; a timer over a minute late (hidden tabs) stops it.
 
 When `/api/status` advertises `server_loop`, eligible auto runs survive
-the tab, persist state under `loops/` and recheck the owner per turn;
-a restart marks them `failed`.
-Attachment and manual loops run in the browser. Each turn has its own
-`web.run_limits` counters; loops wait out a bounded rate-limit delay. A
-failed server-run turn retries after a doubling pause; while the model server is down (refused or reset
-connection, HTTP 502–504, including Ollama's `/api/show` and a tuned
-model's window check) it retries past `loop.max_failures` for up to two
-minutes. Server loops wait up to two hours for a busy model; a browser
-loop turn waits five minutes for the speed measurement, then runs once or
-stops. Ordinary chat refuses busy at once (`CHAT_BUSY` during
-server-run turns).
+the tab, persist state under `loops/` and recheck the owner per turn; a
+restart marks them `failed`. Attachment and manual loops run in the
+browser. Each turn has its own `web.run_limits` counters. A failed
+server-run turn retries after a doubling pause; while the model server is
+down (refused or reset connection, HTTP 502–504) it retries past
+`loop.max_failures` for up to two minutes. Server loops wait up to two
+hours for a busy model; a browser loop turn waits five minutes for the
+speed measurement, then runs once or stops. Ordinary chat refuses busy at
+once (`CHAT_BUSY` during server-run turns).
 
 #### Search and export session transcripts
 
 **Search transcripts** matches case-insensitive literal phrases (200
 characters maximum) across up to 200 sessions and 2,000,000 bytes: ≤16
-hits, two per session. Memory caches 32 owners' indexes; clearing history
-or deleting the account evicts yours.
-**Export .md** saves private Markdown in `exports/` (attachment metadata
-only).
+hits, two per session. Clearing history or deleting the account evicts
+your cached index. **Export .md** saves private Markdown in `exports/`
+(attachment metadata only).
 
 ### 7.2 Default soul, effective prompt and persona editing
 
 Fresh homes leave `soul.md` unset. `/soul edit` previews, then saves with
-reason, confirmation and a revision check.
-`/soul history` lists administrator backups. After an interruption, a
-private pending-apply marker lets reconciliation decide the outcome;
-preserve it, the document and backups during repair.
-Backups and proposals keep at most 32 records.
+reason, confirmation and a revision check. `/soul history` lists
+administrator backups. After an interruption, preserve the private
+pending-apply marker, the document and backups; reconciliation decides the
+outcome. Backups and proposals keep at most 32 records.
 
 `/prompt` previews the next local turn. The system prompt holds enabled
 persona, style, selected skills, goal, pinned notes and chosen web
-context. Local chat fences web receipts, facts, manual excerpts, attachments,
-uploaded notes and staged diagnostics before the new message (loops: in
-the system prompt); this counts toward the prompt, stays out of saved
-history, is untrusted and reflects current gates.
+context. Local chat fences web receipts, facts, manual excerpts,
+attachments, uploaded notes and staged diagnostics before the new message
+(loops: in the system prompt); this counts toward the prompt, stays out of
+saved history, is untrusted and reflects current gates.
 `diagnostics.self_knowledge` and `diagnostics.live_state` add the bundled
-self-manual and live status. An excerpt needs
-`diagnostics.self_manual_min_coverage` (ships 0.75) of a message's content
-words in the manual and `diagnostics.self_manual_min_harness_terms` (ships
-1) harness words or `/commands`, so off-topic turns carry none. Preview is private, `no-store` and
-local-chat only.
+self-manual and live status. An excerpt needs enough manual words and a
+harness word or `/command` in the message
+(`diagnostics.self_manual_min_*`), so off-topic turns carry none. Preview
+is private, `no-store` and local-chat only.
 
 ### 7.3 Runtime skills and Codex development skills
 
 Place prompt skills under `<home>/skills/<id>/SKILL.md`; `/skill use
 <id...>` replaces the session's selection (up to four readable, bounded,
-valid IDs; none is bundled). `/skill status` shows snapshot hashes. Repository [development skills](../AGENTS.md#project-skills) are
-separate.
+valid IDs; none is bundled). `/skill status` shows snapshot hashes.
 
 ### 7.4 Customize response style
 
@@ -115,7 +107,7 @@ chat tool (`diagnostics.model_tool`, ships off).
 ### 7.8 Slash-command quick reference
 
 Commands are one line; the server refuses unknown or malformed fixed
-commands; suggestions only insert text. Exact `/loop stop` cancels even
+commands. Exact `/loop stop` cancels, streaming turns included, even
 without the parser. Memory needs an exact command; `save` and `remember`
 split the reason at the last `::`. In web queries `--` ends flags.
 
@@ -132,8 +124,8 @@ split the reason at the last `::`. In web queries `--` ends flags.
 | `/goal [--web off\|fetch\|all] [text]`, `/goal clear` | Inspect, set or clear the saved goal and web mode |
 | `/goal stage <branch>`, `/goal task` | [Stage the goal](CODING_PIPELINE.md#94-stage-a-session-goal-as-a-coding-task) for coding, or read task status |
 | `/harness` | Retained optimizer runs; starts nothing |
-| `/help [topic\|search words\|all]` | Searchable help; footer items insert their command into an empty composer |
-| `/loop [auto] [--web off\|fetch\|all] [n] [goal text]`, `/loop stop` | [Chat continuation](#71-sessions-and-bounded-chat-continuation); exact `stop` also cancels a streaming turn |
+| `/help [topic\|search words\|all]` | Searchable help |
+| `/loop [auto] [--web off\|fetch\|all] [n] [goal text]`, `/loop stop` | [Chat continuation](#71-sessions-and-bounded-chat-continuation) |
 | `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear` | Shared [pinned notes](MEMORY_GUIDE.md#pinned-notes) |
 | `/memory <gate> on\|off` | Administrator [sub-gate override](STRUCTURED_MEMORY.md#gates) |
 | `/memory save\|remember <text> :: <reason>`, `consolidate <episode-id...>`, `proposals`, `facts`, `search\|retrieve <query>` | Structured facts: [memory guide](MEMORY_GUIDE.md) |
@@ -174,9 +166,8 @@ quota until cleanup; switching session or account clears the picker.
 **Memory → Manage uploaded notes** ([guide](MEMORY_GUIDE.md)) takes
 owner-scoped `.md`, `.txt` and `.pdf` batches for local BM25 excerpts.
 `notes_corpus.enabled: false` refuses ingest and withholds excerpts; list
-and delete still work. Cleanup (`notes_cleanup`) can be partial: missing
-blobs are skipped, unreadable or changed ones refuse, and failed unlinks or
-index saves can leave quota charged until a retry.
+and delete still work. Cleanup (`notes_cleanup`) can be partial and leave
+quota charged until a retry; unreadable or changed blobs refuse.
 
 ### DOCX attachments
 
@@ -191,8 +182,7 @@ seconds.
 
 Attachments, uploaded notes and permitted web reads use the isolated
 `pdf-text-worker` for text layers (no OCR). `# Page N` keeps page
-locators, positional joining recovers inline fragments, and columns follow
-stream order.
+locators; columns follow stream order.
 
 Refusals: `PDF_NO_TEXT`, `PDF_ENCRYPTED`, `PDF_MALFORMED`, `PDF_LIMIT`,
 `PDF_TIMEOUT`, `PDF_BUSY`, `PDF_WORKER_FAILED`.
@@ -211,31 +201,30 @@ model streams fail. Owner and URL permissions are rechecked before
 evidence delivery; revocation cannot retract sent text.
 
 `POST /api/chat/cancel` stops a local or browser loop turn,
-`POST /api/loop/stop` a server run mid-turn. Closing a chat stream
-aborts it and releases claims (GPU release may lag). The transport needs a completion reason and terminal marker; tool
-calls validate before dispatch.
+`POST /api/loop/stop` a server run mid-turn. Closing a chat stream aborts it and
+releases claims (GPU release may lag). Tool calls validate before
+dispatch.
 
 ### Local history compaction
 
 Local chat and loops summarize middle turns above the estimated trigger;
-the goal, first user message and recent whole exchanges survive. Opt-in
-`chat.compact_follow_window` scales the trigger for tuned larger windows;
-other `chat.compact_*` keys set trigger, kept messages and tail. Briefs
-copy summarized user turns verbatim, newest first within
+the goal, first user message and recent whole exchanges survive.
+`chat.compact_follow_window` raises the trigger for tuned larger windows;
+it ships false, but a config without the key has it on. Other
+`chat.compact_*` keys set trigger, kept messages and tail. Briefs copy
+summarized user turns verbatim, newest first within
 `2 × summary_max_tokens` bytes, and keep bounded assistant quotations as
-untrusted history; spare room can keep a preceding source paragraph when
-the quotation refers to its passages and the URL matches the pinned
-request. Qualifications reach later prompts, though
-restating them isn't guaranteed. `compaction.summary_max_tokens` ships 1500, also when absent.
-Summary failures preserve history and calibration; a within-budget
-uncompacted fallback reports `compaction_skipped`.
+untrusted history; spare room can keep the source paragraph a quotation
+refers to. Later answers may not restate its qualifications.
+`compaction.summary_max_tokens` ships 1500. Summary failures preserve
+history; a within-budget uncompacted fallback reports
+`compaction_skipped`.
 
-A **Historical source note** shows earlier assistant wording. When an answer
-cites that source and repeats a quoted line but drops its tie to the
-fetched passages or its background or coverage paragraphs, the note shows
-just those (a tie with its quotes); quote-only,
-verbatim and format requests get none. Removing its ledger entry or blocking its URL hides it; viewing grants
-no read authority.
+When an answer cites a source and repeats an earlier quoted line but drops
+its tie to the fetched passages or its background or coverage paragraphs,
+a **Historical source note** shows that earlier assistant wording;
+quote-only, verbatim and format requests get none. Removing its ledger
+entry or blocking its URL hides it; viewing grants no read authority.
 
 The hard limit reserves one reply for resolved Ollama with explicit
 `reasoning_effort: none`, two otherwise, counting turn context and restored

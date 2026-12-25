@@ -1513,20 +1513,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_connection_to_public_google_is_a_provider_failure_not_a_refusal() {
-        // Bound but never listening: connections are refused, and the port
-        // stays reserved for the whole test. Dropping a listener instead let
-        // a parallel test's fake Google take the port and answer "blocked".
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap(); // DevSkim: ignore DS162092 because the fixture binds only an ephemeral loopback port.
-        let address = reserved.local_addr().unwrap();
-        let (web, audit, dir) = public_tool(address);
+        let (web, audit, dir) = public_tool(chain::refused_addr());
         for query in ["veeam first", "veeam second"] {
             let err = public_search(&web, &audit, query).await.unwrap_err();
             assert_eq!(err.code, "WEB_SEARCH_PROVIDER", "{query}: {err:?}");
         }
         assert_eq!(cooldown_lines(&dir), 0, "a blip must not start a pause");
         assert!(web.search_cooldown.holding("google-public", Instant::now()).is_none());
-        drop(reserved);
     }
 
     #[tokio::test]
@@ -1914,14 +1907,13 @@ mod tests {
         }
 
         /// A refused loopback address: Tavily is down.
-        pub(super) async fn refused_addr() -> SocketAddr {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the fixture binds only an ephemeral loopback port.
-            listener.local_addr().unwrap()
+        pub(super) fn refused_addr() -> SocketAddr {
+            SocketAddr::from(([127, 0, 0, 1], crate::common::refused_port()))
         }
 
-        /// `request_seconds: 10` gives a Tavily first hop a 6 s budget: Windows retries a
-        /// refused loopback connect for about 2 s before reporting it, which must
-        /// finish as `WEB_SEARCH_PROVIDER`, not race the budget into `WEB_TIMEOUT`.
+        /// `request_seconds: 10` gives a Tavily first hop a 6 s budget, so a loaded
+        /// runner's refused connect finishes as `WEB_SEARCH_PROVIDER` instead of
+        /// racing the budget into `WEB_TIMEOUT`.
         pub(super) fn yaml(extra: &str) -> String {
             yaml_with(10, extra)
         }
@@ -2524,14 +2516,14 @@ mod tests {
         let serp = chain::serpapi().await;
         let chain = chain::Chain::new("web: {search: {fallback_to_serpapi: true}}", "good", &serp, None)
             .await
-            .with_tavily_at("good", chain::refused_addr().await);
+            .with_tavily_at("good", chain::refused_addr());
         let value = chain.search("veeam cve").await.unwrap();
         assert_eq!(value["provider"], "google-serpapi");
         assert_eq!(value["fallback_from"], json!(["tavily"]));
         let serp = chain::serpapi().await;
         let chain = chain::Chain::new("{}", "good", &serp, None)
             .await
-            .with_tavily_at("good", chain::refused_addr().await);
+            .with_tavily_at("good", chain::refused_addr());
         assert_eq!(chain.search("veeam cve").await.unwrap_err().code, "WEB_SEARCH_PROVIDER");
         assert_eq!(serp.hits.load(SeqCst), 0, "no SerpAPI hop without its flag");
     }
@@ -2658,7 +2650,7 @@ mod tests {
         let serp = chain::serpapi().await;
         let chain = chain::Chain::new(&chain::yaml(""), "good", &serp, None)
             .await
-            .with_tavily_at("good", chain::refused_addr().await);
+            .with_tavily_at("good", chain::refused_addr());
         let err = chain.search("veeam cve").await.unwrap_err();
         assert_eq!(err.code, "WEB_SEARCH_PROVIDER");
         assert_eq!(
@@ -2674,7 +2666,7 @@ mod tests {
         let serp = chain::serpapi().await;
         let chain = chain::Chain::new(&chain::yaml(", fallback_to_serpapi: true"), "good", &serp, None)
             .await
-            .with_tavily_at("good", chain::refused_addr().await);
+            .with_tavily_at("good", chain::refused_addr());
         let value = chain.search("veeam cve").await.unwrap();
         assert_eq!(value["provider"], "google-serpapi");
         assert_eq!(value["fallback_from"], json!(["tavily"]));
@@ -2790,7 +2782,7 @@ mod tests {
             Some(&google),
         )
         .await
-        .with_tavily_at("good", chain::refused_addr().await);
+        .with_tavily_at("good", chain::refused_addr());
         let value = chain.search("nothing matches").await.unwrap();
         assert_eq!(value["provider"], "google-serpapi");
         assert_eq!(value["results"], json!([]));
@@ -2809,7 +2801,7 @@ mod tests {
             Some(&google),
         )
         .await
-        .with_tavily_at("good", chain::refused_addr().await);
+        .with_tavily_at("good", chain::refused_addr());
         assert_eq!(
             chain.search("veeam cve").await.unwrap_err().code,
             "WEB_SEARCH_KEY_REJECTED",
@@ -2822,7 +2814,7 @@ mod tests {
     async fn a_spent_quota_moves_on_to_public_google_on_the_first_search_and_then_skips_serpapi() {
         let serp = chain::serpapi().await;
         let google = chain::google().await;
-        let down = chain::refused_addr().await;
+        let down = chain::refused_addr();
         let yaml = chain::yaml(", fallback_to_serpapi: true, fallback_to_public_google: true");
         let chain = chain::Chain::new(&yaml, "quota", &serp, Some(&google))
             .await
@@ -3135,7 +3127,7 @@ mod tests {
             None,
         )
         .await
-        .with_tavily_at("good", chain::refused_addr().await);
+        .with_tavily_at("good", chain::refused_addr());
         for query in ["a one", "b two", "c three"] {
             chain.search(query).await.unwrap();
         }

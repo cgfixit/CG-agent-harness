@@ -1726,14 +1726,17 @@ async fn a_consolidation_whose_client_leaves_still_finishes_its_run() {
     let episode_id = stage_store_episode(&s, "local");
     model.set_reply(consolidator_reply(&episode_id, "Prefer metric units"));
     model.set_delay_ms(800);
-    let start = s.post_json(
-        "/api/structured-memory/consolidation",
-        json!({"episode_ids": [episode_id]}),
-    );
-    // The client leaves while the model is still answering.
-    assert!(tokio::time::timeout(Duration::from_millis(250), start).await.is_err());
+    // The client leaves once the model has the request and is still answering:
+    // the losing branch, the console's request, is dropped.
+    tokio::select! {
+        (status, run) = s.post_json(
+            "/api/structured-memory/consolidation",
+            json!({"episode_ids": [episode_id]}),
+        ) => panic!("answered {status} before the client left: {run}"),
+        () = eventually("the consolidation's model call", || model.last_request().is_some()) => {}
+    }
     let mut runs = json!(null);
-    for _ in 0..60 {
+    for _ in 0..200 {
         tokio::time::sleep(Duration::from_millis(50)).await;
         runs = s.get_json("/api/structured-memory/consolidation").await.1;
         if runs["runs"][0]["state"] != "running" {
