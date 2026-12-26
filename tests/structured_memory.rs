@@ -2403,7 +2403,7 @@ async fn an_update_without_a_category_keeps_the_saved_one() {
             assert_eq!(status, 200, "the proposal");
             let path = format!("/api/structured-memory/proposals/{}", proposal["id"].as_str().unwrap());
             let decision = json!({"revision":proposal["revision"],"reason":"reviewed","confirm":true,"apply":true});
-            let (status, decided) = s.post_json(&path, decision).await;
+            let status = s.post_json(&path, decision).await.0;
             assert_eq!(status, 200, "the decision");
             let (_, listed) = s.get_json("/api/structured-memory/facts").await;
             listed["facts"][0].clone()

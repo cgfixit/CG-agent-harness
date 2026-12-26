@@ -500,7 +500,7 @@ async fn a_failed_turn_keeps_the_staged_excerpt_for_the_retry() {
     let (_, now) = json_call(&s, &admin, Method::GET, "/api/diag", None).await;
     assert_eq!(now["staged"]["sha256"], staged["sha256"], "still staged after both");
 
-    let (status, body) = turn(json!({"session_id": sid, "message": "what went wrong?"})).await;
+    let (status, _) = turn(json!({"session_id": sid, "message": "what went wrong?"})).await;
     assert_eq!(status, 200, "the retry");
     assert!(common::turn_message(&model.last_request().unwrap()).contains("<<<DIAG_DATA>>>"));
     let (_, now) = json_call(&s, &admin, Method::GET, "/api/diag", None).await;
