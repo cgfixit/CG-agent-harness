@@ -3932,7 +3932,7 @@ async function runSlash(line, webCommand) {
 
       case 'prompt': {
         const r = await previewChatPrompt();
-        sys(previewStyleLine(r) + '\n' + r.scope + '\n\n' + r.prompt); break;
+        sys(promptPreviewText(r)); break;
       }
       case 'style': {
         if (!currentSession && !rest.length) { sys('style off — no session yet; /style <name> starts one'); break; }
@@ -5634,6 +5634,7 @@ function onServerLoopEvent(event, activeLoop) {
       renderChatWebTools(event.web_tools);
       agent(event.reply || '', (event.model || 'model') + ' · +' + (usage.prompt_tokens || 0) + '/' + (usage.completion_tokens || 0) +
             ' tok · session total ' + (tally.total || 0), event.historical_source_note);
+      showRetrievedFacts(event.structured_facts);
       paintSessionTokens(tally);
     }
     return;
@@ -5751,12 +5752,25 @@ window.addEventListener('beforeunload', function () {
 
 /* Say which saved facts reached this turn's prompt, or why retrieval did not
    run, so automatic recall is visible rather than assumed. */
-function showRetrievedFacts(facts) {
-  if (!facts) return;
+function factDeliveryText(facts) {
+  if (!facts) return '';
   const injected = Array.isArray(facts.injected) ? facts.injected : [];
-  if (facts.retrieval_error) sys('memory retrieval failed (' + facts.retrieval_error + '); no retrieved facts were included');
-  else if (injected.length) sys('memory: included ' + injected.length + ' saved fact(s): ' + injected.map(f => f.id + (f.source === 'fts' ? ' (matched)' : ' (selected)')).join(', '), '/memory facts lists them; /prompt previews the next prompt');
-  else if (facts.retrieve) sys(facts.retrieval ? 'memory retrieve: no saved fact matched' : 'memory retrieve: retrieval is off (/memory retrieval on as administrator)');
+  const dropped = Array.isArray(facts.dropped) ? facts.dropped : [];
+  const lines = [];
+  if (facts.retrieval_error) lines.push('Saved fact lookup failed (' + facts.retrieval_error + ').');
+  if (injected.length) lines.push('Included ' + injected.length + ' saved ' + (injected.length === 1 ? 'fact' : 'facts') + ' · ' +
+    injected.map(f => f.id + (f.source === 'fts' ? ' (matched)' : ' (selected)')).join(', '));
+  if (dropped.length) lines.push('Omitted ' + dropped.length + ' · ' +
+    dropped.map(f => f.id + ' (' + (FACT_DROP_TEXT[f.reason] || f.reason) + ')').join(', '));
+  if (!lines.length && facts.retrieve) lines.push(facts.retrieval ? 'No saved fact matched.' : 'Memory retrieval is off. An administrator can enable it with /memory retrieval on.');
+  return lines.join('\n');
+}
+function showRetrievedFacts(facts) {
+  const text = factDeliveryText(facts);
+  if (text) sys(text, '/memory facts lists saved facts. /prompt previews the next prompt.');
+}
+function promptPreviewText(r) {
+  return [previewStyleLine(r), r.scope, factDeliveryText(r.structured_facts)].filter(Boolean).join('\n') + '\n\n' + r.prompt;
 }
 
 async function finishChat(r, asLoop) {
@@ -7680,7 +7694,7 @@ async function refreshMemoryProposals() {
 let factSelectionNotice = null; // {text, view, session}: one failed-save message for the next render of the same view
 // A refresh cannot reopen controls over a pending replacement of the full selection.
 const factSelectionSaves = new Set();
-const FACT_DROP_TEXT = {stale_revision: 'changed since selected', inactive: 'deactivated', missing: 'no longer exists', over_limit: 'over the selection limit', duplicate: 'duplicate', invalid_id: 'invalid ID', invalid_owner: 'not yours', recall_disabled: 'explicit recall is off', cloud_chat: 'cloud chat'};
+const FACT_DROP_TEXT = {over_budget: 'too long for the remaining prompt space', reserved_marker: 'contains a reserved prompt marker', stale_revision: 'changed since selected', inactive: 'deactivated', missing: 'no longer exists', over_limit: 'over the selection limit', duplicate: 'duplicate', invalid_id: 'invalid ID', invalid_owner: 'not yours', recall_disabled: 'explicit recall is off', cloud_chat: 'cloud chat'};
 function factSelectionSummary(session, selection, error, facts) {
   if (!session) return 'Open or start a session to choose saved facts for it.';
   if (error) return 'Could not load the selection for session ' + session + ': ' + error;
@@ -7836,7 +7850,7 @@ async function openSoulEditor(proposalOnly) {
 }
 $('soulClose').addEventListener('click', () => { $('soulEditor').close(); $('soulContent').value = ''; $('soulFeedback').textContent = ''; });
 $('soulPreview').addEventListener('click', async () => {
-  try { const r = await previewChatPrompt({soul_content:$('soulContent').value}); $('soulFeedback').textContent = previewStyleLine(r) + '\n' + r.scope + '\n' + r.prompt; }
+  try { const r = await previewChatPrompt({soul_content:$('soulContent').value}); $('soulFeedback').textContent = promptPreviewText(r); }
   catch(e) { $('soulFeedback').textContent = e.message; }
 });
 async function submitSoul(propose) {

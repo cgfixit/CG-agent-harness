@@ -24,9 +24,10 @@ YAML gate → slash name (prerequisite): `episode_capture` → `capture`;
 
 ## Prompt budget
 
-Pinned notes and facts share 3,000 body characters; with both,
-`pinned_prompt_chars` and `selected_fact_prompt_chars` reserve their shares
-(shipped 1,500 each); one source alone may take all of it.
+Pins and facts share 3,000 characters including separators.
+`pinned_prompt_chars` and `selected_fact_prompt_chars` reserve 1,500 each
+by default. Either alone gets 3,000. Selections precede matches.
+Drops include `over_budget` and `reserved_marker`.
 
 ## Completion suggestions
 

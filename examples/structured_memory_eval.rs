@@ -5,7 +5,7 @@
 use cgagentharness::common::config::AppConfig;
 use cgagentharness::server::prompts::{assemble_memory_sections, MemoryBudget, MAX_MEMORY_CHARS};
 use cgagentharness::server::structured_memory::{
-    format_selected_facts, EpisodeDraft, ProposalDraft, RecalledFact, StructuredMemoryStore,
+    EpisodeDraft, ProposalDraft, RecallResult, RecalledFact, StructuredMemoryStore,
 };
 use cgagentharness::server::structured_memory_consolidate::{
     bind_candidates, drafts_from_bound, parse_consolidator_output,
@@ -179,10 +179,10 @@ fn main() -> anyhow::Result<()> {
         .repeat(budget["fact_repeat"].as_u64().unwrap() as usize);
     let budget_dir = tempfile::tempdir()?;
     let budget_store = open_store(budget_dir.path());
-    let mut recalled = Vec::new();
+    let mut recalled = RecallResult::empty();
     for idx in 0..budget["fact_count"].as_u64().unwrap() {
         let fact = budget_store.add_fact("user_alice", &format!("{body}-{idx}"), "pref", "phase7 budget")?;
-        recalled.push(RecalledFact {
+        recalled.injected.push(RecalledFact {
             id: fact.id,
             revision: fact.revision,
             category: fact.category,
@@ -190,11 +190,7 @@ fn main() -> anyhow::Result<()> {
             source: "selected",
         });
     }
-    let assembled = assemble_memory_sections(
-        &pinned,
-        &format_selected_facts(&recalled),
-        MemoryBudget::from_limits(1_500, 1_500),
-    );
+    let assembled = assemble_memory_sections(&pinned, recalled, MemoryBudget::from_limits(1_500, 1_500));
 
     let prune_text = AppConfig::embedded_default().replace(
         "max_episodes_per_owner: 128",
@@ -269,6 +265,8 @@ fn main() -> anyhow::Result<()> {
             "useful_recall_at_k": useful.iter().sum::<f64>() / useful.len() as f64,
             "false_stale_conflicting_recall": stale.iter().sum::<f64>() / stale.len() as f64,
             "prompt_body_chars": assembled.combined.chars().count(),
+            "facts_delivered": assembled.recalled.injected.len(),
+            "facts_over_budget": assembled.recalled.dropped.iter().filter(|d| d.reason == "over_budget").count(),
             "prompt_body_chars_max": MAX_MEMORY_CHARS,
             "pruned_episode_count": listed.len(),
             "pending_refs_preserved": preserved,
