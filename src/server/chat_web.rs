@@ -529,7 +529,7 @@ const GRANTED_SEARCH_NOTICE: &str =
 /// session.
 pub(crate) const ANSWER_NOW: &str = "Harness note, not a new user turn: no web tools are available for the rest of this turn. Answer now in plain text. Respect the user's source limits and fallback. Cite only URLs in successful results. If required evidence is missing, say so instead of filling the gap from memory.";
 
-/// A forced stop after successive reads can otherwise end in a promise to read more.
+/// A forced stop after a useful read can otherwise end in a promise to read more.
 /// Preserve exact-output requests, including a user's literal fallback.
 const FINISH_WEB_ANSWER: &str = "Harness note, not a new user turn: web tools are closed for this turn. Give the final answer now from permitted evidence. If asked for an exact value or fallback, output it alone. A shorter list is fine. Include only supported items in the requested range. Copy any identifiers verbatim from results. State gaps if allowed.";
 
@@ -1412,10 +1412,12 @@ async fn run_inner(
         } else {
             (&[][..], prompt_estimate(sent, token_ratio))
         };
-        // Keep the tool result last after a single batch, even if it contains
-        // many calls or a later batch fails. Count the note and its separator.
+        // The window can close after just one useful chat read, with calls
+        // still available. Keep the tool result last for other single batches.
+        let window_stop = !round_fits && remaining > 0 && !tools_withheld;
+        let first_read_stop = window_stop && !loop_turn && used_calls == 1 && passage_rounds == 1;
         let mut closing_note = false;
-        if !round_fits && passage_rounds >= 2 && !overflow_notice_sent && !answer_now_sent {
+        if !round_fits && (passage_rounds >= 2 || first_read_stop) && !overflow_notice_sent && !answer_now_sent {
             let note = json!({"role":"user","content":FINISH_WEB_ANSWER});
             let proposed = prompt_estimate(sent + 1 + serde_json::to_vec(&note)?.len(), token_ratio);
             if proposed.saturating_add(reservation) <= web.limits.total_tokens {
@@ -1427,7 +1429,7 @@ async fn run_inner(
         if estimate.saturating_add(reservation) > web.limits.total_tokens {
             return Err(error("WEB_TOKEN_BUDGET", "chat web token budget exhausted"));
         }
-        if !round_fits && remaining > 0 && !tools_withheld {
+        if window_stop {
             tools_withheld = true;
             // Reserving synthesis after successful reads is normal completion,
             // not a failed read. With no evidence it remains a budget refusal.
