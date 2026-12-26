@@ -105,7 +105,7 @@ const server=createServer(async(req,res)=>{
  if(path==='/api/notes-corpus' && req.method==='POST'){
   assert.equal(req.headers['x-cyclaw-csrf'],'fixture');
   assert.deepEqual([...data.matchAll(/filename="([^"]+)"/g)].map(m=>m[1]),['keep.md']);
-  const note={id:'6cbca933-b650-466c-a2fb-0b7520181256',magic_mime:'text/markdown',byte_len:11};
+  const note={id:'6cbca933-b650-466c-a2fb-0b7520181256',magic_mime:'text/markdown',byte_len:11,over_limit:true};
   fixtureNotes.push(note);reply({notes:[note],count:1});return;
  }
  if(path.startsWith('/api/notes-corpus/') && req.method==='DELETE'){
@@ -472,6 +472,7 @@ try {
    document.getElementById('notesForm').requestSubmit();
   })()`);
   await until('document.getElementById("notesList").textContent.includes("6cbca933")');
+  assert.match(await evaluate('document.getElementById("notesList").textContent'),/not used in chat/);
   assert.match(await evaluate('document.getElementById("notesStatus").textContent'),/<b>empty.txt: skipped.*\nkeep.md: saved/);
   assert.equal(await evaluate('document.querySelector("#notesStatus b")'),null,'untrusted names are text');
   await evaluate('document.querySelector("#notesList button").click()');

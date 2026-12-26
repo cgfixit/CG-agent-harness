@@ -27,7 +27,7 @@ pub async fn list_notes(
             ))
         })?
         .map_err(|e| notes_corpus::ingest_error(&e))?;
-    let mut response = notes_corpus::list_json(&notes);
+    let mut response = notes_corpus::list_json(&notes, &limits);
     response["limits"] = json!({
         "max_files_per_request": limits.max_files_per_request,
         "max_file_bytes": limits.max_file_bytes,
@@ -113,7 +113,7 @@ pub async fn ingest_notes(
         ))
     })?
     .map_err(|e| notes_corpus::ingest_error(&e))?;
-    Ok(Json(notes_corpus::list_json(&stored)))
+    Ok(Json(notes_corpus::list_json(&stored, &limits)))
 }
 
 /// Removes `owner`'s notes for session clear and account deletion and returns

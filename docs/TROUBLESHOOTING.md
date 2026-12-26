@@ -40,7 +40,7 @@ MCP.
 `/diag` reads bounded, allowlisted `<home>/logs/` files for
 administrators and auditors, given literal `diagnostics.logs_enabled`;
 redaction precedes scanning. `/diag inject` stages one untrusted excerpt for
-a local turn; `diagnostics.model_tool: true` gives eligible local chat log tools.
+a local turn, kept if that turn fails; `diagnostics.model_tool: true` gives eligible local chat log tools.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|

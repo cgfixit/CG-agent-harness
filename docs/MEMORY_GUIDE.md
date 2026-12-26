@@ -6,7 +6,7 @@
 |---|---|
 | Session history | Account-owned; the selected session adds bounded recent messages. |
 | Pinned notes | Shared-home `memory/notes.json`, included when `/memory on`. |
-| Uploaded notes | Account-owned Markdown, text or PDF (**Memory → Manage uploaded notes**); local prompts retrieve excerpts. |
+| Uploaded notes | Account-owned Markdown, text or PDF (**Memory → Manage uploaded notes**); local prompts retrieve excerpts, never over-limit notes. |
 | Persona | Shared-home `soul.md`, controlled by `/soul on\|off`. |
 | Structured memory | Account-owned facts, proposals and episodes; only eligible facts enter prompts. |
 

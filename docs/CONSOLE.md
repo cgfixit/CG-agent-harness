@@ -67,9 +67,10 @@ your cached index. **Export .md** saves private Markdown in `exports/`
 
 Fresh homes leave `soul.md` unset. `/soul edit` previews, then saves with
 reason, confirmation and a revision check. `/soul history` lists
-administrator backups. After an interruption, preserve the private
+backups and pending proposals to administrators. After an interruption, preserve the private
 pending-apply marker, the document and backups; reconciliation decides the
-outcome. Backups and proposals keep at most 32 records.
+outcome. Backups and proposals share 32 records, at most 16 proposals; decided
+ones make way.
 
 `/prompt` previews the next local turn. The system prompt holds enabled
 persona, style, selected skills, goal, pinned notes and chosen web
