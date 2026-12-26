@@ -939,7 +939,7 @@ waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store 
 `usage_missing`. They never store prompt/query/content/messages, credentials, or
 `usd`. Dollars are derived at read time (`estimate_usd`): prefer Grok
 `vendor_cost_ticks` (`TICKS_PER_USD = 10_000_000_000`); otherwise the dated
-rate table; incomplete usage and unknown models stay unpriced; local rows are
+rate table (output includes reasoning, once); incomplete usage and unknown models stay unpriced; local rows are
 always `local_unpriced`. `usage_reported` is true only when both input and
 output counts parsed as JSON numbers. HTTP 2xx with an interrupted (or cancelled),
 oversized or malformed body, empty text, or a cloud reply the provider did not report as
