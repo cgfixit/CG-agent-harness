@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use super::browser::{
     AssertionRecord, AssertionStatus, Decision, ElementDraft, ExpectationSource, InputKind, Session, VerifyReport,
 };
+use super::config::AppConfig;
 use super::home::Home;
 
 /// Model turns for the fixture. The board needs about four tool calls.
@@ -1269,10 +1270,10 @@ pub struct TaskMode {
 /// without a tool call; a spent turn budget is not success. With a `deadline`,
 /// a model call gets the time left, not a fixed limit, and no turn starts
 /// after it, so the report is printed before the server stops the process.
-pub fn run_task(
+fn run_task(
     script: &Path,
     headless: bool,
-    (model, api, deadline): (&str, &str, Option<Instant>),
+    (model, server, deadline): (&str, &ModelServer, Option<Instant>),
     task: &str,
     origins: &[String],
     max_turns: usize,
@@ -1311,7 +1312,7 @@ pub fn run_task(
     sidecar.deadline = deadline;
     let tools = browser_tools();
     let mut chat = |messages: &[Value]| {
-        ollama_chat(api, model, messages, &tools, call_timeout(deadline))
+        ollama_chat(server, model, messages, &tools, call_timeout(deadline))
             .map_err(|err| out_of_time(deadline).unwrap_or(err))
     };
     let report = model_loop(
@@ -1741,13 +1742,13 @@ fn model_loop(
     }))
 }
 
-pub fn run_qwen_fixture(script: &Path, headless: bool, model: &str, api: &str) -> Result<String, String> {
+fn run_qwen_fixture(script: &Path, headless: bool, model: &str, server: &ModelServer) -> Result<String, String> {
     let (origin, port) = serve_html(FIXTURE_PAGE)?;
     let task = format!("A board is at http://127.0.0.1:{port}/. Select the Open tab and set the Filter box to the word open. The result paragraph has to show both the open tab and that filter. Finish with the paragraph you verified.");
     let mut report = run_task(
         script,
         headless,
-        (model, api, None),
+        (model, server, None),
         &task,
         &[origin],
         MAX_TURNS,
@@ -1756,7 +1757,7 @@ pub fn run_qwen_fixture(script: &Path, headless: bool, model: &str, api: &str) -
             read_only: false,
         },
     )?;
-    let ps = ollama_get(api, "/api/ps").unwrap_or_else(|err| json!({"error": err}));
+    let ps = ollama_get(server, "/api/ps").unwrap_or_else(|err| json!({"error": err}));
     report["context_length"] = ps["models"]
         .as_array()
         .and_then(|rows| {
@@ -1766,7 +1767,7 @@ pub fn run_qwen_fixture(script: &Path, headless: bool, model: &str, api: &str) -
             })
         })
         .unwrap_or(Value::Null);
-    report["ollama"] = ollama_get(api, "/api/version").unwrap_or(json!(null));
+    report["ollama"] = ollama_get(server, "/api/version").unwrap_or(json!(null));
     let passed = board_complete(report["page_text"].as_str().unwrap_or(""));
     report["passed"] = json!(passed);
     let body = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
@@ -1945,7 +1946,54 @@ fn out_of_time(deadline: Option<Instant>) -> Option<String> {
         .then(|| OUT_OF_TIME.to_string())
 }
 
-fn ollama_chat(api: &str, model: &str, messages: &[Value], tools: &Value, timeout: Duration) -> Result<Value, String> {
+/// The operator's loopback model server, as chat reaches it. Every model call
+/// of a browser task starts at `request`, so none goes out without the key.
+/// The key stays in this process: nothing hands it to the sidecar or Chrome.
+struct ModelServer {
+    api: String,
+    /// `models.local_llm.api_key`, or why no key is sent.
+    key: Result<String, &'static str>,
+}
+
+impl ModelServer {
+    fn from_config(cfg: &AppConfig) -> Result<Self, String> {
+        let api = crate::llm::ollama::native_base_url(&cfg.str_or("models.local_llm.base_url", ""))
+            .ok_or("models.local_llm.base_url is not a loopback Ollama endpoint")?;
+        let key = match cfg.secret("models.local_llm.api_key").map(|key| key.trim().to_string()) {
+            Ok(key) if key.is_empty() => Err("models.local_llm.api_key is empty, so no key was sent"),
+            Ok(key) => Ok(key),
+            // `child_environment` leaves out the variable an `env:` reference
+            // names. The task still starts: most local servers want no key.
+            Err(_) if cfg.str_or("models.local_llm.api_key", "").starts_with("env:") => Err(
+                "no key was sent, because browser tasks start without the variable that \
+                 models.local_llm.api_key names. Put the key itself there",
+            ),
+            Err(err) => return Err(format!("models.local_llm.api_key: {err}")),
+        };
+        Ok(Self { api, key })
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<reqwest::blocking::RequestBuilder, String> {
+        let request = ollama_client(timeout)?.request(method, format!("{}{path}", self.api));
+        Ok(match &self.key {
+            Ok(key) => request.bearer_auth(key),
+            Err(_) => request,
+        })
+    }
+}
+
+fn ollama_chat(
+    server: &ModelServer,
+    model: &str,
+    messages: &[Value],
+    tools: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     // No options block: context length is server-side, so num_ctx is never sent.
     // think stays off whatever reasoning_effort says: a reasoning pass on each
     // of up to 40 turns does not fit a task deadline on a local model.
@@ -1956,8 +2004,8 @@ fn ollama_chat(api: &str, model: &str, messages: &[Value], tools: &Value, timeou
         "stream": false,
         "think": false,
     });
-    let response = ollama_client(timeout)?
-        .post(format!("{api}/api/chat"))
+    let response = server
+        .request(reqwest::Method::POST, "/api/chat", timeout)?
         .json(&payload)
         .send()
         .map_err(|err| format!("ollama chat failed: {err}"))?;
@@ -1967,9 +2015,9 @@ fn ollama_chat(api: &str, model: &str, messages: &[Value], tools: &Value, timeou
     bounded_json(response)
 }
 
-fn ollama_get(api: &str, path: &str) -> Result<Value, String> {
-    let response = ollama_client(Duration::from_secs(5))?
-        .get(format!("{api}{path}"))
+fn ollama_get(server: &ModelServer, path: &str) -> Result<Value, String> {
+    let response = server
+        .request(reqwest::Method::GET, path, Duration::from_secs(5))?
         .send()
         .map_err(|err| err.to_string())?;
     bounded_json(response)
@@ -2004,13 +2052,12 @@ fn bounded_json(response: reqwest::blocking::Response) -> Result<Value, String> 
     serde_json::from_slice(&body).map_err(|err| format!("ollama response was not json: {err}"))
 }
 
-/// The operator's chat model and loopback Ollama origin, from the home config.
-fn local_model(model: Option<String>) -> Result<(String, String), String> {
+/// The operator's chat model and loopback model server, from the home config.
+fn local_model(model: Option<String>) -> Result<(String, ModelServer), String> {
     let cfg = Home::resolve(None)
         .load_config()
         .map_err(|err| format!("home config did not load: {err}"))?;
-    let api = crate::llm::ollama::native_base_url(&cfg.str_or("models.local_llm.base_url", ""))
-        .ok_or("models.local_llm.base_url is not a loopback Ollama endpoint")?;
+    let server = ModelServer::from_config(&cfg)?;
     let model = model.unwrap_or_else(|| cfg.str_or("models.local_llm.model", "").trim().to_string());
     if model.is_empty() {
         return Err("models.local_llm.model is empty".into());
@@ -2023,21 +2070,17 @@ fn local_model(model: Option<String>) -> Result<(String, String), String> {
         ));
     }
     // So does an alias of one (`FROM glm-4.6:cloud`), whose name looks local.
-    shown_local(&api, &model)?;
-    Ok((model, api))
+    shown_local(&server, &model)?;
+    Ok((model, server))
 }
 
 /// Refuses `model` unless its `/api/show` was read and names no remote host
 /// (`ollama::refuse_unless_shown_local`).
-fn shown_local(api: &str, model: &str) -> Result<(), String> {
+fn shown_local(server: &ModelServer, model: &str) -> Result<(), String> {
     use crate::llm::ollama::{refuse_unless_shown_local, show_payload, ShowRead};
-    let response = ollama_client(Duration::from_secs(5)).and_then(|client| {
-        client
-            .post(format!("{api}/api/show"))
-            .json(&show_payload(model))
-            .send()
-            .map_err(|err| err.to_string())
-    });
+    let response = server
+        .request(reqwest::Method::POST, "/api/show", Duration::from_secs(5))
+        .and_then(|request| request.json(&show_payload(model)).send().map_err(|err| err.to_string()));
     let body;
     let read = match response {
         Ok(response) if response.status().is_success() => match bounded_json(response) {
@@ -2047,6 +2090,17 @@ fn shown_local(api: &str, model: &str) -> Result<(), String> {
             }
             Err(_) => ShowRead::Failed,
         },
+        // Not a stopped Ollama. The reason names the setting, never its value.
+        Ok(response) if matches!(response.status().as_u16(), 401 | 403) => {
+            let reason = match &server.key {
+                Ok(_) => "it refused the key in models.local_llm.api_key",
+                Err(reason) => reason,
+            };
+            let status = response.status().as_u16();
+            return Err(format!(
+                "{model}: the local model server answered HTTP {status}: {reason}"
+            ));
+        }
         Ok(response) => ShowRead::Status(response.status().as_u16()),
         Err(_) => ShowRead::Failed,
     };
@@ -4323,7 +4377,7 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
                 eprintln!("cgagentharness: browser run needs --task and at least one --origin");
                 return 3;
             };
-            let (model, api) = match local(model) {
+            let (model, server) = match local(model) {
                 Ok(pair) => pair,
                 Err(code) => return code,
             };
@@ -4333,7 +4387,7 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
             match run_task(
                 &sidecar,
                 headless,
-                (&model, &api, deadline),
+                (&model, &server, deadline),
                 &task,
                 &origins,
                 max_turns,
@@ -4350,7 +4404,7 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
             }
         }
         (Some("qwen"), _) => match local(model) {
-            Ok((model, api)) => run_qwen_fixture(&sidecar, headless, &model, &api),
+            Ok((model, server)) => run_qwen_fixture(&sidecar, headless, &model, &server),
             Err(code) => return code,
         },
         (Some("reach"), _) => run_reach_demo(&sidecar, headless),
@@ -4866,6 +4920,13 @@ mod tests {
     /// A loopback listener that answers every connection with `response` and
     /// counts them. Returns its origin and the counter.
     fn canned(response: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        answering(move |_| response.clone())
+    }
+
+    /// `canned`, with a response chosen from the request's text.
+    fn answering(
+        respond: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::Read;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4876,11 +4937,18 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 seen.fetch_add(1, Ordering::SeqCst);
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                let _ = stream.read(&mut [0u8; 8192]);
-                let _ = stream.write_all(&response);
+                let mut request = [0u8; 8192];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let _ = stream.write_all(&respond(&String::from_utf8_lossy(&request[..read])));
             }
         });
         (origin, hits)
+    }
+
+    /// The model server a home with `api_key: <key>` gives a browser task.
+    fn model_server(api: &str, key: &str) -> Result<ModelServer, String> {
+        let yaml = format!("models: {{local_llm: {{base_url: '{api}/v1', api_key: {key}}}}}");
+        ModelServer::from_config(&AppConfig::from_str(&yaml, Path::new("config.yaml")).unwrap())
     }
 
     #[test]
@@ -4893,9 +4961,10 @@ mod tests {
             "HTTP/1.1 307 Temporary Redirect\r\nlocation: {elsewhere}/api/chat\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
         );
         let (api, asked) = canned(moved.into_bytes());
+        let server = model_server(&api, "synthetic-key").unwrap();
         // The page text in `messages` must not be re-posted to the redirect target.
         let err = ollama_chat(
-            &api,
+            &server,
             "m",
             &[json!({"role":"user","content":"page text"})],
             &json!([]),
@@ -4903,7 +4972,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("307"), "{err}");
-        assert!(ollama_get(&api, "/api/ps").is_err());
+        assert!(ollama_get(&server, "/api/ps").is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(leaked.load(Ordering::SeqCst), 0, "a redirect was followed");
 
@@ -4911,11 +4980,54 @@ mod tests {
         big.resize(big.len() + crate::llm::MAX_RESPONSE_BYTES, b'a');
         big.push(b'"');
         let (api, _) = canned(big);
-        let err = ollama_chat(&api, "m", &[], &json!([]), MODEL_CALL_TIMEOUT).unwrap_err();
+        let server = model_server(&api, "''").unwrap();
+        let err = ollama_chat(&server, "m", &[], &json!([]), MODEL_CALL_TIMEOUT).unwrap_err();
         assert!(err.contains("too large"), "{err}");
         // A name goes through the loopback-only resolver; a literal does not.
-        assert!(ollama_get(&elsewhere, "/api/version").is_ok());
-        assert!(ollama_get(&elsewhere.replace("127.0.0.1", "localhost"), "/api/version").is_ok());
+        for origin in [elsewhere.clone(), elsewhere.replace("127.0.0.1", "localhost")] {
+            assert!(ollama_get(&model_server(&origin, "''").unwrap(), "/api/version").is_ok());
+        }
+    }
+
+    /// An authenticating proxy in front of Ollama: chat worked with one, and a
+    /// browser task was told "is Ollama running?".
+    #[test]
+    fn every_model_call_carries_the_local_key_and_a_refused_one_names_the_setting() {
+        for status in [401, 403] {
+            let (api, _) = answering(move |request| {
+                let sent = request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case("authorization: Bearer right-key"));
+                let status = if sent { 200 } else { status };
+                format!("HTTP/1.1 {status} X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}").into_bytes()
+            });
+            let server = model_server(&api, "' right-key '").unwrap();
+            assert_eq!(shown_local(&server, "m"), Ok(()));
+            assert!(ollama_chat(&server, "m", &[], &json!([]), MODEL_CALL_TIMEOUT).is_ok());
+            assert!(ollama_get(&server, "/api/version").is_ok());
+
+            for (key, reason) in [
+                ("wrong-key", "it refused the key in models.local_llm.api_key"),
+                ("''", "models.local_llm.api_key is empty"),
+                (
+                    "env:CGAH_TEST_UNSET_KEY",
+                    "start without the variable that models.local_llm.api_key names",
+                ),
+            ] {
+                let err = shown_local(&model_server(&api, key).unwrap(), "m").unwrap_err();
+                assert!(err.contains(&format!("HTTP {status}")) && err.contains(reason), "{err}");
+                assert!(
+                    !err.contains("wrong-key") && !err.contains("CGAH_TEST"),
+                    "the value is in the reason"
+                );
+            }
+        }
+        // A server that wants no key still answers a task whose reference did not resolve.
+        let (open, _) = canned(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".to_vec());
+        let server = model_server(&open, "env:CGAH_TEST_UNSET_KEY").unwrap();
+        assert_eq!(shown_local(&server, "m"), Ok(()));
+        // `serve` refuses this value too. It is not a missing key.
+        assert!(model_server("http://127.0.0.1:1", "[a]").is_err()); // DevSkim: ignore DS137138 because nothing is sent to this loopback origin
     }
 
     #[test]

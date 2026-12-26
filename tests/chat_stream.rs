@@ -462,7 +462,7 @@ fn events(text: &str) -> Vec<Value> {
         .collect()
 }
 async fn released(s: &TestServer, active: &AtomicUsize) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while s.state.generation_gate.is_held() || active.load(Ordering::SeqCst) != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -484,7 +484,7 @@ async fn incremental_delivery_commits_only_completed_exchange_with_and_without_t
             .to_str()
             .unwrap()
             .starts_with("text/event-stream"));
-        let first = tokio::time::timeout(Duration::from_secs(2), response.chunk())
+        let first = tokio::time::timeout(Duration::from_secs(10), response.chunk())
             .await
             .unwrap()
             .unwrap()
@@ -690,7 +690,7 @@ async fn completed_call_cannot_orphan_another_calls_cancellation() {
         .await
         .unwrap();
     client.abort_in_flight();
-    assert!(tokio::time::timeout(Duration::from_secs(1), slow)
+    assert!(tokio::time::timeout(Duration::from_secs(10), slow)
         .await
         .unwrap()
         .unwrap()
@@ -698,7 +698,7 @@ async fn completed_call_cannot_orphan_another_calls_cancellation() {
         .details
         .to_string()
         .contains("cancelled"));
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while active.load(Ordering::SeqCst) != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

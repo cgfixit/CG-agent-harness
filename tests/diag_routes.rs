@@ -546,6 +546,70 @@ async fn an_excerpt_staged_across_a_demotion_never_reaches_the_new_role() {
     assert!(s.state.diag.staged(&staged_owner(&s, "ops-demoted")).is_none());
 }
 
+/// The model is still answering when the account loses the right to read logs.
+/// The tool call it then returns must read nothing, whether the role changed or
+/// the sign-ins were revoked, and the turn must not be saved.
+#[tokio::test]
+async fn a_log_tool_call_after_a_mid_turn_account_change_reads_nothing() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("auth.enabled", "true")
+            .with("diagnostics.logs_enabled", "true")
+            .with("diagnostics.model_tool", "true"),
+    )
+    .await;
+    for change in ["none", "demoted", "revoked"] {
+        let name = format!("ops-{change}");
+        let cookie = account(&s, &name, "auditor").await;
+        let (_, session) = json_call(&s, &cookie, Method::POST, "/api/sessions", Some(json!({"title":"d"}))).await;
+        let sid = session["session_id"].as_str().unwrap().to_string();
+        model.set_reply(json!([
+            json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+                "tool_calls":[{"id":"call_read_1","type":"function","function":{"name":"logs_read",
+                    "arguments":"{\"file\":\"audit.jsonl\"}"}}]}}],
+                "usage":{"prompt_tokens":10,"completion_tokens":2}}),
+            ok_reply("LATE-ANSWER", 20, 4),
+        ]));
+        model.set_delay_ms(1500);
+        let asked = model.requests.lock().unwrap().len();
+        let reads = audit_rows(&s, "diag_tool_call").len();
+        let turn = json_call(
+            &s,
+            &cookie,
+            Method::POST,
+            "/api/chat",
+            Some(json!({"session_id": sid, "message": "read the audit log"})),
+        );
+        let during = async {
+            eventually("the model to be asked", || model.requests.lock().unwrap().len() > asked).await;
+            let auth = s.state.auth.as_ref().unwrap();
+            match change {
+                "demoted" => auth.set_role(&name, "operator").unwrap(),
+                "revoked" => auth
+                    .set_password(&name, &cgagentharness::common::random_hex(24))
+                    .unwrap(),
+                _ => {}
+            }
+        };
+        let ((status, body), ()) = tokio::join!(turn, during);
+        let read = audit_rows(&s, "diag_tool_call").len() - reads;
+        if change == "none" {
+            assert_eq!((status, read), (200, 1), "control");
+            continue;
+        }
+        assert_eq!(read, 0, "{change}: a log was read");
+        assert_eq!((status, code(&body).as_str()), (401, "AUTH_REQUIRED"), "{change}");
+        assert_eq!(
+            model.requests.lock().unwrap().len(),
+            asked + 1,
+            "{change}: the model was asked again"
+        );
+        assert!(!body.to_string().contains("LATE-ANSWER"), "{change}");
+    }
+}
+
 /// A password reset or change revokes the account's sign-ins, so the /diag
 /// read and excerpt one of them left go too, as on logout, disable, a role
 /// change or deletion (INVARIANTS.md: account changes drop it).
