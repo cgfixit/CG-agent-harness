@@ -1754,6 +1754,24 @@ async fn opening_the_block_list_needs_confirm_and_a_refusal_changes_nothing() {
         assert_eq!(reply["mode"], body["mode"], "{reply}");
     }
     assert_eq!(s.audit_log().matches("\"web.policy_mode\"").count(), 2);
+
+    // Even when a pending legacy .env key makes the trailing status() fail,
+    // a saved policy mutation still records its audit event.
+    let env_path = s.state.home.env_path();
+    std::fs::write(&env_path, "SERPAPI_API_KEY=\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&env_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let _ = s
+        .post_json("/api/web/mode", json!({"mode": "denylist", "confirm": true}))
+        .await;
+    assert_eq!(s.audit_log().matches("\"web.policy_mode\"").count(), 3);
+    let _ = s
+        .post_json("/api/web/allow", json!({"url": "https://audited.example/*"}))
+        .await;
+    assert!(s.audit_log().contains("\"web.policy_rules\""));
 }
 
 /// A browser that disconnects drops the handler where it waits, but the save it
