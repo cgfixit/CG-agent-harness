@@ -639,10 +639,7 @@ async function keepPage(navigating) {
   page.on("download", (download) => {
     download.cancel();
   });
-  if (!previous.isClosed()) {
-    traceLink("replaced");
-    await previous.close();
-  }
+  if (!previous.isClosed()) await previous.close();
 }
 
 function digest(bytes) {
@@ -1111,14 +1108,6 @@ async function start(message) {
     download.cancel();
   });
   context.on("page", track);
-  if (allowPrivate) {
-    const watch = (owner) => owner.on("framenavigated", (frame) => {
-      traceLink(frame.url().startsWith("chrome-error:") ? "error-commit" : "commit",
-        owner !== page ? "other-tab" : frame === owner.mainFrame() ? "main" : "child");
-    });
-    watch(page);
-    context.on("page", watch);
-  }
   // Playwright dismisses a dialog nobody listens for. Listening must keep
   // that: an accepted confirm could delete something.
   context.on("dialog", (dialog) => {
@@ -1128,7 +1117,6 @@ async function start(message) {
   // Page requests only, so Chrome's own background traffic (also refused by
   // the proxy) is not listed. A redirect to another site fails here too.
   context.on("requestfailed", (request) => {
-    if (request.isNavigationRequest()) traceLink("request-failed", topLevelLoad(request) ? "top" : "child");
     if (!allowed(request.url())) refuse(request.url());
   });
   // The port is loopback-only and useless without this session's credential;
@@ -1208,7 +1196,6 @@ function watchRedirect() {
       if (!allowed(target)) {
         outside = originOf(target);
         refusedFrame = frame;
-        traceLink("refused", !frame ? "new-tab" : frame === page.mainFrame() ? "main" : "other");
       }
     } catch {}
   };
@@ -1221,11 +1208,10 @@ function watchRedirect() {
       if (!refusedFrame || refusedFrame !== page.mainFrame() || refusedFrame.url().startsWith("chrome-error:")) return;
       // The matching commit clears this even if it lands after the wait expires.
       pendingLinkErrors.add(refusedFrame);
-      traceLink("waiting");
       await page.waitForEvent("framenavigated", {
         predicate: (frame) => frame === refusedFrame && frame.url().startsWith("chrome-error:"),
         timeout: 1000,
-      }).then(() => traceLink("matched"), (error) => traceLink(error.name === "TimeoutError" ? "expired" : "ended"));
+      }).catch(() => {});
     },
     stop: () => {
       context.off("response", seen);
@@ -1305,7 +1291,6 @@ async function loadingAction(run) {
     } catch (error) {
       failure = error;
     }
-    traceLink(failure ? "action-failed" : "action-settled");
     const outside = redirect.origin();
     if (outside) {
       await redirect.waitForErrorPage();
@@ -1359,9 +1344,7 @@ async function handle(message) {
         };
       });
       let stoppedLoad = false;
-      traceLink("goto");
       const loaded = page.goto(message.url, { waitUntil: "domcontentloaded", timeout: 10000 }).catch(async (error) => {
-        traceLink(String(error.message).includes("chrome-error:") ? "goto-error-page" : "goto-failed");
         if (stoppedLoad) return;
         const outside = redirect.origin();
         const deniedRedirect = outside && String(error.message).includes("ERR_BLOCKED_BY_CLIENT");
@@ -1382,7 +1365,6 @@ async function handle(message) {
         page.off("framenavigated", commit);
       });
       // A page that renders from a fetch is still a shell at domcontentloaded.
-      traceLink("goto-loaded");
       await settle(stoppedLoad);
       return observe();
     }
@@ -1493,43 +1475,8 @@ async function drain() {
   };
 }
 
-// Diagnostic only. Hold the unmodified Chrome input stream in order at
-// a real error commit. No fabricated navigation, input or network verdict.
-function delayGuardCommit(id, delay) {
-  const browser = context.browser();
-  const transport = browser._connection.toImpl(browser)._connection._transport;
-  const deliver = transport.onmessage;
-  let queue;
-  transport.onmessage = (packet) => {
-    if (queue) return queue.push(packet);
-    if (traceId !== id || packet.method !== "Page.frameNavigated" ||
-        packet.params.frame.parentId || !packet.params.frame.url.startsWith("chrome-error:")) {
-      return deliver(packet);
-    }
-    traceLink("error-held");
-    queue = [packet];
-    setTimeout(() => {
-      traceLink("error-released");
-      transport.onmessage = deliver;
-      for (const message of queue) deliver(message);
-    }, delay);
-  };
-}
-
-let traceId;
-function traceLink(event, frame = "main") {
-  if (traceId) console.error("trace1466", performance.now().toFixed(2), traceId, frame, event);
-}
-
 async function answer(message) {
   const op = message?.op;
-  if (allowPrivate && message?.id === 6 && op === "navigate" && message.url.endsWith("/links")) traceId = 6;
-  if (traceId) {
-    traceId = message.id <= 16 ? message.id : undefined;
-    traceLink("start");
-    if (traceId === 8) delayGuardCommit(traceId, 200);
-    if (traceId === 10 || traceId === 12) delayGuardCommit(traceId, 6700);
-  }
   acting = ACTS.has(op);
   // A new action or a navigate ends the window the last action left open.
   if (acting || op === "navigate") lateSubmitUntil = 0;
@@ -1540,7 +1487,6 @@ async function answer(message) {
   try {
     const result = await handle(message);
     done = true;
-    traceLink("reply-ok");
     send({ id: message.id, ok: true, result });
   } catch (error) {
     // The action failed after it had already caused these: a request held as
@@ -1551,7 +1497,6 @@ async function answer(message) {
     // for), so its request is listed here as held or approved. One wait, not
     // a loop: a later question is the next reply's.
     if (pendingApproval) await pendingApproval;
-    traceLink(error.redirectOrigin ? "reply-refused" : "reply-failed");
     send({
       id: message?.id,
       ok: false,
