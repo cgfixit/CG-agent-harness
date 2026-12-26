@@ -2391,7 +2391,7 @@ async function readNotesList(current) {
     const row = document.createElement('li');
     const label = (note.magic_mime === 'text/markdown' ? 'Markdown' : note.magic_mime === 'application/pdf' ? 'PDF' : 'Text') + ' · ' +
       note.byte_len.toLocaleString() + ' bytes · ref ' + note.id.slice(0, 8) +
-      (notesLimits && note.byte_len > (note.magic_mime === 'application/pdf' && notesLimits.max_pdf_bytes || notesLimits.max_file_bytes) ? ' · over the current limit, not used in chat' : '');
+      (note.over_limit ? ' · over the current limit, not used in chat' : '');
     row.append(label, document.createElement('br'));
     const remove = document.createElement('button'), cancel = document.createElement('button');
     remove.type = cancel.type = 'button';

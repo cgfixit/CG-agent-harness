@@ -39,6 +39,7 @@ pub const SUGGESTION_VERSION_PREFIX: &str = "completion-suggestions-";
 
 /// SQL: episode `e` is in no failed or cancelled batch that still waits for its
 /// owner's retry. A later finished batch settles it. `?2` is the summarizer version.
+/// Pruning keeps the receipts this reads (`finish_consolidation_run`).
 const NO_RETRY_DUE: &str = "NOT EXISTS (
   SELECT 1 FROM consolidation_runs r
   WHERE r.owner_id=e.owner_id AND r.summarizer_version=?2
@@ -3038,12 +3039,24 @@ impl StructuredMemoryStore {
         }
         // One receipt per suggestion-eligible turn would otherwise grow the store
         // toward MAX_FILE_BYTES, past which the server refuses to start.
-        // Keep this completion even if the wall clock moved backward.
+        // Keep this completion even if the wall clock moved backward, and the
+        // newest one per live episode that settles a failed batch (`NO_RETRY_DUE`).
         tx.execute(
-            "DELETE FROM consolidation_runs WHERE owner_id=?1 AND state='done' AND public_id NOT IN (
+            "DELETE FROM consolidation_runs AS d WHERE d.owner_id=?1 AND d.state='done' AND d.public_id NOT IN (
                SELECT public_id FROM consolidation_runs WHERE owner_id=?1 AND state='done'
-               ORDER BY (public_id=?2) DESC, COALESCE(ended_ts, created_ts) DESC, id DESC LIMIT ?3)",
-            params![owner, id, DONE_RUN_RECEIPTS_KEPT],
+               ORDER BY (public_id=?2) DESC, COALESCE(ended_ts, created_ts) DESC, id DESC LIMIT ?3)
+             AND NOT (d.summarizer_version=?4 AND EXISTS (
+               SELECT 1 FROM episodes e
+               WHERE e.owner_id=?1 AND instr(d.episode_ids, e.public_id) > 0
+                 AND EXISTS (
+                   SELECT 1 FROM consolidation_runs r
+                   WHERE r.owner_id=?1 AND r.summarizer_version=?4 AND r.state IN ('failed','cancelled')
+                     AND r.created_ts <= d.created_ts AND instr(r.episode_ids, e.public_id) > 0)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM consolidation_runs n
+                   WHERE n.owner_id=?1 AND n.summarizer_version=?4 AND n.state='done'
+                     AND (n.created_ts, n.id) > (d.created_ts, d.id) AND instr(n.episode_ids, e.public_id) > 0)))",
+            params![owner, id, DONE_RUN_RECEIPTS_KEPT, SUMMARIZER_VERSION],
         )
         .map_err(sql)?;
         let run = tx
@@ -5044,6 +5057,14 @@ mod tests {
         for run in [&done.id, &kept.id, &suggested.id, &running.id] {
             assert_eq!(store.get_consolidation_run("user_alice", run).unwrap().state, "done");
         }
+        // Newer receipts do not push out the one that settled the failure.
+        for i in 0..=DONE_RUN_RECEIPTS_KEPT {
+            finish(ids, &format!("{SUGGESTION_VERSION_PREFIX}{i}"));
+        }
+        assert_eq!(
+            store.next_auto_consolidation_batch().unwrap(),
+            Some(("user_alice".to_string(), vec![episode.id.clone()]))
+        );
     }
 
     #[test]

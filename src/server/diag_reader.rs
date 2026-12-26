@@ -559,6 +559,9 @@ pub struct Staged {
     pub file: String,
     pub chars: usize,
     pub sha256: String,
+    /// Which staging this is: the same log staged twice has one digest.
+    #[serde(skip)]
+    pub serial: u64,
     #[serde(skip)]
     pub block: String,
 }
@@ -580,6 +583,7 @@ pub struct DiagState {
     scanner: Scanner,
     last: std::sync::Mutex<std::collections::HashMap<String, DiagResult>>,
     staged: std::sync::Mutex<std::collections::HashMap<String, Staged>>,
+    stagings: std::sync::atomic::AtomicU64,
 }
 
 impl DiagState {
@@ -588,6 +592,7 @@ impl DiagState {
             config: DiagConfig::from_config(cfg)?,
             scanner: Scanner::from_config(cfg),
             last: Default::default(),
+            stagings: Default::default(),
             staged: Default::default(),
         })
     }
@@ -829,6 +834,7 @@ impl DiagState {
             file: last.file,
             chars: block.chars().count(),
             sha256: crate::common::sha256_hex(&block),
+            serial: self.stagings.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             block,
         };
         self.staged
@@ -863,12 +869,9 @@ impl DiagState {
 
     /// Remove the staged excerpt a stored local turn carried. An excerpt staged
     /// while that turn ran, or for another session, stays for its own turn.
-    pub fn consume(&self, owner: &str, session_id: &str, sha256: &str) {
+    pub fn consume(&self, owner: &str, serial: u64) {
         let mut staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-        if staged
-            .get(owner)
-            .is_some_and(|s| s.session_id == session_id && s.sha256 == sha256)
-        {
+        if staged.get(owner).is_some_and(|s| s.serial == serial) {
             staged.remove(owner);
         }
     }
@@ -935,11 +938,13 @@ mod tests {
         let sent = state.for_turn("owner", "s1", Surface::LocalChat).unwrap().unwrap();
         let retry = state.for_turn("owner", "s1", Surface::LocalChat).unwrap().unwrap();
         assert_eq!(sent.sha256, retry.sha256, "a turn that was not stored leaves it staged");
-        state.consume("other", "s1", &sent.sha256);
-        state.consume("owner", "s1", "the digest of an excerpt staged earlier");
-        state.consume("owner", "s2", &sent.sha256);
+        state.consume("other", sent.serial);
+        // The same log staged again while that turn runs waits for its own turn.
+        let again = state.stage("owner", "s1").unwrap();
+        assert_eq!(again.sha256, sent.sha256);
+        state.consume("owner", sent.serial);
         assert!(state.staged("owner").is_some());
-        state.consume("owner", "s1", &sent.sha256);
+        state.consume("owner", again.serial);
         assert!(
             state.for_turn("owner", "s1", Surface::LocalChat).unwrap().is_none(),
             "consumed"

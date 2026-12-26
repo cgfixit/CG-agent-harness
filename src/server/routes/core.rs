@@ -2235,7 +2235,7 @@ pub(crate) async fn chat_inner(
         let web_events = web_tools.clone();
         let report = compaction_report.clone();
         let loop_turn = req.loop_turn;
-        let carried_diag = diag.map(|staged| staged.sha256);
+        let carried_diag = diag.map(|staged| staged.serial);
         // Pins this turn's snapshot already knows, plus the ones it adds.
         let pin_request = (!cloud_selected).then(|| {
             let mut known = session.pinned_ids_for(&owner);
@@ -2287,8 +2287,8 @@ pub(crate) async fn chat_inner(
                     &owner_live,
                 )
                 .map(|(updated, web_turn, owner_live)| {
-                    if let Some(sha256) = &carried_diag {
-                        state.diag.consume(&owner, &session_id, sha256);
+                    if let Some(serial) = carried_diag {
+                        state.diag.consume(&owner, serial);
                     }
                     if let Some(reason) = compaction_skipped {
                         state.audit.log(json!({"event": "chat_compaction_skipped", "session_id": session_id, "reason": reason}));
