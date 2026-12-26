@@ -824,9 +824,15 @@ mod tests {
         let path = dir.path().join("spend.jsonl");
         let full = json!({"input_tokens": 1000, "output_tokens": 500});
         for (provider, model) in [("grok", "grok-4.6"), ("claude", "claude-sonnet-5")] {
-            for partial in [json!({"input_tokens": 1000}), json!({"output_tokens": 500})] {
+            for partial in [
+                json!({"input_tokens": 1000}),
+                json!({"output_tokens": 500}),
+                // Cached input alone, as Grok and as Claude report it.
+                json!({"input_tokens_details": {"cached_tokens": 250}, "cache_read_input_tokens": 250}),
+            ] {
                 let est = estimate_usd(model, &parse_provider_usage(provider, Some(&partial)), provider);
                 assert_eq!((est.usd, est.usd_source), (None, "incomplete"), "{provider} {partial}");
+                assert!(!est.rate_unknown, "{provider} {partial}");
                 let rows: String = [&full, &partial]
                     .iter()
                     .map(|usage| {
