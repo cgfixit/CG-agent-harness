@@ -13,23 +13,22 @@ is separate.
 
 `web.search.provider: auto` picks active Tavily, else SerpAPI, else public
 Google; `tavily`, `serpapi` or `google-public` forces one. Fallback keeps
-that order (SerpAPI if keyed); both switches ship true. Hops share one
+that order (SerpAPI only when keyed); both switches ship true. Hops share one
 search slot and `web.request_seconds` deadline; cooling hops take none (a
-keyed one may be skipped); the public hop gets its pacing wait plus
+cooling keyed hop may be skipped); the public hop gets its pacing wait plus
 a second if possible. Transport/DNS failure (0.0.0.0/:: blocks count),
 timeout, non-200, paid quota or unavailable units can fall back; clean zero
 results, valid rows, other private answers and missing or rejected keys end
 the search. Public Google paces ≥3 seconds; challenge, block and quota refusals
-pause providers 600 seconds (paid quota: until the next clock hour);
+pause a provider 600 seconds (paid quota: until the next clock hour);
 `WEB_SEARCH_COOLDOWN` sends nothing.
 
 Public Google refusals show capped providers and UTC resets; a URL-policy
 refusal of the fallback returns the keyed failure. Blocks override allow
-rules; refusals and `/web status` (showing Google's permission) offer
-`/web unblock` for a fully blocked Google. Forced `google-public` offers no
-key. `search_selection.primary` names the first provider; null means an
-unreadable or [pending](INSTALL.md#supported-managed-keys) key refuses
-searches. Audit records fallback hops and SerpAPI bursts.
+rules; refusals and `/web status` (which shows Google's permission) offer
+`/web unblock` for a fully blocked Google. Forced `google-public` offers
+no key. Under `auto`, an unreadable or [pending](INSTALL.md#supported-managed-keys)
+key refuses searches and leaves `search_selection.primary` null.
 
 Paid hops reserve units in `tools/web_units.sqlite` before dispatch.
 Restart-only per-home UTC-day ceilings ship 30 Tavily credits, 8 SerpAPI
@@ -50,17 +49,17 @@ reads recheck authority.
 
 ### Read authority and fallback
 
-Per [content permission](../INVARIANTS.md#public-web-evidence-requires-current-content-permission),
-an administrator's own listings grant exact result URLs per turn or `/loop`
-run (`web.search.result_reads`, off only via literal false; `max_urls` ships
-20, later rows carry `needs_url_permission`; `arxiv_pdf` adds a listed
-abstract's PDF). Operators use URL policy only. A composed URL only a
-wildcard rule or denylist mode allows needs live administrator approval
-(`web.fetch_provenance`); `/loop`, JSON and other-role turns get
-`WEB_FETCH_COMPOSED`. Chat asks models to honor source limits and requested
-fallbacks; retries after failed reads keep unread URLs apart from evidence.
-Verify receipts independently. [Direct fetch](SECURE_RESEARCH.md#fetch-discovery-and-research)
-may follow three permitted HTTPS redirects; cite the final page.
+Per
+[content permission](../INVARIANTS.md#public-web-evidence-requires-current-content-permission),
+an administrator's own listings grant exact result URLs per turn or
+`/loop` run (`web.search.result_reads`, off only via literal false;
+`max_urls` ships 20, later rows carry `needs_url_permission`; `arxiv_pdf`
+adds a listed abstract's PDF). Operators use URL policy alone. Composed
+URLs allowed only by wildcards or denylist mode need live administrator
+approval (`web.fetch_provenance`). `/loop`, JSON and other-role turns get
+`WEB_FETCH_COMPOSED`. Verify receipts independently. After an opt-in
+[redirect](SECURE_RESEARCH.md#fetch-discovery-and-research), cite the
+final page.
 
 Opt-in Firecrawl retries original URLs after 403/429/503, oversize bodies,
 thin script shells (text under 200 characters and 5% of markup), or
@@ -79,62 +78,60 @@ Firecrawl's 402/429.
 
 ### Passage selection and loop carryover
 
-[Evidence selection](../src/server/chat_web/evidence.rs) runs focused
-BM25: ≤3 passages per read, 2 per page across pages, receipts over whole
-passages. Markdown headings end dated-revision continuations; revision
-quotes may span adjacent passages of one snapshot in either order. Facts
-keep assigned evidence IDs, affiliation pairs included. [Revision answers](../src/server/chat_web/revision_answer.rs) keep
-requested issue dates, probabilities, funder roles and collaboration
-sentences (600 characters, with actor and capacity), and set per-kind
-citations (editions, issues, notices, signers, salaries, corrections,
-chronologies). Omitted `refresh` permits reuse only after delivery within
-that loop; `true` refreshes once per URL per turn; `false` permits
-policy-checked reuse.
+[Focused BM25](../src/server/chat_web/evidence.rs) delivers at most three
+whole passages per read, two per page across pages. arXiv listings favor
+unseen entries (ID, title, opening; ≤1,200 characters); “second paper arXiv
+ID” selects #2; completed ID-only lists use verified headers. “Search
+results” and result-title queries favor the first marked, numbered title.
+Contiguous follow-ups keep source order; dated-revision continuations end at
+headings, and their quotes can span adjacent same-snapshot passages.
+[Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
+dates, probabilities, funder roles and collaboration sentences (600
+characters, actor and capacity), citing editions, issues, notices, signers,
+salaries, corrections and chronologies. `refresh: true` refetches once per
+URL per turn; `false` permits policy-checked reuse; omitted, only pages a
+loop already delivered are reused.
 
-[Capture and observation](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation)
-label cache reuse `cached-passages`, goal context `restored-passages`;
-neither needs fresh HTML; a Google challenge may supply HTML without
-listings. Observation never changes routing. For successful calls, compare
-delivery `web_observation` hashes with fitted bytes by turn and channel;
-missing scans leave coverage unknown; time scans separately.
+[Capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) never
+changes routing. Check `web_observation` hashes per turn and channel;
+a missing scan leaves coverage unknown (`cached-passages` and
+`restored-passages` need no HTML).
 
-A useful changed batch is digested (≤1,024 tokens) before the next
-decision; invalid digest JSON keeps valid passages, showing the failure.
-Quotes must match supplied passages (whitespace aside) and still need
-semantic review; one over 160 characters drops its claim. Each run starts
-empty, keeping the 9 latest URL/hash references (3 passage IDs each), 16
-queries and one validated packet; restore checks permissions, age and
-hashes, mapping citations to URLs. `web.carry_forward_sources` lists
-permitted earlier URLs and queries from `web_sources`.
+Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replayed
+batches on one unchanged cached page can prompt tools-off synthesis before
+dispatch; refresh requests proceed.
 
-Batches are validated before dispatch; bounds fail per call; overflow
-(`WEB_TOOL_LIMIT`) or total failure withdraws tools (typed selection may
-retry an overlong fetch focus, shortened, rechecked, for a read). Empty
-answers get one tools-off retry; loops keep passages through inference
-failures. `WEB_FINAL_EMPTY` counts toward `tool_failures` despite successful
-reads; recovery resets the streak, keeping per-call errors. On its last turn a
-counted loop asks for an answer naming gaps. `GOAL_DONE` reports unverified completion
-and, for opt-in publication revisions with retained passages, asks for one
-tools-off synthesis within limits.
+Changed evidence gets a digest (≤1,024 tokens); invalid JSON keeps the
+passages and reports failure. Quotes match modulo whitespace, and one over
+160 characters invalidates its claim; review meaning yourself. Runs retain
+nine URL/hash pairs (three passages each, or ten ordered arXiv ID headers),
+16 queries and one validated packet; restoring rechecks permissions, age and
+hashes and maps citations to URLs. `web.carry_forward_sources` lists
+permitted prior URLs and queries from `web_sources`.
+
+Batches validate before dispatch. Calls past the limit return
+`WEB_TOOL_LIMIT`; that, or total failure, withdraws tools. Several
+delivering rounds, or an overflow, add a closing reminder if space permits.
+An empty answer gets one tools-off retry; `WEB_FINAL_EMPTY` counts in
+`tool_failures` despite successful reads. Loops keep passages through
+inference failures; the last counted turn requests gaps. `GOAL_DONE` reports unverified completion and requests one bounded
+tools-off synthesis for opt-in publication revisions with retained passages.
 
 ### Budgets and verification
 
 Shipped budgets (`web.total_tokens` 28,000, `web.evidence_tokens` 6,000,
-`web.chat_tool_calls` 30) fit a verified 32,768-token window, reserving room
-for offered tools (opt-in `web_select` too), a reply, restored evidence and
-minimal results before reads. `WEB_TOKEN_BUDGET` refuses an unfitting batch;
-`WEB_TOOLS_WITHHELD` keeps room to answer after evidence; truncated digests
-keep passages. Discoverer gaps separate inspected passages from unread
-records; full inventories report missing dates, keeping facts. Typed
-publication-correction loops admit 3 distinct whole passages per URL, 6
-overall (rereads and digests included). A finite completion budget keeps
-half (up to the reply cap) for planning and synthesis; first-call usage
-calibrates restored evidence.
+`web.chat_tool_calls` 30) fit a verified 32,768-token window, reserving
+room for offered tools (opt-in `web_select` too), a reply, restored
+evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses an
+unfitting batch; `WEB_TOOLS_WITHHELD` keeps room to answer after evidence.
+Typed publication-correction loops admit 3 distinct whole passages per
+URL, 6 overall (rereads and digests included). A finite completion budget
+keeps half (up to the reply cap) for planning and synthesis; first-call
+usage calibrates restored evidence.
 
-Result-title queries favor the first marked, numbered entry. In chat, an
-identical cached selection returns `already_delivered`, repeating no
-passages or receipts; truncated answers still fail. `/api/chat` puts
-successful read metadata in `detail.details.web_reads`.
+In chat, an identical cached selection returns `already_delivered`,
+repeating no passages or receipts; truncated answers still fail.
+`/api/chat` puts successful read metadata in `detail.details.web_reads`.
 
 `web.run_limits` (off by default) pre-counts searches and reads; excess
 calls return `WEB_RUN_BUDGET`, and [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)

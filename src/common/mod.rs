@@ -33,6 +33,7 @@ pub mod ratelimit;
 pub mod repo_paths;
 pub mod sandbox_wrap;
 pub mod tool_broker;
+pub mod typed_urls;
 
 /// Current Unix time as f64 seconds (the shape CyClaw stores in its JSON files).
 pub fn now_ts() -> f64 {
@@ -192,9 +193,41 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
 /// Fixed byte ceiling for an explicitly reviewed pull-request description.
 pub const MAX_PR_BODY_BYTES: usize = 65_536;
 
+/// A loopback port that refuses connections for the life of the test process.
+/// An accepted connection holds the port after its listener closes, so a
+/// parallel test's server cannot take it and answer. A socket that is bound but
+/// never listens also holds it, but macOS drops a connection to one instead of
+/// refusing it, and the caller waits for a timeout.
+#[cfg(test)]
+pub(crate) fn refused_port() -> u16 {
+    static RESERVED: std::sync::OnceLock<(std::net::TcpStream, std::net::TcpStream, u16)> = std::sync::OnceLock::new();
+    RESERVED
+        .get_or_init(|| {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap(); // DevSkim: ignore DS162092 because the unit tests need a refused loopback port.
+            let address = listener.local_addr().unwrap();
+            let client = std::net::TcpStream::connect(address).unwrap();
+            let (held, _) = listener.accept().unwrap();
+            (client, held, address.port())
+        })
+        .2
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+
+    /// Tests that need a refusal would report a timeout instead, far from here,
+    /// on a platform that drops the connection.
+    #[test]
+    fn the_refused_port_refuses_at_once_and_stays_reserved() {
+        let port = super::refused_port();
+        let address = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)); // DevSkim: ignore DS162092 because the test names only its reserved loopback port.
+        for _ in 0..50 {
+            let error = std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(5)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+        }
+        assert_eq!(super::refused_port(), port);
+    }
 
     /// Parent components refuse, dotted names do not, and the allowed path
     /// comes back unchanged. Spend, audit and structured memory all rely on it.

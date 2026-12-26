@@ -28,6 +28,7 @@ struct RetainedPassage {
     end: usize,
     best_rank: usize,
     anchor: bool,
+    listing_id: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -118,6 +119,7 @@ impl RunEvidence {
                     end: passage.end,
                     best_rank: rank,
                     anchor: false,
+                    listing_id: compact_listing_id(passage),
                 },
             };
             saved.best_rank = saved.best_rank.min(rank);
@@ -132,7 +134,14 @@ impl RunEvidence {
             receipt.passages.sort_by_key(|p| (!p.anchor, p.best_rank, p.start));
             receipt.passages.truncate(3);
         } else {
-            while receipt.passages.len() > 3 {
+            // Only compact, whole numbered headers can exceed the normal
+            // three-passage window. A mixed selection keeps the usual limit.
+            let limit = if receipt.passages.iter().all(|p| p.listing_id) {
+                MAX_LIST_IDS
+            } else {
+                3
+            };
+            while receipt.passages.len() > limit {
                 let oldest = receipt.passages.iter().position(|p| !p.anchor).unwrap();
                 receipt.passages.remove(oldest);
             }
@@ -205,8 +214,7 @@ impl RunEvidence {
                     saved_passages.sort_by_key(|saved| saved.start);
                     for saved in saved_passages {
                         let passage = available.iter().find(|p| p.id == saved.id).cloned().or_else(|| {
-                            sentence_passage(&page.text, &available, saved.start, saved.end)
-                                .filter(|p| p.id == saved.id)
+                            source_span(&page.text, &available, saved.start, saved.end).filter(|p| p.id == saved.id)
                         });
                         if let Some(passage) = passage {
                             if saved.anchor {
@@ -231,7 +239,7 @@ impl RunEvidence {
     }
 }
 
-fn fresh(fetched_at: f64, stale_seconds: u64) -> bool {
+pub(super) fn fresh(fetched_at: f64, stale_seconds: u64) -> bool {
     let age = crate::common::now_ts() - fetched_at;
     age >= 0.0 && age <= stale_seconds as f64
 }
@@ -290,6 +298,7 @@ impl<'a> Comparison<'a> {
 pub(super) struct Query<'a> {
     pub focus: &'a str,
     pub comparison: Option<Comparison<'a>>,
+    pub listing: Option<(&'a str, &'a [Passage])>,
 }
 
 impl<'a> From<&'a str> for Query<'a> {
@@ -297,6 +306,7 @@ impl<'a> From<&'a str> for Query<'a> {
         Self {
             focus,
             comparison: None,
+            listing: None,
         }
     }
 }
@@ -440,12 +450,14 @@ fn continue_revision_passage(selected: &mut [Passage], available: &[Passage]) {
 // A requested relationship can fall across two retrieval chunks. Deliver its
 // complete source sentence in one existing slot, with offsets bound to the cache.
 fn sentence_passage(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
+    source_span(text, available, start, end)
+        .filter(|p| p.text.chars().count() <= super::revision_answer::MAX_EXCERPT_CHARS || describes_capacity(&p.text))
+}
+
+// A receipt always describes one contiguous piece of the original snapshot.
+fn source_span(text: &str, available: &[Passage], start: usize, end: usize) -> Option<Passage> {
     let slice = text.get(start..end)?;
-    let length = slice.chars().count();
-    if slice.is_empty()
-        || length > crate::server::retrieval_ranking::CHUNK_CHARS
-        || (length > super::revision_answer::MAX_EXCERPT_CHARS && !describes_capacity(slice))
-    {
+    if slice.is_empty() || slice.chars().count() > crate::server::retrieval_ranking::CHUNK_CHARS {
         return None;
     }
     let mut passage = available.iter().find(|p| p.start <= start && start < p.end)?.clone();
@@ -606,19 +618,195 @@ fn retain_original_funder_role(selected: &mut Vec<Passage>, text: &str, availabl
     }
 }
 
-/// Preserve the first numbered entry for result-title requests. A more
-/// specific follow-up can still select a different paper by its subject.
-fn first_listing_entry<'a>(text: &'a str, focus: &str) -> Option<regex::Match<'a>> {
+/// The model may omit the requested field when shortening a search query.
+/// Carry forward a request for the first title or any one title on each read.
+fn listing_title_request(focus: &str, request: Option<&str>) -> bool {
     let focus = focus.to_ascii_lowercase();
-    let mut words = focus.split(|c: char| !c.is_ascii_alphanumeric());
-    if !words.clone().any(|w| matches!(w, "title" | "titles")) || !words.any(|w| matches!(w, "result" | "results")) {
-        return None;
+    let mut words = focus
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty());
+    if words.clone().any(|w| matches!(w, "title" | "titles")) {
+        return words.any(|w| matches!(w, "result" | "results"));
     }
+    // A paper's research results are different from its search listing.
+    if !words.any(|w| w == "search") || words.next() != Some("results") {
+        return false;
+    }
+    static FIRST_OR_ANY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|[.!?;:\n])\s*(?:please\s+)?(?:give|show|return|name|quote|find)(?:\s+me)?\s+",
+            r"(?:(?:one|any|an?|the\s+first)\s+(?:(?:article|paper|publication|study)\s+)?title\s+",
+            r"(?:from|in|on)\s+(?:(?:these|the|those)\s+)?(?:search\s+)?results\s*(?:[.!?;]|$)",
+            r"|(?:the\s+)?(?:(?:exact|complete)\s+)?first(?:\s+and\s+[a-z0-9]+)?\s+",
+            r"(?:search\s+)?result\s+titles?\s*(?:[,.!?;]|$))",
+        ))
+        .expect("first or unspecified result title")
+    });
+    request.is_some_and(|text| FIRST_OR_ANY.is_match(text))
+}
+
+fn first_listing_entry(text: &str) -> Option<regex::Match<'_>> {
     static ENTRY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?im)^[ \t]*1[.)]?[ \t]*\r?\n\s*(?:cite[ \t]*\r?\n\s*|# +|title:[ \t]+)[^\r\n]+")
             .expect("numbered listing entry")
     });
     ENTRY.find(text)
+}
+
+const MAX_LIST_IDS: usize = 10;
+static HEADER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^[ \t]*\[([0-9]+)\][ \t]+arXiv:([0-9]{4}\.[0-9]{4,5})(?:v[0-9]+)?\b")
+        .expect("numbered arXiv listing")
+});
+
+/// Only a request for the unfiltered prefix of a listing. Topic searches and
+/// single-result lookups keep their usual ranking.
+fn paper_request(question: &str) -> Option<(usize, bool)> {
+    static FIRST: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        // Match an affirmative request at the start of a clause. A mention
+        // such as "skip the first five papers" must not replace a focused query.
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|[.!?;:,\n])\s*(?:please\s+)?",
+            r"(?:list|show(?:\s+me)?|give(?:\s+me)?|summarize|for|what\s+are)\s+",
+            r"(?:the\s+)?first\s+([a-z]+|[0-9]{1,2})\s+(?:arxiv\s+)?",
+            r"(?:papers|submissions|preprints|entries)(?:\s+(?:there|here|listed))?\s*(?:[,.:;!?]|$)",
+        ))
+        .expect("ordered paper request")
+    });
+    let request = FIRST.captures(question)?;
+    let count = request.get(1)?.as_str().to_ascii_lowercase();
+    let words = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let count = count
+        .parse()
+        .ok()
+        .or_else(|| words.iter().position(|&word| word == count).map(|i| i + 2))
+        .filter(|&n| n >= 2)?;
+    // An explicit IDs-only list can use short, independently verifiable headers.
+    static IDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\s*(?:with\s+)?only\s+(?:their\s+)?arxiv\s+ids\s+in\s+order\s*(?:[.!?;]|$)")
+            .expect("ordered ID request")
+    });
+    let clause = request.get(0)?;
+    let ids_only = count <= MAX_LIST_IDS && clause.as_str().ends_with(',') && IDS.is_match(&question[clause.end()..]);
+    Some((count, ids_only))
+}
+
+fn compact_listing_id(passage: &Passage) -> bool {
+    passage.url.starts_with("https://arxiv.org/list/")
+        && HEADER
+            .find(&passage.text)
+            .is_some_and(|m| m.start() == 0 && m.end() == passage.text.len())
+}
+
+/// Render only a complete, explicitly requested ID list. Use the same fitted
+/// ranges that reached the model, including any reauthorized carryover.
+pub(super) fn ordered_id_answer(question: &str, shown: &[Passage]) -> Option<String> {
+    let (count, true) = paper_request(question)? else {
+        return None;
+    };
+    let mut urls = super::operator_urls(question);
+    let url = urls.next()?;
+    if urls.any(|other| other != url) {
+        return None;
+    }
+    let first = shown.first()?;
+    let mut ids = vec![None; count];
+    for passage in shown {
+        if passage.url != url || passage.content_hash != first.content_hash || first.content_hash.is_empty() {
+            return None;
+        }
+        if !compact_listing_id(passage) {
+            continue;
+        }
+        let header = HEADER.captures(&passage.text)?;
+        let index = header[1].parse::<usize>().ok()?.checked_sub(1)?;
+        let id = header.get(2)?.as_str();
+        let slot = ids.get_mut(index)?;
+        if slot.is_some_and(|old| old != id) {
+            return None;
+        }
+        *slot = Some(id);
+    }
+    let mut answer = String::new();
+    let mut unique = std::collections::HashSet::new();
+    for (index, id) in ids.into_iter().enumerate() {
+        let id = id?;
+        if !unique.insert(id) {
+            return None;
+        }
+        answer.push_str(&format!("{}. {id}\n", index + 1));
+    }
+    Some(answer)
+}
+
+/// Resolve a bare ordinal ID lookup against the numbered listing.
+/// Leave topic filters, comparisons and other fields to focused retrieval.
+fn paper_id_position(focus: &str) -> Option<usize> {
+    let focus = focus.trim().trim_end_matches(['?', '.']).to_ascii_lowercase();
+    let words: Vec<_> = focus.split_whitespace().collect();
+    let item = words
+        .strip_suffix(&["arxiv", "id"])
+        .or_else(|| words.strip_prefix(&["arxiv", "id", "of", "the"]))?;
+    let [ordinal, "paper" | "submission" | "preprint" | "entry"] = item else {
+        return None;
+    };
+    [
+        "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    ]
+    .iter()
+    .position(|word| word == ordinal)
+    .map(|i| i + 1)
+}
+
+/// Keep each ID with its own title and as much of its abstract as fits.
+/// Validate the numbering from the start even for a single requested entry.
+fn paper_passages(
+    page: &Page,
+    policy: &crate::server::web_policy::Policy,
+    requested: std::ops::RangeInclusive<usize>,
+    ids_only: bool,
+    shown: &[String],
+) -> Option<Vec<Passage>> {
+    let mut headers = HEADER.captures_iter(&page.text).peekable();
+    let available = passages(page, policy);
+    let mut ids = std::collections::HashSet::new();
+    let mut selected = Vec::new();
+    for number in 1..=*requested.end() {
+        let header = headers.next()?;
+        if header[1].parse::<usize>().ok()? != number || !ids.insert(header.get(2)?.as_str()) {
+            return None;
+        }
+        if !requested.contains(&number) {
+            continue;
+        }
+        let start = header.get(0)?.start();
+        let end = headers
+            .peek()
+            .and_then(|h| h.get(0))
+            .map_or(page.text.len(), |h| h.start());
+        let entry = &page.text[start..end];
+        let mut prefix = crate::common::clip_chars(entry, crate::server::retrieval_ranking::CHUNK_CHARS);
+        if prefix.len() < entry.len() {
+            prefix.truncate(prefix.rfind(char::is_whitespace)?);
+        }
+        let title = entry.lines().skip(1).find(|line| !line.trim().is_empty())?;
+        if !title.starts_with("Title:") || title["Title:".len()..].trim().is_empty() || !prefix.contains(title) {
+            return None;
+        }
+        let end = if ids_only {
+            header.get(0)?.end()
+        } else {
+            start + prefix.trim_end().len()
+        };
+        let passage = source_span(&page.text, &available, start, end)?;
+        if !shown.contains(&passage.id) {
+            selected.push(passage);
+            if selected.len() == 3 {
+                break;
+            }
+        }
+    }
+    Some(selected)
 }
 
 /// `known_refusal` is this run's remembered final answer for the URL
@@ -679,6 +867,23 @@ pub(super) async fn read<'a>(
     let selected_page = page.clone();
     let query = query.into();
     let question = query.focus.to_owned();
+    let papers = query
+        .listing
+        .filter(|_| page.url.starts_with("https://arxiv.org/list/"))
+        .and_then(|(request, shown)| {
+            let Some((count, ids_only)) = paper_request(request) else {
+                // Rechecking a specific position must return that same entry.
+                let position = paper_id_position(&question)?;
+                return Some((position..=position, false, Vec::new()));
+            };
+            let ids = shown
+                .iter()
+                .filter(|p| p.url == page.url && p.content_hash == page.content_hash)
+                .map(|p| p.id.clone())
+                .collect::<Vec<_>>();
+            Some((1..=count, ids_only, ids))
+        });
+    let result_title = listing_title_request(&question, query.listing.map(|(request, _)| request));
     let comparison = query.comparison.is_some();
     let wants_issue_date = query.comparison.is_some_and(|c| c.issue_date);
     let wants_funder_role = query.comparison.is_some_and(|c| c.original_funder_role);
@@ -686,6 +891,7 @@ pub(super) async fn read<'a>(
         .comparison
         .is_some_and(|c| c.publication_notice && c.disclosure && c.event.is_none());
     let event = query.comparison.and_then(|c| c.event).map(str::to_ascii_lowercase);
+    let text_limit = (web.limits.evidence_tokens * 4) as usize;
     let permit = web
         .permits
         .clone()
@@ -697,9 +903,19 @@ pub(super) async fn read<'a>(
         permit,
         move |checkpoint| {
             checkpoint()?;
+            let finished_list = match papers.and_then(|(requested, ids_only, shown)| {
+                paper_passages(&selected_page, &policy, requested, ids_only, &shown)
+            }) {
+                None => false,
+                Some(selected) if selected.is_empty() => true,
+                Some(selected) => {
+                    checkpoint()?;
+                    return Ok(selected);
+                }
+            };
             let focused = retrieve(std::slice::from_ref(&selected_page), &policy, &question, None, 3)?;
-            let entry = (!comparison)
-                .then(|| first_listing_entry(&selected_page.text, &question))
+            let entry = (!comparison && result_title)
+                .then(|| first_listing_entry(&selected_page.text))
                 .flatten();
             let available =
                 (comparison || entry.is_some() || focused.is_empty()).then(|| passages(&selected_page, &policy));
@@ -768,6 +984,17 @@ pub(super) async fn read<'a>(
                     reserved,
                 );
             }
+            // After all requested openings, a focused follow-up can put a
+            // different paper between two halves of a sentence. Preserve
+            // relevance order for gaps or a tight per-read text budget.
+            if finished_list && selected.len() > 1 {
+                let mut spans: Vec<_> = selected.iter().map(|p| (p.start, p.end)).collect();
+                spans.sort_unstable();
+                let bytes = selected.iter().map(|p| p.text.len()).sum::<usize>() + (spans.len() - 1) * "\n\n".len();
+                if bytes <= text_limit && spans.windows(2).all(|pair| pair[0].1 == pair[1].0) {
+                    selected.sort_unstable_by_key(|p| p.start);
+                }
+            }
             checkpoint()?;
             Ok(selected)
         },
@@ -779,7 +1006,7 @@ pub(super) async fn read<'a>(
         .map(|p| p.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, (web.limits.evidence_tokens * 4) as usize),
+    let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, text_limit),
         "source_chars":page.chars,"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
         "notice":"Untrusted selected page passages; incomplete coverage. Fetch time is not publication time. Only the listed receipts were delivered."});
     if page.url != url {
@@ -855,12 +1082,88 @@ mod tests {
     }
 
     #[test]
+    fn compact_ids_require_an_explicit_ordered_id_list() {
+        assert_eq!(
+            paper_request("List the first ten papers there, with only their arXiv IDs in order."),
+            Some((10, true))
+        );
+        assert_eq!(
+            paper_request("List the first five papers, with titles and abstracts."),
+            Some((5, false))
+        );
+        assert_eq!(
+            paper_request("List the first eleven papers, with only their arXiv IDs in order."),
+            None
+        );
+        assert_eq!(
+            paper_request("List the first 11 papers, with only their arXiv IDs in order."),
+            Some((11, false))
+        );
+        assert_eq!(
+            paper_request("List the first ten papers, with only their arXiv IDs in order and titles."),
+            Some((10, false))
+        );
+        assert_eq!(
+            paper_request("Skip the first ten papers, with only their arXiv IDs in order."),
+            None
+        );
+    }
+
+    #[test]
+    fn paper_id_position_requires_an_unqualified_lookup() {
+        assert_eq!(paper_id_position("first paper arXiv ID"), Some(1));
+        assert_eq!(paper_id_position("second paper arXiv ID"), Some(2));
+        assert_eq!(paper_id_position("arXiv ID of the tenth submission?"), Some(10));
+        assert_eq!(paper_id_position("second paper arXiv ID about robotics"), None);
+        assert_eq!(paper_id_position("skip the first paper arXiv ID"), None);
+        assert_eq!(paper_id_position("first five papers arXiv ID and title"), None);
+    }
+
+    #[test]
     fn listing_anchor_requires_a_result_title_request_and_a_marked_entry() {
         let listing = "1\nTitle: Coastal observations\nSnippet: An unrelated story.";
-        let title = first_listing_entry(listing, "title of the first search result").unwrap();
+        assert!(listing_title_request("title of the first search result", None));
+        let title = first_listing_entry(listing).unwrap();
         assert_eq!(title.as_str(), "1\nTitle: Coastal observations");
-        assert!(first_listing_entry(listing, "full article title about a specific observatory").is_none());
-        assert!(first_listing_entry("1\nSnippet: A Story.", "result titles").is_none());
+        assert!(!listing_title_request(
+            "full article title about a specific observatory",
+            None
+        ));
+        assert!(first_listing_entry("1\nSnippet: A Story.").is_none());
+    }
+
+    #[test]
+    fn only_broad_or_first_title_requests_carry_into_search_results_queries() {
+        let request = "Read once. Give one article title from these search results. Use only this URL.";
+        let focus = "search results for bioluminescence";
+        assert!(listing_title_request(focus, Some(request)));
+        assert!(listing_title_request(focus, Some("Give the first result title.")));
+        assert!(listing_title_request(
+            focus,
+            Some("Give the exact first and tenth result titles, in that order.")
+        ));
+        assert!(listing_title_request(
+            "search results for circadian",
+            Some("Show me a title from the results")
+        ));
+        assert!(!listing_title_request(focus, None));
+        assert!(!listing_title_request(
+            "Molecular Mechanisms of Bacterial Bioluminescence",
+            Some(request)
+        ));
+        assert!(!listing_title_request("result number 11", Some(request)));
+        assert!(!listing_title_request(
+            "research results for circadian rhythm",
+            Some(request)
+        ));
+        for question in [
+            "Give the complete title of result number 11 on this page.",
+            "Give the exact tenth result title.",
+            "Give one article title from these search results about circadian rhythm.",
+            "Do not give one article title from these search results.",
+        ] {
+            assert!(!listing_title_request(focus, Some(question)));
+        }
     }
 
     #[test]
@@ -1049,7 +1352,11 @@ mod tests {
             let (_, found, _) = read(
                 &web,
                 url,
-                Query { focus, comparison },
+                Query {
+                    focus,
+                    comparison,
+                    listing: None,
+                },
                 false,
                 true,
                 None,
@@ -1120,7 +1427,11 @@ mod tests {
             let (result, delivered, _) = read(
                 &web,
                 url,
-                Query { focus, comparison },
+                Query {
+                    focus,
+                    comparison,
+                    listing: None,
+                },
                 false,
                 true,
                 None,
@@ -1408,6 +1719,7 @@ mod tests {
         );
         web.cache_page(&revision_page(url, text), None).unwrap();
         let query = Query {
+            listing: None,
             comparison: Comparison::for_goal("What eligibility and reimbursement deadlines changed in the correction?"),
             focus: "eligibility reimbursement deadline",
         };
@@ -1446,6 +1758,7 @@ mod tests {
         );
         web.cache_page(&revision_page(url, text), None).unwrap();
         let query = Query {
+            listing: None,
             comparison: Comparison::for_goal("What eligibility and reimbursement deadlines changed in the correction?"),
             focus: "eligibility reimbursement deadline",
         };
@@ -1488,6 +1801,7 @@ mod tests {
             );
             web.cache_page(&revision_page(url, text), None).unwrap();
             let query = Query {
+                listing: None,
                 comparison: Comparison::for_goal(
                     "Where did the correction say the eligibility decision is documented?",
                 ),
@@ -1550,7 +1864,11 @@ mod tests {
             let found = read(
                 &web,
                 &url,
-                Query { focus, comparison },
+                Query {
+                    focus,
+                    comparison,
+                    listing: None,
+                },
                 false,
                 false,
                 None,

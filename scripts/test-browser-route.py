@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise POST /api/browser/run with accounts, Chrome and stub Ollama."""
+"""Exercise POST /api/browser/run with accounts, Chrome and a stub Ollama that wants a key."""
 
 import json
 import os
@@ -20,7 +20,21 @@ ROOT = Path(__file__).resolve().parents[1]
 LOOPBACK = '127.0.0.1'  # DevSkim: ignore DS162092 because every fixture listener binds only to loopback.
 MODEL = 'browser-fixture:latest'
 MARKER = 'Deadline fixture page'
+KEY = secrets.token_urlsafe(24)
 HTTP = build_opener(ProxyHandler({}))
+
+
+def key_holders():
+    """Processes whose command line or environment holds the model key. Linux only: others have no /proc."""
+    found = []
+    for name in ('cmdline', 'environ'):
+        for path in Path('/proc').glob(f'[0-9]*/{name}'):
+            try:
+                if KEY.encode() in path.read_bytes():
+                    found.append(str(path))
+            except OSError:
+                pass  # Gone, or not ours to read.
+    return found
 
 
 class OllamaAndPage(BaseHTTPRequestHandler):
@@ -35,21 +49,34 @@ class OllamaAndPage(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def has_key(self):
+        """The model API answers only its key holder. Chrome asks this same origin for the page, without one."""
+        if self.headers.get('Authorization') == f'Bearer {KEY}':
+            return True
+        self.send_error(401)
+        return False
+
     def do_GET(self):
-        if self.path == '/api/ps':
+        if self.path == '/':
+            self.server.page_heads.append(str(self.headers))
+            self.server.key_holders += key_holders()
+            self.reply(f'<!doctype html><h1>{MARKER}</h1>', 'text/html')
+        elif not self.has_key():
+            return
+        elif self.path == '/api/ps':
             self.server.windows_read.append(self.server.window)
             self.reply({'models': [{'name': MODEL, 'context_length': self.server.window}]})
         elif self.path == '/api/tags':
             self.reply({'models': [{'name': MODEL}]})
         elif self.path == '/v1/models':
             self.reply({'data': [{'id': MODEL}]})
-        elif self.path == '/':
-            self.reply(f'<!doctype html><h1>{MARKER}</h1>', 'text/html')
         else:
             self.send_error(404)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if not self.has_key():
+            return
         if self.path == '/api/show':
             self.reply({'capabilities': ['completion', 'tools']})
         elif self.path == '/api/generate':
@@ -130,6 +157,12 @@ def check_routes(child, base, home, fixture):
     assert fixture.chats[1]['messages'][-1]['role'] == 'tool', 'second call must follow a browser tool result'
     print('200 unfinished: second /api/chat stalled, deadline report retained the page and transcript')
 
+    # The model server got its key on every call above. Nothing else may hold it.
+    assert KEY not in json.dumps(fixture.chats) and KEY.encode() not in raw, 'the model key reached the prompt or the report'
+    assert fixture.page_heads and KEY not in ''.join(fixture.page_heads), 'Chrome sent the model key to a page'
+    assert not fixture.key_holders, f'the model key was in {fixture.key_holders}'
+    print('the model key stayed out of the prompt, the report, Chrome and every process environment')
+
 
 def main(binary):
     with tempfile.TemporaryDirectory(prefix='cgah-browser-route-') as directory, \
@@ -137,6 +170,7 @@ def main(binary):
         home = Path(directory)
         fixture.origin = f'http://{LOOPBACK}:{fixture.server_port}'  # DevSkim: ignore DS137138 because the synthetic model and page both serve only on loopback.
         fixture.window, fixture.windows_read, fixture.chats = 32768, [], []
+        fixture.page_heads, fixture.key_holders = [], []
         fixture.stop = threading.Event()
         worker = threading.Thread(target=fixture.serve_forever, daemon=True)
         worker.start()
@@ -145,7 +179,7 @@ def main(binary):
                 'auth': {'enabled': True}, 'tls': {'enabled': False},
                 'browser': {'enabled': True, 'sidecar': str(ROOT / 'browser/sidecar.mjs'), 'timeout_sec': 30},
                 'models': {'local_llm': {'provider': 'ollama', 'base_url': fixture.origin + '/v1',
-                                         'model': MODEL, 'auto_tune': True}},
+                                         'api_key': KEY, 'model': MODEL, 'auto_tune': True}},
             }
             path = home / 'config.yaml'
             path.touch(mode=0o600)
@@ -163,6 +197,9 @@ def main(binary):
                     cwd=ROOT, env=env, stdout=output, stderr=output) as child:
                 try:
                     check_routes(child, base, home, fixture)
+                    output.seek(0)
+                    logs = output.read() + b''.join(path.read_bytes() for path in (home / 'logs').rglob('*') if path.is_file())
+                    assert b'"browser.run"' in logs and KEY.encode() not in logs, 'no audit line, or the model key reached a log'
                 except Exception:
                     output.seek(0)
                     sys.stderr.write(output.read().decode(errors='replace'))

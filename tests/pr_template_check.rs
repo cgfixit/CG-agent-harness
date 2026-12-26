@@ -269,6 +269,25 @@ fn robot_footer_after_timestamp_passes() {
     assert_ok(&run_body("robot-footer-crlf", &crlf));
 }
 
+/// Editing a body through the GitHub tooling removes the robot line, keeps the
+/// link and appends the `---` footer. That exact tail passes; other text there fails.
+#[test]
+fn a_session_link_left_above_the_tooling_footer_passes() {
+    let edited = format!("{BEGIN}{}{STAMP}\n\n{SESSION_LINK}\n\n{CLAUDE_FOOTER}", valid_prefix());
+    assert_ok(&run_body("edited-footer", &edited));
+    assert_ok(&run_body("edited-footer-crlf", &edited.replace('\n', "\r\n")));
+    let text = format!(
+        "{BEGIN}{}{STAMP}\nthanks\n\n{SESSION_LINK}\n\n{CLAUDE_FOOTER}",
+        valid_prefix()
+    );
+    assert_stamp_fail(&run_body("edited-footer-text", &text));
+    let lookalike = format!(
+        "{BEGIN}{}{STAMP}\n\nhttps://claude.ai/code/session_x/../evil\n\n{CLAUDE_FOOTER}",
+        valid_prefix()
+    );
+    assert_stamp_fail(&run_body("edited-footer-lookalike", &lookalike));
+}
+
 /// The robot footer strips only itself: the stamp must still be the last line written.
 #[test]
 fn robot_footer_never_hides_trailing_text() {

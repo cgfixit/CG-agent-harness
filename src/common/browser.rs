@@ -10,6 +10,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
+use crate::common::typed_urls::typed_urls;
+
 const MAX_WAIT_MS: u32 = 5_000;
 const MAX_TYPE_CHARS: usize = 2_000;
 const MAX_GRANT_ORIGINS: usize = 32;
@@ -285,7 +287,7 @@ impl Session {
         for origin in self.grant_strings() {
             remember_url(&mut provenance.urls, &format!("{origin}/"));
         }
-        for url in task_urls(task) {
+        for url in typed_urls(task) {
             remember_url(&mut provenance.urls, url);
         }
         self.provenance = Some(provenance);
@@ -674,21 +676,6 @@ fn remember_url(urls: &mut BTreeSet<String>, raw: &str) {
     if let Some(key) = url_key(raw) {
         urls.insert(key);
     }
-}
-
-/// The http(s) URLs written in an operator's task: each as typed and, when
-/// it ends in punctuation, also without it. Both are the operator's own
-/// text, so `Function_(mathematics)` and `?q=hello!` keep their last
-/// character while `(https://a/b).` still yields `https://a/b`.
-fn task_urls(task: &str) -> impl Iterator<Item = &str> {
-    task.split_whitespace().flat_map(|word| {
-        let start = word.find("https://").or_else(|| word.find("http://"));
-        let typed = start.map(|start| &word[start..]);
-        let trimmed =
-            typed.map(|url| url.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']));
-        let trimmed = trimmed.filter(|url| Some(*url) != typed);
-        typed.into_iter().chain(trimmed).filter(|url| !url.is_empty())
-    })
 }
 
 fn collapse_space(text: &str) -> String {
@@ -1115,6 +1102,58 @@ mod tests {
             ..report
         };
         assert!(trusted.passed());
+    }
+
+    /// A task is prose: it quotes, emphasises, links and joins URLs, and may write
+    /// the scheme in capitals. The URL inside is still one the operator named.
+    #[test]
+    fn a_url_the_task_names_is_given_however_the_task_writes_it() {
+        for (task, url) in [
+            ("Read `https://example.com/guide`", "https://example.com/guide"),
+            ("Read **https://example.com/guide**.", "https://example.com/guide"),
+            ("Read _https://example.com/guide_", "https://example.com/guide"),
+            ("Read “https://example.com/guide”", "https://example.com/guide"),
+            ("Read HTTPS://Example.com/Guide", "https://example.com/Guide"),
+            (
+                "Read [https://example.com/guide](https://example.com/guide)",
+                "https://example.com/guide",
+            ),
+            (
+                "Compare https://example.com/a,https://example.com/b",
+                "https://example.com/a",
+            ),
+            (
+                "Compare https://example.com/a,https://example.com/b",
+                "https://example.com/b",
+            ),
+            (
+                "Open https://example.com/go?to=https://other.example/x",
+                "https://example.com/go?to=https://other.example/x",
+            ),
+            (
+                "Open https://example.com/login?next=https://example.com/account",
+                "https://example.com/account",
+            ),
+            (
+                "It is defined there (see https://example.com/wiki/Set_(math)).",
+                "https://example.com/wiki/Set_(math)",
+            ),
+        ] {
+            let mut session = Session::general(["https://example.com"]).unwrap();
+            session.bind_task(task);
+            let navigate = |url: &str| session.decide(&json!({"action":"navigate","url":url}));
+            assert!(navigate(url).is_allow(), "{task}: {:?}", navigate(url));
+            for composed in [format!("{url}?d=secret"), "https://example.com/elsewhere".into()] {
+                assert!(
+                    matches!(navigate(&composed), Decision::Refuse { reason } if reason == COMPOSED_URL_REFUSAL),
+                    "{task}: {composed}"
+                );
+            }
+            assert!(
+                !navigate("https://other.example/x").is_allow(),
+                "{task}: not a granted origin"
+            );
+        }
     }
 
     #[test]
