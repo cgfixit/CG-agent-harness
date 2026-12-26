@@ -111,9 +111,9 @@ nine URL/hash pairs (three passages each, or ten ordered arXiv ID headers),
 hashes and maps citations to URLs. `web.carry_forward_sources` lists
 permitted prior URLs and queries from `web_sources`.
 
-Batches validate before dispatch. Calls past the limit return
-`WEB_TOOL_LIMIT`; that, or total failure, withdraws tools. Several
-delivering rounds, or an overflow, add a closing reminder if space permits.
+Batches validate before dispatch. Overflow (`WEB_TOOL_LIMIT`) or total
+failure withdraws tools. Closing reminders cover overflow, multiple passage
+rounds and window stops after one successful chat read when space permits.
 An empty answer gets one tools-off retry; `WEB_FINAL_EMPTY` counts in
 `tool_failures` despite successful reads. Loops keep passages through
 inference failures; the last counted turn requests gaps. `GOAL_DONE` reports unverified completion and requests one bounded
