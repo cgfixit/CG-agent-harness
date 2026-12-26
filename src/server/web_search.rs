@@ -686,6 +686,10 @@ pub struct WebTool {
     /// Test hook: more exact fixture hosts. Compiled only with `test-support`.
     #[cfg(any(test, feature = "test-support"))]
     pub test_resolve_extra: Vec<(String, SocketAddr)>,
+    /// Test hook: synthetic DNS answers that still pass `validate_addresses`.
+    /// Unlike `test_resolve`, loopback here is `WEB_SSRF_DENIED`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub test_dns: Vec<(String, SocketAddr)>,
     // Pause the synthetic DNS answer until the test has updated authority.
     #[cfg(test)]
     pub(super) test_dns_wait: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -759,6 +763,8 @@ impl WebTool {
             test_resolve: None,
             #[cfg(any(test, feature = "test-support"))]
             test_resolve_extra: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_dns: Vec::new(),
             #[cfg(test)]
             test_dns_wait: None,
             permits: Arc::new(Semaphore::new(limits.concurrency)),
@@ -1090,7 +1096,7 @@ impl WebTool {
     }
 
     /// Validate the entire grant before writing once; a bad tail never grants a prefix.
-    pub fn allow_rules(&self, patterns: &[String], group: &str, seeds: &[String], enabled: bool) -> Result<Value> {
+    pub fn save_allow_rules(&self, patterns: &[String], group: &str, seeds: &[String]) -> Result<()> {
         if patterns.is_empty() || patterns.len() > MAX_BATCH_URLS || seeds.len() > 16 {
             return Err(error("WEB_POLICY_INVALID", "invalid rule or seed count"));
         }
@@ -1141,6 +1147,12 @@ impl WebTool {
         }
         self.save_policy(&policy)?;
         drop(guard);
+        Ok(())
+    }
+
+    /// Validate the entire grant before writing once; a bad tail never grants a prefix.
+    pub fn allow_rules(&self, patterns: &[String], group: &str, seeds: &[String], enabled: bool) -> Result<Value> {
+        self.save_allow_rules(patterns, group, seeds)?;
         self.status(enabled, "")
     }
 
@@ -1166,7 +1178,7 @@ impl WebTool {
         crate::common::atomic::write_atomic(&self.allow_path(), &bytes, Some(0o600))
     }
 
-    pub fn deny(&self, raw: &str, enabled: bool) -> Result<Value> {
+    pub fn save_deny(&self, raw: &str) -> Result<()> {
         let guard = self
             .mutation
             .lock()
@@ -1184,6 +1196,11 @@ impl WebTool {
         }
         self.save_policy(&policy)?;
         drop(guard);
+        Ok(())
+    }
+
+    pub fn deny(&self, raw: &str, enabled: bool) -> Result<Value> {
+        self.save_deny(raw)?;
         self.status(enabled, "")
     }
 
@@ -1282,7 +1299,7 @@ impl WebTool {
     /// are both kept, so switching back restores the earlier allowlist exactly.
     /// Opening the denylist needs `confirm: true`; returning to the allowlist
     /// only narrows access and needs none.
-    pub fn set_mode(&self, mode: Mode, confirm: bool, enabled: bool) -> Result<Value> {
+    pub fn save_mode(&self, mode: Mode, confirm: bool) -> Result<()> {
         if mode == Mode::Denylist && !confirm {
             return Err(error(
                 "WEB_MODE_CONFIRM_REQUIRED",
@@ -1297,13 +1314,18 @@ impl WebTool {
         policy.mode = mode;
         self.save_policy(&policy)?;
         drop(guard);
+        Ok(())
+    }
+
+    pub fn set_mode(&self, mode: Mode, confirm: bool, enabled: bool) -> Result<Value> {
+        self.save_mode(mode, confirm)?;
         self.status(enabled, "")
     }
 
     /// Add blocked rules, validated together before one write. A pattern with
     /// no path (`https://example.org`) blocks the whole site: the host and
     /// every subdomain, each with all paths.
-    pub fn block_rules(&self, patterns: &[String], enabled: bool) -> Result<Value> {
+    pub fn save_block_rules(&self, patterns: &[String]) -> Result<()> {
         if patterns.is_empty() || patterns.len() > MAX_BATCH_URLS {
             return Err(error("WEB_POLICY_INVALID", "invalid rule count"));
         }
@@ -1343,12 +1365,17 @@ impl WebTool {
         }
         self.save_policy(&policy)?;
         drop(guard);
+        Ok(())
+    }
+
+    pub fn block_rules(&self, patterns: &[String], enabled: bool) -> Result<Value> {
+        self.save_block_rules(patterns)?;
         self.status(enabled, "")
     }
 
     /// Remove one blocked rule by ID or exact pattern. A bare host removes the
     /// pair `block` added for it.
-    pub fn unblock(&self, raw: &str, enabled: bool) -> Result<Value> {
+    pub fn save_unblock(&self, raw: &str) -> Result<()> {
         let guard = self
             .mutation
             .lock()
@@ -1365,6 +1392,11 @@ impl WebTool {
         }
         self.save_policy(&policy)?;
         drop(guard);
+        Ok(())
+    }
+
+    pub fn unblock(&self, raw: &str, enabled: bool) -> Result<Value> {
+        self.save_unblock(raw)?;
         self.status(enabled, "")
     }
 
@@ -1397,6 +1429,20 @@ impl WebTool {
         None
     }
 
+    /// Synthetic DNS that still goes through [`validate_addresses`].
+    #[cfg(any(test, feature = "test-support"))]
+    fn test_dns_answer(&self, host: &str) -> Option<SocketAddr> {
+        self.test_dns
+            .iter()
+            .find(|(test_host, _)| test_host == host)
+            .map(|(_, addr)| *addr)
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn test_dns_answer(&self, _host: &str) -> Option<SocketAddr> {
+        None
+    }
+
     /// The fixture replacing the public Google search URL, when a test set one.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn public_search_fixture(&self) -> Option<url::Url> {
@@ -1421,9 +1467,12 @@ impl WebTool {
                 vec![addr]
             }
             None => {
-                let addresses = crate::common::dns::lookup_bounded(host, port)
-                    .await
-                    .map_err(|_| error("WEB_DNS", "DNS lookup failed"))?;
+                let addresses = match self.test_dns_answer(host) {
+                    Some(addr) => vec![addr],
+                    None => crate::common::dns::lookup_bounded(host, port)
+                        .await
+                        .map_err(|_| error("WEB_DNS", "DNS lookup failed"))?,
+                };
                 validate_addresses(&addresses)?;
                 addresses
             }
@@ -2952,6 +3001,36 @@ mod tests {
             turn.grant_search_results(&listing);
             assert!(!turn.search_grants().iter().any(|u| u.contains("/pdf/")), "{yaml}");
         }
+    }
+
+    #[test]
+    fn save_policy_mutations_succeed_even_when_status_cannot_read_pending_env_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::common::home::Home::at(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.tools_dir()).unwrap();
+        std::fs::write(home.env_path(), "SERPAPI_API_KEY=\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(home.env_path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let cfg = AppConfig::from_str("{}", std::path::Path::new("config.yaml")).unwrap();
+        let mut web = WebTool::new(&home.tools_dir(), &cfg).unwrap();
+        web.search_key_from_file = true;
+        let status = web.status(true, "local").unwrap();
+        assert!(status["search_selection"]["primary"].is_null());
+        web.save_allow_rules(&["https://example.org/*".to_string()], "default", &[])
+            .unwrap();
+        assert_eq!(web.policy().unwrap().rules.len(), 1);
+        web.save_mode(Mode::Denylist, true).unwrap();
+        assert_eq!(web.policy().unwrap().mode, Mode::Denylist);
+        web.save_block_rules(&["https://blocked.example/*".to_string()])
+            .unwrap();
+        assert_eq!(web.policy().unwrap().blocked.len(), 1);
+        web.save_unblock("https://blocked.example/*").unwrap();
+        assert!(web.policy().unwrap().blocked.is_empty());
+        web.save_deny("https://example.org/*").unwrap();
+        assert!(web.policy().unwrap().rules.is_empty());
     }
 
     #[test]

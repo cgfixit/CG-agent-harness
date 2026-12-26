@@ -1417,8 +1417,9 @@ pub(crate) async fn chat_inner(
     };
     crate::server::retrieval::refuse_forbidden_attachments(surface, &req.attachment_ids, &live_pins)
         .map_err(|e| attachments::upload_error(&e))?;
-    // A staged /diag excerpt: consumed by this local turn, withheld from /loop,
-    // refused on cloud chat (never silently dropped).
+    // A staged /diag excerpt: carried by this local turn and consumed when its
+    // exchange is stored, withheld from /loop, refused on cloud chat (never
+    // silently dropped).
     let diag_surface = match surface {
         crate::server::retrieval::RetrievalSurface::CloudChat => crate::server::diag_reader::Surface::CloudChat,
         crate::server::retrieval::RetrievalSurface::Loop => crate::server::diag_reader::Surface::Loop,
@@ -2235,6 +2236,7 @@ pub(crate) async fn chat_inner(
         let web_events = web_tools.clone();
         let report = compaction_report.clone();
         let loop_turn = req.loop_turn;
+        let carried_diag = diag.map(|staged| staged.serial);
         // Pins this turn's snapshot already knows, plus the ones it adds.
         let pin_request = (!cloud_selected).then(|| {
             let mut known = session.pinned_ids_for(&owner);
@@ -2286,6 +2288,9 @@ pub(crate) async fn chat_inner(
                     &owner_live,
                 )
                 .map(|(updated, web_turn, owner_live)| {
+                    if let Some(serial) = carried_diag {
+                        state.diag.consume(&owner, serial);
+                    }
                     if let Some(reason) = compaction_skipped {
                         state.audit.log(json!({"event": "chat_compaction_skipped", "session_id": session_id, "reason": reason}));
                     }

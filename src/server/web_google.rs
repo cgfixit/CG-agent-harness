@@ -1359,9 +1359,19 @@ mod tests {
             "rust site:reddit",
             "rust site:",
             "rust (site:.gov OR site:edu)",
+            "你好",
+            "日本語",
         ] {
             assert_eq!(kept(query), all, "{query}");
         }
+        // Internationalized `site:` terms must not panic on UTF-8 boundaries and still match punycode hosts.
+        let mut idn = json!({"results":[
+            {"url":"https://例子.测试/page","rank":1},
+            {"url":"https://other.example/page","rank":2}
+        ]});
+        filter_sites("查询 site:例子.测试", &mut idn);
+        assert_eq!(idn["results"].as_array().unwrap().len(), 1);
+        assert_eq!(idn["results"][0]["url"], "https://例子.测试/page");
     }
 
     fn public_results(body: &str, limit: usize) -> Result<Vec<SearchResult>> {

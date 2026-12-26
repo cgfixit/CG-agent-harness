@@ -144,6 +144,9 @@ pub struct AppOptions {
     /// Test hook: additional exact hosts for multi-site fixtures.
     #[cfg(any(test, feature = "test-support"))]
     pub web_test_resolve_extra: Vec<(String, SocketAddr)>,
+    /// Test hook: synthetic DNS answers that still pass `validate_addresses`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub web_test_dns: Vec<(String, SocketAddr)>,
     /// Test hook: replace the public Google search URL with a fixture.
     #[cfg(any(test, feature = "test-support"))]
     pub web_test_public_search: Option<url::Url>,
@@ -174,6 +177,8 @@ impl AppOptions {
             web_test_resolve: None,
             #[cfg(any(test, feature = "test-support"))]
             web_test_resolve_extra: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            web_test_dns: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             web_test_public_search: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -349,6 +354,7 @@ pub async fn build_app_with_sources(
     {
         web.test_resolve = opts.web_test_resolve.clone();
         web.test_resolve_extra = opts.web_test_resolve_extra;
+        web.test_dns = opts.web_test_dns;
         web.test_public_search = opts.web_test_public_search;
         web.test_tavily_search = opts.web_test_tavily_search;
     }

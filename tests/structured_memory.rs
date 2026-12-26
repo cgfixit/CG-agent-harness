@@ -2382,3 +2382,45 @@ async fn fact_queries_refuse_unknown_keys() {
     let (status, body) = s.get_json("/api/structured-memory/facts?q=metric").await;
     assert_eq!(status, 200, "{body}");
 }
+
+/// A replacement that names no category keeps the saved one; naming an empty
+/// category clears it, and search follows either way.
+#[tokio::test]
+async fn an_update_without_a_category_keeps_the_saved_one() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), enabled().with("structured_memory.retrieval", "true")).await;
+    let fact = s
+        .post_json(
+            "/api/structured-memory/facts",
+            json!({"content":"Prefer metric units","category":"measurements","reason":"direct","confirm":true}),
+        )
+        .await
+        .1;
+    let apply = |draft: serde_json::Value| {
+        let s = &s;
+        async move {
+            let (status, proposal) = s.post_json("/api/structured-memory/proposals", draft).await;
+            assert_eq!(status, 200, "the proposal");
+            let path = format!("/api/structured-memory/proposals/{}", proposal["id"].as_str().unwrap());
+            let decision = json!({"revision":proposal["revision"],"reason":"reviewed","confirm":true,"apply":true});
+            let status = s.post_json(&path, decision).await.0;
+            assert_eq!(status, 200, "the decision");
+            let (_, listed) = s.get_json("/api/structured-memory/facts").await;
+            listed["facts"][0].clone()
+        }
+    };
+    let target = |fact: &serde_json::Value| json!({"action":"update","target_fact_id":fact["id"],"expected_revision":fact["revision"],"expected_digest":fact["content_digest"]});
+    let mut draft = target(&fact);
+    draft["content"] = json!("Prefer SI units");
+    let kept = apply(draft).await;
+    assert_eq!(
+        (kept["content"].as_str(), kept["category"].as_str()),
+        (Some("Prefer SI units"), Some("measurements"))
+    );
+    let (_, found) = s.get_json("/api/structured-memory/search?q=measurements").await;
+    assert_eq!(found["count"], 1, "search follows the kept category");
+    let mut draft = target(&kept);
+    draft["content"] = json!("Prefer SI units everywhere");
+    draft["category"] = json!("");
+    assert_eq!(apply(draft).await["category"], "");
+}

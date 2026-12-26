@@ -2615,7 +2615,8 @@ async function readNotesList(current) {
   for (const note of result.notes) {
     const row = document.createElement('li');
     const label = (note.magic_mime === 'text/markdown' ? 'Markdown' : note.magic_mime === 'application/pdf' ? 'PDF' : 'Text') + ' · ' +
-      note.byte_len.toLocaleString() + ' bytes · ref ' + note.id.slice(0, 8);
+      note.byte_len.toLocaleString() + ' bytes · ref ' + note.id.slice(0, 8) +
+      (note.over_limit ? ' · over the current limit, not used in chat' : '');
     row.append(label, document.createElement('br'));
     const remove = document.createElement('button'), cancel = document.createElement('button');
     remove.type = cancel.type = 'button';
@@ -3994,7 +3995,13 @@ async function runSlash(line, webCommand) {
       case 'soul': {
         const sub = rest[0];
         if (sub === 'edit' || sub === 'propose') { await openSoulEditor(sub === 'propose'); break; }
-        if (sub === 'history') { const r = await api('/api/soul/document'); sys(r.versions ? table(r.versions.map(v => [v]), ['backup revision']) : 'Persona backups are listed for administrators only.'); break; }
+        if (sub === 'history') {
+          const r = await api('/api/soul/document');
+          if (!r.versions) { sys('Persona backups are listed for administrators only.'); break; }
+          sys(table(r.versions.map(v => [v]), ['backup revision']));
+          if ((r.pending_proposals || []).length) sys(table(r.pending_proposals.map(id => [id]), ['pending proposal: /soul review <id>']));
+          break;
+        }
         if (sub === 'review') {
           if (!rest[1]) { sys('usage: /soul review <id> — use the proposal id printed after Propose in the persona editor (/soul propose)'); break; }
           const r = await api('/api/soul/proposals/' + encodeURIComponent(rest[1]));

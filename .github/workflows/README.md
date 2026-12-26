@@ -12,7 +12,7 @@ Lint workflow edits with actionlint and zizmor. See [CI expectations](../../docs
 | [`docs-impact-repair.yml`](docs-impact-repair.yml) | Repair missing guide updates on same-repository maintainer PRs (`pull_request`, base-commit scripts). |
 | [`review-gate-request.yml`](review-gate-request.yml) | Unprivileged trigger for PRs (including forks and body edits), reviews and review comments. |
 | [`review-gate.yml`](review-gate.yml) | Trusted dispatcher; validates request-run identity or handles Codex summary comments, then calls the evaluator. |
-| [`review-gate-evaluate.yml`](review-gate-evaluate.yml) | Reusable advisory check: unresolved threads, running reviews and a PR body not edited since an operator's `@codex review` comment are neutral; evaluation errors fail. Re-run the dispatcher after resolving threads. |
+| [`review-gate-evaluate.yml`](review-gate-evaluate.yml) | Advisory check: unresolved threads, running or failed reviews on this head, and a PR body not edited since an operator's `@codex review` comment are neutral; evaluation errors fail. Re-run the dispatcher after resolving threads. |
 
 The [ruleset](../rulesets/main-protection.json) requires up-to-date squash PRs,
 `docs impact`, `required gate` and `check_otel`. Admins can bypass only through PRs. After merge, update `protect-main` and

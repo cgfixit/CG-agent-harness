@@ -559,6 +559,9 @@ pub struct Staged {
     pub file: String,
     pub chars: usize,
     pub sha256: String,
+    /// Which staging this is: the same log staged twice has one digest.
+    #[serde(skip)]
+    pub serial: u64,
     #[serde(skip)]
     pub block: String,
 }
@@ -580,6 +583,7 @@ pub struct DiagState {
     scanner: Scanner,
     last: std::sync::Mutex<std::collections::HashMap<String, DiagResult>>,
     staged: std::sync::Mutex<std::collections::HashMap<String, Staged>>,
+    stagings: std::sync::atomic::AtomicU64,
 }
 
 impl DiagState {
@@ -588,6 +592,7 @@ impl DiagState {
             config: DiagConfig::from_config(cfg)?,
             scanner: Scanner::from_config(cfg),
             last: Default::default(),
+            stagings: Default::default(),
             staged: Default::default(),
         })
     }
@@ -829,6 +834,7 @@ impl DiagState {
             file: last.file,
             chars: block.chars().count(),
             sha256: crate::common::sha256_hex(&block),
+            serial: self.stagings.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             block,
         };
         self.staged
@@ -861,8 +867,18 @@ impl DiagState {
         self.last.lock().unwrap_or_else(|p| p.into_inner()).remove(owner);
     }
 
-    /// The excerpt a turn may carry. A local chat turn consumes it (a turn in
-    /// another session drops it); the preview shows it without consuming;
+    /// Remove the staged excerpt a stored local turn carried. An excerpt staged
+    /// while that turn ran, or for another session, stays for its own turn.
+    pub fn consume(&self, owner: &str, serial: u64) {
+        let mut staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
+        if staged.get(owner).is_some_and(|s| s.serial == serial) {
+            staged.remove(owner);
+        }
+    }
+
+    /// The excerpt a turn may carry. A local chat turn gets it and then calls
+    /// [`Self::consume`], so a refused or failed turn keeps it for the retry (a
+    /// turn in another session drops it); the preview shows it;
     /// `/loop` never receives it; cloud chat and `/agent` refuse while one is
     /// staged rather than silently dropping it.
     pub fn for_turn(&self, owner: &str, session_id: &str, surface: Surface) -> Result<Option<Staged>> {
@@ -874,7 +890,12 @@ impl DiagState {
             )),
             Surface::CloudChat | Surface::Agent | Surface::Loop => Ok(None),
             Surface::Preview => Ok(staged.get(owner).filter(|s| s.session_id == session_id).cloned()),
-            Surface::LocalChat => Ok(staged.remove(owner).filter(|s| s.session_id == session_id)),
+            Surface::LocalChat => {
+                if staged.get(owner).is_some_and(|s| s.session_id != session_id) {
+                    staged.remove(owner);
+                }
+                Ok(staged.get(owner).cloned())
+            }
         }
     }
 }
@@ -914,7 +935,16 @@ mod tests {
         assert!(state.for_turn("owner", "s2", Surface::Preview).unwrap().is_none());
         let shown = state.for_turn("owner", "s1", Surface::Preview).unwrap().unwrap();
         assert!(shown.block.starts_with(UNTRUSTED_HEADER));
-        assert!(state.for_turn("owner", "s1", Surface::LocalChat).unwrap().is_some());
+        let sent = state.for_turn("owner", "s1", Surface::LocalChat).unwrap().unwrap();
+        let retry = state.for_turn("owner", "s1", Surface::LocalChat).unwrap().unwrap();
+        assert_eq!(sent.sha256, retry.sha256, "a turn that was not stored leaves it staged");
+        state.consume("other", sent.serial);
+        // The same log staged again while that turn runs waits for its own turn.
+        let again = state.stage("owner", "s1").unwrap();
+        assert_eq!(again.sha256, sent.sha256);
+        state.consume("owner", sent.serial);
+        assert!(state.staged("owner").is_some());
+        state.consume("owner", again.serial);
         assert!(
             state.for_turn("owner", "s1", Surface::LocalChat).unwrap().is_none(),
             "consumed"

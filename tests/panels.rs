@@ -682,6 +682,10 @@ async fn web_tool_is_allowlist_only_ssrf_safe_and_bounded() {
         .with("api.rate_limit.max_requests", "1000")
         .with("web.max_rules", "32");
     opts.web_resolve = Some(("docs.example".to_string(), page));
+    // `.example` is reserved and must not hit real DNS. A synthetic DNS
+    // answer still goes through `validate_addresses`, so a granted hostname
+    // that pins to loopback is `WEB_SSRF_DENIED`, not `WEB_TIMEOUT`.
+    opts.dns_answers = vec![("host0.example".to_string(), "127.0.0.1:443".parse().unwrap())];
     let s = spawn_server(&model.base_url(), opts).await;
     let host_port = format!("docs.example:{}", page.port());
     // Enabled on a fresh home, but no URL can be fetched without a grant.
@@ -846,15 +850,12 @@ async fn web_tool_is_allowlist_only_ssrf_safe_and_bounded() {
         .await;
     assert_eq!(status, 400);
     assert_eq!(code(&body), "WEB_ALLOWLIST_FULL");
-    // Real DNS path: a public hostname that resolves to loopback is refused.
+    // Synthetic DNS: a granted hostname that pins to loopback is refused.
     let (status, body) = s
         .post_json("/api/web/fetch", json!({"url": "https://host0.example/"}))
         .await;
-    assert!(status == 502 || status == 400, "{body}");
-    assert!(
-        matches!(code(&body).as_str(), "WEB_DNS" | "WEB_SSRF_DENIED" | "WEB_FETCH_FAILED"),
-        "{body}"
-    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(code(&body), "WEB_SSRF_DENIED", "{body}");
 }
 
 // ---------------------------------------------------------------- views
@@ -1754,6 +1755,24 @@ async fn opening_the_block_list_needs_confirm_and_a_refusal_changes_nothing() {
         assert_eq!(reply["mode"], body["mode"], "{reply}");
     }
     assert_eq!(s.audit_log().matches("\"web.policy_mode\"").count(), 2);
+
+    // Even when a pending legacy .env key makes the trailing status() fail,
+    // a saved policy mutation still records its audit event.
+    let env_path = s.state.home.env_path();
+    std::fs::write(&env_path, "SERPAPI_API_KEY=\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&env_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let _ = s
+        .post_json("/api/web/mode", json!({"mode": "denylist", "confirm": true}))
+        .await;
+    assert_eq!(s.audit_log().matches("\"web.policy_mode\"").count(), 3);
+    let _ = s
+        .post_json("/api/web/allow", json!({"url": "https://audited.example/*"}))
+        .await;
+    assert!(s.audit_log().contains("\"web.policy_rules\""));
 }
 
 /// A browser that disconnects drops the handler where it waits, but the save it
