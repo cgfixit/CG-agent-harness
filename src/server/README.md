@@ -11,7 +11,7 @@ The loopback HTTP/HTTPS console. [`guards.rs`](guards.rs),
 - [`agent_schedules.rs`](agent_schedules.rs): persisted recurring schedules, at-most-once per occurrence, through `prepare_run`.
 - [`attachment_index.rs`](attachment_index.rs): query-ranked passage fence over owner-verified attachments.
 - [`attachments.rs`](attachments.rs): chat upload `AttachmentStore`: cap-std jail, UUID blobs, multipart parse.
-- [`chat_web.rs`](chat_web.rs): chat `web_search`/`web_fetch` loop; [evidence](chat_web/evidence.rs) retains bounded goal references.
+- [`chat_web.rs`](chat_web.rs): chat `web_search`/`web_fetch` loop; [evidence](chat_web/evidence.rs) retains references, [replay](chat_web/replay.rs) ends repeats.
 - [`client.rs`](client.rs): `account`/`web` portal clients; `tls` inspects or renews home-owned certificates.
 - [`compaction.rs`](compaction.rs): prompt-window estimation, reply reservation, web budgets, summary compaction.
 - [`config_reload.rs`](config_reload.rs): hot reload of the `RELOADABLE` allowlist into `RuntimeLimits`; SIGHUP installer.
@@ -66,7 +66,7 @@ The loopback HTTP/HTTPS console. [`guards.rs`](guards.rs),
 - [`web_ledger.rs`](web_ledger.rs): per-session web read ledger: targets and counts, no page text, never prompted.
 - [`web_policy.rs`](web_policy.rs): URL allow and deny rules, canonical URL and public-IP checks.
 - [`web_research.rs`](web_research.rs): bounded research controller: planned queries, cited evidence, no authority.
-- [`web_search.rs`](web_search.rs): `WebTool` fetch and search: policy reload, pinned DNS, bounded HTML extraction.
+- [`web_search.rs`](web_search.rs): `WebTool` fetch and search: policy, pinned DNS, extraction, [charsets](web_charset.rs).
 - [`routes/`](routes/README.md): router assembly and HTTP handlers grouped by surface.
 
 Three stores share the word "memory": pinned notes (`memory_notes.rs`), the
