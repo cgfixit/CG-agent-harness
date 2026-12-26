@@ -385,21 +385,54 @@ fn api_listing(query: &str, body: &[u8], limit: usize) -> Result<(Vec<SearchResu
     Ok((rows, listing_extras(query, &value)))
 }
 
+/// One `site:` or `-site:` word as (excluded, host, path). `None` leaves the
+/// word to the provider: a constraint that cannot be read must not drop rows. A leading dot (`site:.gov`, `site:*.gov`) names a whole suffix, and a
+/// path counts up to its first wildcard.
+fn site_constraint(word: &str) -> Option<(bool, String, String)> {
+    let word = word.trim_start_matches('(');
+    let (excluded, word) = (word.starts_with('-'), word.trim_start_matches('-'));
+    let raw = word
+        .split_at_checked(5)
+        .filter(|(name, _)| name.eq_ignore_ascii_case("site:"))?
+        .1
+        .trim_end_matches([')', ',', ';', '.', '"', '\''])
+        .trim_start_matches(['"', '\'']);
+    let raw = match raw.split_once("://") {
+        Some((scheme, rest)) if ["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) => rest,
+        _ => raw,
+    };
+    let bare = raw.trim_start_matches("*").trim_start_matches('.');
+    let url = url::Url::parse(&format!("https://{bare}")).ok()?;
+    let host = url.host_str()?;
+    let readable = host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    if !readable || (!host.contains('.') && bare == raw) {
+        return None;
+    }
+    let path = url.path().split('*').next().unwrap_or("/");
+    Some((excluded, host.to_string(), path.to_string()))
+}
+
 /// Provider `site:` echoes are hints; enforce recognizable host/path constraints locally.
 fn filter_sites(query: &str, value: &mut Value) {
-    let constraints: Vec<_> = query
-        .split_whitespace()
-        .filter_map(|word| {
-            let (excluded, word) = (word.starts_with('-'), word.trim_start_matches('-'));
-            let raw = word.strip_prefix("site:")?.trim_matches(['\"', '\'']);
-            let raw = raw
-                .strip_prefix("https://")
-                .or_else(|| raw.strip_prefix("http://"))
-                .unwrap_or(raw);
-            let url = canonical_url(&format!("https://{raw}")).ok()?;
-            Some((excluded, url))
-        })
-        .collect();
+    // A negated group negates words this reads one by one: leave it to the provider.
+    let negated_sites = |group: &str| {
+        group
+            .split(')')
+            .next()
+            .is_some_and(|words| words.to_ascii_lowercase().contains("site:"))
+    };
+    if query.split("-(").skip(1).any(negated_sites) {
+        return;
+    }
+    let mut constraints: Vec<_> = query.split_whitespace().filter_map(site_constraint).collect();
+    // One site this cannot read (`site:.gov OR site:edu`) opens the whole choice.
+    let unread = query.split_whitespace().any(|word| {
+        let word = word.trim_start_matches('(').to_ascii_lowercase();
+        word.starts_with("site:") && site_constraint(&word).is_none()
+    });
+    constraints.retain(|(excluded, ..)| *excluded || !unread);
     if constraints.is_empty() {
         return;
     }
@@ -409,14 +442,17 @@ fn filter_sites(query: &str, value: &mut Value) {
             let Some(url) = row["url"].as_str().and_then(|s| url::Url::parse(s).ok()) else {
                 return false;
             };
-            let matches = |site: &url::Url| {
+            let matches = |wanted: &str, path: &str| {
                 let host = url.host_str().unwrap_or("");
-                let wanted = site.host_str().unwrap_or("");
-                (host == wanted || host.ends_with(&format!(".{wanted}"))) && url.path().starts_with(site.path())
+                (host == wanted || host.ends_with(&format!(".{wanted}"))) && url.path().starts_with(path)
             };
-            !constraints.iter().any(|(excluded, site)| *excluded && matches(site))
-                && (!constraints.iter().any(|(excluded, _)| !excluded)
-                    || constraints.iter().any(|(excluded, site)| !excluded && matches(site)))
+            !constraints
+                .iter()
+                .any(|(excluded, host, path)| *excluded && matches(host, path))
+                && (constraints.iter().all(|(excluded, ..)| *excluded)
+                    || constraints
+                        .iter()
+                        .any(|(excluded, host, path)| !excluded && matches(host, path)))
         });
         let removed = before - rows.len();
         for (index, row) in rows.iter_mut().enumerate() {
@@ -1275,6 +1311,57 @@ mod tests {
         assert_eq!(value["filtered_results"], 2);
         filter_sites("manual site:other.test", &mut value);
         assert!(value["results"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn site_filters_read_suffixes_groups_and_punctuation_and_leave_the_rest_to_the_provider() {
+        let kept = |query: &str| {
+            let mut value = json!({"results":[
+                {"url":"https://www.gao.gov/reports"},
+                {"url":"https://old.reddit.com/r/rust"},
+                {"url":"https://stackoverflow.com/q/1"},
+                {"url":"https://notreddit.com/"},
+            ]});
+            filter_sites(query, &mut value);
+            value["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    url::Url::parse(row["url"].as_str().unwrap())
+                        .unwrap()
+                        .host_str()
+                        .unwrap()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        let all = ["www.gao.gov", "old.reddit.com", "stackoverflow.com", "notreddit.com"];
+        for query in [
+            "budget site:.gov",
+            "budget site:*.gov",
+            "budget site:gao.gov, please",
+            "budget Site:HTTPS://GAO.gov",
+        ] {
+            assert_eq!(kept(query), all[..1], "{query}");
+        }
+        assert_eq!(kept("rust -site:.gov"), all[1..]);
+        assert_eq!(kept("rust (site:reddit.com OR site:stackoverflow.com)"), all[1..3]);
+        assert_eq!(kept("rust (-site:reddit.com)"), [all[0], all[2], all[3]]);
+        assert_eq!(kept("ask site:reddit.com."), all[1..2]);
+        // A path wildcard, and a negated group that is not about sites.
+        assert_eq!(kept("ask site:reddit.com/r/*"), all[1..2]);
+        assert_eq!(kept("rust -(beginner guide) site:reddit.com"), all[1..2]);
+        // Not readable word by word: the provider's own answer stands.
+        for query in [
+            "rust site:(reddit.com OR gao.gov)",
+            "rust -(site:reddit.com OR site:gao.gov)",
+            "rust site:reddit",
+            "rust site:",
+            "rust (site:.gov OR site:edu)",
+        ] {
+            assert_eq!(kept(query), all, "{query}");
+        }
     }
 
     fn public_results(body: &str, limit: usize) -> Result<Vec<SearchResult>> {

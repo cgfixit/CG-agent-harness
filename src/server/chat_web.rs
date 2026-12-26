@@ -17,6 +17,7 @@ use crate::server::tool_inventory::names_from_definitions;
 
 pub(crate) mod evidence;
 mod fetch_retry;
+mod replay;
 mod revision_answer;
 pub(crate) mod revision_budget;
 
@@ -250,6 +251,25 @@ fn tool_args_record(name: &str, args: &str) -> Value {
             .unwrap_or(Value::Null),
         _ => Value::Null,
     }
+}
+
+/// What a call asks for, so a replay is recognised however the model spells it.
+/// `refresh` is left out: the page text a read returns joins the key instead,
+/// because a chat turn reads fresh unless told otherwise.
+fn ask_key(name: &str, args: &str) -> String {
+    match name {
+        "web_search" => serde_json::from_str::<SearchArgs>(args)
+            .map(|a| json!([name, a.query.to_lowercase(), a.count]).to_string())
+            .ok(),
+        "web_fetch" => serde_json::from_str::<FetchArgs>(args)
+            .map(|a| {
+                let url = super::web_policy::canonical_url(&a.url).map_or(a.url, |url| url.to_string());
+                json!([name, url, a.query]).to_string()
+            })
+            .ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| json!([name, args]).to_string())
 }
 
 /// Whether a `web_fetch` reads the origin, and whether an explicit `refresh: true`
@@ -1226,6 +1246,7 @@ async fn run_inner(
     let mut answer_now_sent = false;
     let mut passage_rounds = 0usize;
     let mut overflow_notice_sent = false;
+    let mut replays = replay::Replays::default();
     // One round past the tool-call ceiling: the single ANSWER_NOW retry, which
     // offers no tools and so cannot spend a call.
     for turn in 0..=web.limits.chat_tool_calls + 1 {
@@ -1834,6 +1855,7 @@ async fn run_inner(
                 "refused":calls.len() - affordable,"loop_turn":loop_turn}));
         }
         let batch_start = events.len();
+        replays.begin_round();
         let mut new_ranges = 0usize;
         let mut batch_ok = 0usize;
         let mut delivered_in_batch = false;
@@ -1939,6 +1961,8 @@ async fn run_inner(
                 (name, args, None)
             };
             let argv = tool_argv(name, args);
+            let ask = ask_key(name, args);
+            let (ranges_before, searches_before) = (new_ranges, searches.len());
             // The URL or query as asked, for the session's web ledger (`web_ledger`).
             let mut target = argv.first().cloned().unwrap_or_default();
             let mut call_args = tool_args_record(name, args);
@@ -2266,6 +2290,11 @@ async fn run_inner(
                     json!({"error":failure.code,"message":message,"notice":notice})
                 }
             };
+            let page = result["content_hash"].as_str().unwrap_or("");
+            replays.record(
+                format!("{ask}{page}"),
+                new_ranges > ranges_before || searches.len() > searches_before,
+            );
             if result.get("error").is_none() {
                 // Provider listings (SerpAPI, Tavily) are not URL evidence.
                 if !matches!(result["provider"].as_str(), Some("google-serpapi" | "tavily")) {
@@ -2332,6 +2361,17 @@ async fn run_inner(
                     "message":"The completed batch repeated earlier passages. Answering without further tools."}));
                 tools_withheld = true;
             }
+        }
+        if !tools_withheld && replays.round_is_stale() {
+            // Without GOAL_DONE nothing above ends a replay, in chat or a loop:
+            // the model kept paying a full prompt per round until the allowance
+            // was spent. The next round answers from what the turn holds.
+            tools_withheld = true;
+            state.audit.log(
+                json!({"event":"web_replay_stop","calls":calls.len(),"used_calls":used_calls,"loop_turn":loop_turn}),
+            );
+            events.push(json!({"tool":"web","ok":true,"code":"WEB_TOOLS_WITHHELD",
+                "message":"The model repeated the same web calls and nothing new came back. Answering without further tools."}));
         }
         if batch_ok == 0 && !fetch_retries.as_ref().is_some_and(|r| r.offered_in(turn)) {
             // Every call in this batch failed and no shortened retry was offered. Each failure is already that

@@ -3,7 +3,7 @@
 [Backend](../Cargo.toml) and [desktop](../desktop/Cargo.toml) keep separate
 locks, deny policies and Rust pins (1.89, 1.90). CI and packaging use
 `--locked`. `browser/package-lock.json` pins Playwright for installed Google
-Chrome; a daily workflow runs `npm audit` on it. Review a Dependabot
+Chrome; a daily workflow runs `npm audit` on it. Review a
 Playwright bump on its branch with
 [`playwright-pin-bump.py`](../scripts/playwright-pin-bump.py); `--apply`
 moves the verified pin and [browser use](Browser-Use.md) version.
@@ -15,8 +15,8 @@ moves the verified pin and [browser use](Browser-Use.md) version.
   provider upgrades apart from version refreshes.
 - `rmcp` is exactly pinned at 3.9.0, desktop Tauri at 2.12.7; desktop
   `tauri-utils` 2.10.4 uses ICU for `urlpattern`. Keep `cargo tree` free of
-  Git sources and retired `unic-*` crates. Linux-only GTK3 crates `glib` and
-  `proc-macro-error` are absent from both Apple target graphs; keep desktop
+  Git sources and retired `unic-*` crates. Linux-only GTK3 `glib` and
+  `proc-macro-error` are absent from both Apple graphs; keep desktop
   deny ignores empty. Revisit on Linux desktop, a Tauri GTK migration
   or by 2027-02-15
   ([#782](https://github.com/cgfixit/CG-agent-harness/issues/782)).
@@ -28,7 +28,7 @@ moves the verified pin and [browser use](Browser-Use.md) version.
   features off) are intentional. TLS roots follow
   [trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries). The
   locked AWS-LC build needs a C compiler. The DOCX reader uses ZIP deflate
-  and namespace-aware XML. Review feature changes with their call sites.
+  and namespace-aware XML; `encoding_rs` decodes pages. Review feature changes with their call sites.
 - Both policies ban telemetry SDKs; duplicate versions warn.
 
 ## Check and synchronize

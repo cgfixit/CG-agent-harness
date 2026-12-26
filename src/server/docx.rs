@@ -11,6 +11,7 @@ use crate::common::errors::{HarnessError, Result};
 pub const MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"; // DevSkim: ignore DS137138 because this is an XML namespace identifier, never a network request.
 const WORD_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main"; // DevSkim: ignore DS137138 because this is an XML namespace identifier, never a network request.
+const COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006"; // DevSkim: ignore DS137138 because this is an XML namespace identifier, never a network request.
 const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types"; // DevSkim: ignore DS137138 because this is an XML namespace identifier, never a network request.
 const DOCUMENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 // Fixed hostile-input ceilings, not promises to support every Word document.
@@ -151,15 +152,20 @@ fn parse_xml(bytes: &[u8], deadline: Instant, types: bool) -> Result<String> {
     let mut roots = 0usize;
     let mut declared = false;
     let mut in_text = false;
-    let mut run_depth = None;
-    let mut hidden = false;
-    let mut deleted = None;
+    // Open runs as (depth, hidden): a text box nests a whole paragraph in one.
+    let mut runs: Vec<(usize, bool)> = Vec::new();
+    // Open `mc:AlternateContent` elements as (depth, output length at the start).
+    let mut alternates: Vec<(usize, usize)> = Vec::new();
+    // The outermost element whose text is not current document text.
+    let mut skipped = None;
     let mut out = String::new();
     loop {
         check_time(deadline)?;
         let (ns, event) = reader.read_resolved_event().map_err(|_| invalid("invalid DOCX XML"))?;
         let word = matches!(&ns, ResolveResult::Bound(n) if n.as_ref() == WORD || n.as_ref() == WORD_STRICT);
         let content_type = matches!(&ns, ResolveResult::Bound(n) if n.as_ref() == TYPES);
+        let compatibility = matches!(&ns, ResolveResult::Bound(n) if n.as_ref() == COMPATIBILITY);
+        let readable = skipped.is_none() && runs.last().is_some_and(|(_, hidden)| !hidden);
         match event {
             Event::Start(tag) => {
                 depth += 1;
@@ -198,14 +204,25 @@ fn parse_xml(bytes: &[u8], deadline: Instant, types: bool) -> Result<String> {
                         declared = true;
                     }
                 }
+                if compatibility && name == "AlternateContent" {
+                    alternates.push((depth, out.len()));
+                }
+                // Word writes a text box twice, as a Choice and its Fallback, but an
+                // emoji's text only in the Fallback: read that when the Choice had none.
+                if compatibility && name == "Fallback" && skipped.is_none() {
+                    let repeated = alternates
+                        .last()
+                        .is_some_and(|(_, start)| !out[*start..].trim().is_empty());
+                    skipped = repeated.then_some(depth);
+                }
                 if !types && word {
                     match name {
-                        "del" if deleted.is_none() => deleted = Some(depth),
-                        "r" => {
-                            run_depth = Some(depth);
-                            hidden = false;
-                        }
-                        "vanish" | "webHidden" if run_depth.is_some() => {
+                        // A tracked move keeps its text at the old place too.
+                        "del" | "moveFrom" if skipped.is_none() => skipped = Some(depth),
+                        "r" => runs.push((depth, runs.last().is_some_and(|(_, hidden)| *hidden))),
+                        // Only the run's own properties (r > rPr > vanish): not a paragraph
+                        // mark in its text box, not formatting a tracked change replaced.
+                        "vanish" | "webHidden" if runs.last().is_some_and(|(at, _)| at + 2 == depth) => {
                             let mut property_hidden = true;
                             for a in tag.attributes() {
                                 let a = a.map_err(|_| invalid("invalid DOCX visibility attribute"))?;
@@ -216,11 +233,16 @@ fn parse_xml(bytes: &[u8], deadline: Instant, types: bool) -> Result<String> {
                                     property_hidden = !matches!(v.as_ref(), "0" | "false" | "off");
                                 }
                             }
-                            hidden |= property_hidden;
+                            if let Some((_, hidden)) = runs.last_mut() {
+                                *hidden |= property_hidden;
+                            }
                         }
-                        "t" if run_depth.is_some() && deleted.is_none() && !hidden => in_text = true,
-                        "tab" if run_depth.is_some() && deleted.is_none() && !hidden => out.push('\t'),
-                        "br" | "cr" if run_depth.is_some() && deleted.is_none() && !hidden => out.push('\n'),
+                        "t" if readable => in_text = true,
+                        "tab" if readable => out.push('\t'),
+                        "br" | "cr" if readable => out.push('\n'),
+                        "noBreakHyphen" if readable => out.push('-'),
+                        // A text box is anchored inside a run, not part of its sentence.
+                        "txbxContent" if readable && !out.is_empty() && !out.ends_with('\n') => out.push('\n'),
                         _ => {}
                     }
                 }
@@ -233,17 +255,19 @@ fn parse_xml(bytes: &[u8], deadline: Instant, types: bool) -> Result<String> {
                     if tag.local_name().as_ref() == "t" {
                         in_text = false;
                     }
-                    if tag.local_name().as_ref() == "p" && deleted.is_none() {
+                    if tag.local_name().as_ref() == "p" && skipped.is_none() {
                         out.push('\n');
                     }
                 }
-                if run_depth == Some(depth) {
-                    run_depth = None;
-                    hidden = false;
+                if runs.last().is_some_and(|(at, _)| *at == depth) {
+                    runs.pop();
                     in_text = false;
                 }
-                if deleted == Some(depth) {
-                    deleted = None;
+                if alternates.last().is_some_and(|(at, _)| *at == depth) {
+                    alternates.pop();
+                }
+                if skipped == Some(depth) {
+                    skipped = None;
                 }
                 depth -= 1;
             }
@@ -346,6 +370,71 @@ mod tests {
         assert_eq!(
             cursor.seek(SeekFrom::Start(0)).unwrap_err().kind(),
             std::io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn text_boxes_moves_and_hyphens_read_as_word_shows_them() {
+        let read = |body: &str| {
+            let xml = doc(body).replacen(
+                "<w:document ",
+                &format!("<w:document xmlns:mc=\"{COMPATIBILITY}\" xmlns:v=\"urn:v\" "),
+                1,
+            );
+            extract(&package(&xml, None)).unwrap()
+        };
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        // A text box is saved as a Choice and again as its Fallback, inside a run
+        // whose own text goes on afterwards.
+        let shape = |text: &str| format!("<w:txbxContent><w:p>{}</w:p></w:txbxContent>", run(text));
+        let boxed = format!(
+            "<mc:AlternateContent><mc:Choice Requires=\"wps\">{}</mc:Choice><mc:Fallback><v:textbox>{}</v:textbox></mc:Fallback></mc:AlternateContent>",
+            shape("BOX 42"),
+            shape("BOX 42")
+        );
+        assert_eq!(
+            read(&format!(
+                "<w:p><w:r><w:t>before</w:t>{boxed}<w:t>after</w:t></w:r></w:p>"
+            )),
+            "before\nBOX 42\nafter\n"
+        );
+        // A hidden run hides the text box anchored in it, and only itself.
+        assert_eq!(
+            read(&format!(
+                "<w:p><w:r><w:rPr><w:vanish/></w:rPr>{boxed}<w:t>HIDDEN</w:t></w:r>{}</w:p>",
+                run("shown")
+            ))
+            .trim(),
+            "shown"
+        );
+        // Neither a text box's hidden paragraph mark nor the formatting a tracked
+        // change replaced hides the run around it.
+        let mark = "<mc:AlternateContent><mc:Choice Requires=\"wps\"><w:txbxContent><w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr></w:p></w:txbxContent></mc:Choice></mc:AlternateContent>";
+        let replaced = "<w:rPr><w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr>";
+        for inner in [mark, replaced] {
+            assert_eq!(
+                read(&format!("<w:p><w:r>{inner}<w:t>kept</w:t></w:r></w:p>")).trim(),
+                "kept"
+            );
+        }
+        // An emoji's text is only in the Fallback.
+        let emoji = "<mc:AlternateContent><mc:Choice Requires=\"w16se\"/><mc:Fallback><w:t>\u{1f60a}</w:t></mc:Fallback></mc:AlternateContent>";
+        assert_eq!(
+            read(&format!("<w:p><w:r><w:t>ok </w:t>{emoji}</w:r>{}</w:p>", run("!"))),
+            "ok \u{1f60a}!\n"
+        );
+        assert_eq!(
+            read(&format!(
+                "<w:p><w:moveFrom>{}</w:moveFrom>{}</w:p><w:p><w:moveTo>{}</w:moveTo></w:p>",
+                run("MOVED"),
+                run("stays"),
+                run("MOVED")
+            )),
+            "stays\nMOVED\n"
+        );
+        assert_eq!(
+            read("<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>1234</w:t></w:r></w:p>"),
+            "555-1234\n"
         );
     }
 
