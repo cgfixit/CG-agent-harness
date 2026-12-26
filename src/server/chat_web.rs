@@ -978,6 +978,9 @@ async fn run_inner(
     } else {
         user_message
     };
+    let position_report = (!loop_turn)
+        .then(|| evidence::PositionReport::requested(question))
+        .flatten();
     let comparison = (run_id.is_some() && web.limits.typed_selection)
         .then(|| evidence::Comparison::for_goal(question))
         .flatten();
@@ -1481,7 +1484,9 @@ async fn run_inner(
                     temperature,
                     available,
                     output
-                        .filter(|_| !loop_turn || available.is_empty() && passages.is_empty())
+                        .filter(|_| {
+                            position_report.is_none() && (!loop_turn || available.is_empty() && passages.is_empty())
+                        })
                         .map(|sender| crate::llm::openai_stream::Output {
                             sender,
                             validate: &validate,
@@ -1606,6 +1611,17 @@ async fn run_inner(
                     },
                     |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
                 );
+            }
+            // Keep the model's completion and usage, but never publish its
+            // guesses for a requested position. Empty replies still retry.
+            if !reply.body_text.trim().is_empty() {
+                if let Some(report) = &position_report {
+                    if !passages.is_empty() {
+                        reply.body_text = report.render(&passages).unwrap_or_else(|| {
+                            "I cannot verify the requested positions against a single consistent listing.".into()
+                        });
+                    }
+                }
             }
             // A completed list can omit IDs that the model actually received.
             // Keep its completion decision and render only verified positions.
