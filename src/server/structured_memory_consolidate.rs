@@ -345,6 +345,9 @@ pub async fn run_manual(state: &Arc<AppState>, owner: &str, episode_ids: &[Strin
     let (episodes, claimed) = on_store(state, move |store| {
         let episodes = store.episodes_for_ids(&claim_owner, &ids)?;
         let claimed = store.begin_consolidation_run(&claim_owner, &ids, SUMMARIZER_VERSION)?;
+        // A summary edited between the two calls was not yet part of this run:
+        // read under the claim, which every later edit reopens.
+        let episodes = store.episodes_for_ids(&claim_owner, &ids).unwrap_or(episodes);
         Ok((episodes, claimed))
     })
     .await?;

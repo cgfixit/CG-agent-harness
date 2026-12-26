@@ -46,9 +46,22 @@ pub fn parse_proc_net_arp(text: &str) -> Vec<NeighborRecord> {
         let Ok(address) = address.parse::<Ipv4Addr>() else {
             continue;
         };
+        // Linux `/proc/net/arp` leaves unanswered probes with flags `0x0` (no ATF_COM bit `0x2`)
+        // and an all-zero hardware address. Skip incomplete entries so absent hosts are not listed.
+        let Some(flags) = cols[2]
+            .strip_prefix("0x")
+            .or_else(|| cols[2].strip_prefix("0X"))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        else {
+            continue;
+        };
+        if (flags & 0x2) == 0 {
+            continue;
+        }
+        let mac = normalize_mac(cols[3]).filter(|m| m != "00:00:00:00:00:00");
         rows.push(NeighborRecord {
             address,
-            mac: normalize_mac(cols[3]),
+            mac,
             interface: cols[5].to_string(),
             hostname: None,
         });
@@ -212,6 +225,20 @@ fn parse_bsd_route_line(line: &str) -> Option<RouteRecord> {
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "macos"))]
+fn parse_bsd_ipv4(text: &str) -> Option<(Ipv4Addr, u8)> {
+    let parts: Vec<&str> = text.split('.').collect();
+    if !(1..=4).contains(&parts.len()) {
+        return None;
+    }
+    let mut octets = [0u8; 4];
+    for (index, part) in parts.iter().enumerate() {
+        octets[index] = strict_u8(part)?;
+    }
+    let prefix = u8::try_from(parts.len() * 8).ok()?;
+    Some((Ipv4Addr::from(octets), prefix))
+}
+
+#[cfg(any(test, feature = "test-support", target_os = "macos"))]
 fn parse_bsd_destination(dest: &str) -> Option<Option<(Ipv4Addr, u8)>> {
     if dest == "default" {
         return Some(None);
@@ -220,23 +247,12 @@ fn parse_bsd_destination(dest: &str) -> Option<Option<(Ipv4Addr, u8)>> {
         return None;
     }
     if let Some((addr, prefix)) = dest.split_once('/') {
-        let addr: Ipv4Addr = addr.parse().ok()?;
+        let (addr, _) = parse_bsd_ipv4(addr)?;
         let prefix = parse_prefix(prefix)?;
         return Some(Some((network_address(addr, prefix), prefix)));
     }
-    if let Ok(addr) = dest.parse::<Ipv4Addr>() {
-        return Some(Some((addr, 32)));
-    }
-    let parts: Vec<&str> = dest.split('.').collect();
-    if !(1..4).contains(&parts.len()) {
-        return None;
-    }
-    let mut octets = [0u8; 4];
-    for (index, part) in parts.iter().enumerate() {
-        octets[index] = strict_u8(part)?;
-    }
-    let prefix = u8::try_from(parts.len() * 8).ok()?;
-    Some(Some((Ipv4Addr::from(octets), prefix)))
+    let (addr, prefix) = parse_bsd_ipv4(dest)?;
+    Some(Some((addr, prefix)))
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "macos"))]
@@ -322,15 +338,19 @@ mod tests {
         let text = "\
 IP address       HW type     Flags       HW address            Mask     Device
 192.168.1.10     0x1         0x2         AA:BB:CC:DD:EE:FF     *        eth0
+192.168.1.99     0x1         0x0         00:00:00:00:00:00     *        eth0
 8.8.8.8          0x1         0x2         11:22:33:44:55:66     *        eth0
+192.168.1.55     0x1         0x6         00:00:00:00:00:00     *        eth0
 fe80::1          0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 not-an-ip        0x1         0x2         aa:bb:cc:dd:ee:ff     *        eth0
 ";
         let rows = parse_proc_net_arp(text);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].address, Ipv4Addr::new(192, 168, 1, 10));
         assert_eq!(rows[0].mac.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
         assert_eq!(rows[1].address, Ipv4Addr::new(8, 8, 8, 8));
+        assert_eq!(rows[2].address, Ipv4Addr::new(192, 168, 1, 55));
+        assert_eq!(rows[2].mac, None);
         assert!(rows.iter().all(|row| row.hostname.is_none()));
     }
 
@@ -401,17 +421,26 @@ Internet:
 Destination        Gateway            Flags        Netif Expire
 default            192.168.4.1        UGSc           en0
 192.168.4          link#14            UCS            en0
+192.168.4/22       link#14            UCS            en0
+10.0/16            link#15            UCS            en0
+127/8              127.0.0.1          UCS            lo0
 192.168.4.10       aa:bb:cc:dd:ee:ff  UHLW           en0
 fe80::%en0         fe80::1            UGc            en0
 ";
         let rows = parse_bsd_netstat(text);
-        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows.len(), 6, "{rows:?}");
         assert_eq!(rows[0].destination, None);
         assert_eq!(rows[0].gateway, Some(Ipv4Addr::new(192, 168, 4, 1)));
         assert_eq!(rows[1].destination, Some((Ipv4Addr::new(192, 168, 4, 0), 24)));
         assert_eq!(rows[1].gateway, None);
-        assert_eq!(rows[2].destination, Some((Ipv4Addr::new(192, 168, 4, 10), 32)));
+        assert_eq!(rows[2].destination, Some((Ipv4Addr::new(192, 168, 4, 0), 22)));
         assert_eq!(rows[2].gateway, None);
+        assert_eq!(rows[3].destination, Some((Ipv4Addr::new(10, 0, 0, 0), 16)));
+        assert_eq!(rows[3].gateway, None);
+        assert_eq!(rows[4].destination, Some((Ipv4Addr::new(127, 0, 0, 0), 8)));
+        assert_eq!(rows[4].gateway, Some(Ipv4Addr::new(127, 0, 0, 1)));
+        assert_eq!(rows[5].destination, Some((Ipv4Addr::new(192, 168, 4, 10), 32)));
+        assert_eq!(rows[5].gateway, None);
     }
 
     #[test]

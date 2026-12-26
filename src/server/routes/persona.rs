@@ -19,6 +19,9 @@ use crate::server::state::AppState;
 static EDIT_LOCK: Mutex<()> = Mutex::new(());
 const MAX_BYTES: usize = 256 * 1024;
 const MAX_RECORDS: usize = 32;
+/// Proposals within `MAX_RECORDS`. Every role that may propose shares them, so
+/// they never take the room an administrator's save needs for its backup.
+const MAX_PROPOSALS: usize = 16;
 const APPLY_MARKER: &str = "soul-pending-apply.json";
 fn error(code: &str, message: &str) -> ApiError {
     ApiError::bad_request(code, message)
@@ -74,6 +77,54 @@ fn records(state: &AppState) -> ApiResult<Dir> {
         return Err(error("SOUL_PATH", "History must be a real directory"));
     }
     home.open_dir("soul-history").map_err(|_| io_error())
+}
+/// The ids of the history files named `<id><suffix>`.
+fn record_ids(dir: &Dir, suffix: &str) -> ApiResult<Vec<String>> {
+    Ok(dir
+        .entries()
+        .map_err(|_| io_error())?
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(suffix))
+                .filter(|n| valid_id(n))
+                .map(str::to_string)
+        })
+        .collect())
+}
+fn status_of(dir: &Dir, id: &str) -> Option<String> {
+    let record: Value = serde_json::from_str(&read(dir, &format!("{id}.json")).ok()??).ok()?;
+    record["status"].as_str().map(str::to_string)
+}
+/// Whether the history has room for one more record. At a limit the oldest
+/// decided proposals go first: the audit log keeps each decision. A pending
+/// proposal, an interrupted one and a backup are never removed here.
+fn room_for_record(dir: &Dir, is_proposal: bool) -> ApiResult<bool> {
+    let mut total = dir.entries().map_err(|_| io_error())?.count();
+    let proposals = record_ids(dir, ".json")?;
+    let mut held = proposals.len();
+    let full = |total: usize, held: usize| total >= MAX_RECORDS || (is_proposal && held >= MAX_PROPOSALS);
+    if !full(total, held) {
+        return Ok(true);
+    }
+    let mut decided: Vec<_> = proposals
+        .into_iter()
+        .filter(|id| matches!(status_of(dir, id).as_deref(), Some("applied" | "rejected")))
+        .map(|id| format!("{id}.json"))
+        .filter_map(|name| Some((dir.symlink_metadata(&name).ok()?.modified().ok()?, name)))
+        .collect();
+    decided.sort();
+    for (_, name) in decided {
+        if !full(total, held) {
+            break;
+        }
+        dir.remove_file(&name).map_err(|_| io_error())?;
+        total -= 1;
+        held -= 1;
+    }
+    Ok(!full(total, held))
 }
 fn write(dir: &Dir, name: &str, content: &[u8]) -> ApiResult<()> {
     let temporary = format!(".soul-staged-{}", crate::common::random_hex(16));
@@ -187,10 +238,10 @@ fn save(state: &AppState, content: &str, expected: &str) -> ApiResult<String> {
                 return Err(error("SOUL_BACKUP", "Existing backup does not match its revision"));
             }
         } else {
-            if dir.entries().map_err(|_| io_error())?.count() >= MAX_RECORDS {
+            if !room_for_record(&dir, false)? {
                 return Err(error(
                     "SOUL_HISTORY_FULL",
-                    "History limit reached; archive old records before saving",
+                    "History limit reached; decide pending proposals or archive old backups before saving",
                 ));
             }
             write(&dir, &backup, old.as_bytes())?;
@@ -248,26 +299,17 @@ pub async fn document(
                 json!({"content":content,"revision":rev,"max_chars":max_chars(&state),"scope":scope}),
             ));
         }
-        let versions: Vec<String> = if home_dir(&state)?.symlink_metadata("soul-history").is_ok() {
-            records(&state)?
-                .entries()
-                .map_err(|_| io_error())?
-                .flatten()
-                .filter_map(|entry| {
-                    entry
-                        .file_name()
-                        .to_str()
-                        .and_then(|n| n.strip_suffix(".md"))
-                        .filter(|n| valid_id(n))
-                        .map(str::to_string)
-                })
-                .take(MAX_RECORDS)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let (mut versions, mut pending) = (Vec::new(), Vec::new());
+        if home_dir(&state)?.symlink_metadata("soul-history").is_ok() {
+            let dir = records(&state)?;
+            versions = record_ids(&dir, ".md")?;
+            versions.truncate(MAX_RECORDS);
+            pending = record_ids(&dir, ".json")?;
+            pending.retain(|id| status_of(&dir, id).as_deref() == Some("pending"));
+        }
         Ok(Json(
-            json!({"content":content,"revision":rev,"max_chars":max_chars(&state),"versions":versions,"scope":scope}),
+            json!({"content":content,"revision":rev,"max_chars":max_chars(&state),"versions":versions,
+                "pending_proposals":pending,"scope":scope}),
         ))
     })
     .await
@@ -627,8 +669,11 @@ pub async fn propose(
             return Err(error("SOUL_CHANGED", "Reload current persona before proposing"));
         }
         let dir = records(&state)?;
-        if dir.entries().map_err(|_| io_error())?.count() >= MAX_RECORDS {
-            return Err(error("SOUL_HISTORY_FULL", "History limit reached"));
+        if !room_for_record(&dir, true)? {
+            return Err(error(
+                "SOUL_HISTORY_FULL",
+                "Proposal limit reached; an administrator must apply or reject pending proposals first",
+            ));
         }
         let id = crate::common::random_hex(32);
         let proposal = json!({"id":id,"content":req.content,"base_revision":req.base_revision,"revision":sha256_hex(&req.content),"status":"pending","origin":"operator-submitted proposal; may contain model-authored text"});

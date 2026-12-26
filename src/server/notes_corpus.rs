@@ -96,6 +96,20 @@ pub struct NoteBlob {
     pub sha256: String,
     pub magic_mime: String,
     pub byte_len: u64,
+    /// Bytes of text the note yields, which `max_file_bytes` limits. Absent on
+    /// notes stored before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_len: Option<u64>,
+}
+
+impl NoteBlob {
+    /// Over a limit lowered since the upload, so [`NotesCorpus::verified_texts`]
+    /// leaves it out. An older PDF's text size is unknown and not reported.
+    fn over_limit(&self, limits: &NotesLimits) -> bool {
+        let pdf = self.magic_mime == pdf_text::MIME;
+        (pdf && self.byte_len > limits.max_pdf_bytes)
+            || self.text_len.or((!pdf).then_some(self.byte_len)) > Some(limits.max_file_bytes)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -135,14 +149,14 @@ impl NotesCorpus {
             );
         }
         let deadline = std::time::Instant::now() + PDF_EXTRACTION_BUDGET;
-        let classified: Vec<(&IncomingFile, &'static str)> = files
+        let classified: Vec<(&IncomingFile, &'static str, u64)> = files
             .iter()
             .enumerate()
             .map(|(index, f)| {
                 let at_file = |e: HarnessError| e.detail("file_index", index as u64);
                 let ext = allowed_ext(&f.filename).map_err(at_file)?;
-                classify_note(&f.data, &self.limits, ext == "pdf", deadline).map_err(at_file)?;
-                Ok((f, mime_for(ext)))
+                let text = classify_note(&f.data, &self.limits, ext == "pdf", deadline).map_err(at_file)?;
+                Ok((f, mime_for(ext), text.len() as u64))
             })
             .collect::<Result<_>>()?;
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -153,14 +167,14 @@ impl NotesCorpus {
                 .detail("limit", self.limits.max_files_per_owner as u64));
         }
         let used: u64 = manifest.notes.iter().map(|n| n.byte_len).sum();
-        let incoming: u64 = classified.iter().map(|(f, _)| f.data.len() as u64).sum();
+        let incoming: u64 = classified.iter().map(|(f, ..)| f.data.len() as u64).sum();
         if used.saturating_add(incoming) > self.limits.max_home_bytes {
             return Err(HarnessError::new("NOTES_QUOTA", "notes corpus byte quota reached")
                 .detail("limit_bytes", self.limits.max_home_bytes));
         }
         let mut stored = Vec::new();
         let mut written = Vec::new();
-        for (file, mime) in classified {
+        for (file, mime, text_len) in classified {
             let id = Uuid::new_v4().hyphenated().to_string();
             let blob = NoteBlob {
                 id: id.clone(),
@@ -168,6 +182,7 @@ impl NotesCorpus {
                 sha256: sha256_bytes_hex(&file.data),
                 magic_mime: mime.to_string(),
                 byte_len: file.data.len() as u64,
+                text_len: Some(text_len),
             };
             let rel = note_rel(&blob)?;
             if let Some(parent) = rel.parent() {
@@ -285,7 +300,8 @@ impl NotesCorpus {
 
     /// Bytes are read and digest-checked under the store lock; PDF extraction
     /// runs after it is released, so a slow PDF never blocks uploads, deletes
-    /// or other owners' prompts. A note deleted meanwhile is left out.
+    /// or other owners' prompts. A note deleted meanwhile, or over a limit
+    /// lowered since its upload, is left out.
     pub fn verified_texts(&self, owner: &str) -> Result<Vec<VerifiedAttachment>> {
         let snapshot = {
             let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -299,7 +315,13 @@ impl NotesCorpus {
         let mut out = Vec::with_capacity(snapshot.len());
         for (blob, bytes) in snapshot {
             let pdf = blob.magic_mime == pdf_text::MIME;
-            let text = classify_note(&bytes, &self.limits, pdf, deadline)?;
+            let text = match classify_note(&bytes, &self.limits, pdf, deadline) {
+                Ok(text) => text,
+                // Stored under a higher limit than today's: this note stays out
+                // of the prompt, and the owner's other notes and chat go on.
+                Err(e) if e.code == "NOTES_TOO_LARGE" => continue,
+                Err(e) => return Err(e),
+            };
             drop(bytes);
             let injection_hits = scanner.scan_normalized(&text).len();
             let (text, sentinels_removed) = neutralize_sentinels(&text);
@@ -476,7 +498,7 @@ fn write_in_jail(jail: &Dir, rel: &Path, data: &[u8]) -> Result<()> {
     })
 }
 
-pub fn list_json(notes: &[NoteBlob]) -> Value {
+pub fn list_json(notes: &[NoteBlob], limits: &NotesLimits) -> Value {
     json!({
         "count": notes.len(),
         "notes": notes.iter().map(|n| json!({
@@ -484,6 +506,7 @@ pub fn list_json(notes: &[NoteBlob]) -> Value {
             "magic_mime": n.magic_mime,
             "sha256_prefix": n.sha256.chars().take(12).collect::<String>(),
             "byte_len": n.byte_len,
+            "over_limit": n.over_limit(limits),
         })).collect::<Vec<_>>(),
     })
 }
@@ -588,6 +611,20 @@ mod tests {
         let err = store.store("alice", &[pdf(&data)]).unwrap_err();
         assert_eq!(err.code, "NOTES_TOO_LARGE");
         assert_eq!(err.details.get("extracted_text"), Some(&json!(true)));
+        // Stored earlier, its text is now over the limit though its file is not:
+        // left out of chat, and the listing says so.
+        let store = NotesCorpus::open(&dir.path().join("a"), tiny_text).unwrap();
+        assert!(store.verified_texts("alice").unwrap().is_empty());
+        let mut notes = store.list_for_owner("alice").unwrap();
+        assert_eq!(list_json(&notes, &tiny_text)["notes"][0]["over_limit"], true);
+        assert_eq!(list_json(&notes, &roomy)["notes"][0]["over_limit"], false);
+        assert_eq!(list_json(&notes, &tight_pdf)["notes"][0]["over_limit"], true);
+        notes[0].text_len = None;
+        assert_eq!(
+            list_json(&notes, &tiny_text)["notes"][0]["over_limit"],
+            false,
+            "unknown"
+        );
     }
 
     #[test]
@@ -932,6 +969,37 @@ mod tests {
         // Only absence is recoverable; altered bytes still fail verification.
         std::fs::write(dir.path().join(note_rel(&notes[1]).unwrap()), "tampered").unwrap();
         assert_eq!(store.verified_texts("alice").unwrap_err().code, "NOTES_NOT_FOUND");
+    }
+
+    #[test]
+    fn a_note_over_a_lowered_limit_leaves_the_rest_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NotesCorpus::open(dir.path(), limits()).unwrap();
+        let large = "large ".repeat(400);
+        store
+            .store("alice", &[file("big.md", &large), file("small.md", "surviving")])
+            .unwrap();
+        drop(store);
+        let lowered = NotesLimits {
+            max_file_bytes: 1024,
+            ..limits()
+        };
+        let store = NotesCorpus::open(dir.path(), lowered).unwrap();
+        let texts = store.verified_texts("alice").unwrap();
+        assert_eq!(texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["surviving"]);
+        assert!(store
+            .fence_for_query("alice", "surviving", 4000)
+            .unwrap()
+            .contains("surviving"));
+        assert_eq!(
+            store.list_for_owner("alice").unwrap().len(),
+            2,
+            "the owner still sees both"
+        );
+        drop(store);
+        // Nothing was deleted: the limit alone decides.
+        let store = NotesCorpus::open(dir.path(), limits()).unwrap();
+        assert_eq!(store.verified_texts("alice").unwrap().len(), 2);
     }
 
     #[test]

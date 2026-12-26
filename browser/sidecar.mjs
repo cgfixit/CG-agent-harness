@@ -606,6 +606,7 @@ async function adopt(opened) {
 
 // True while `keepPage` opens its own blank tab, which is not a page's popup.
 let openingOwnTab = false;
+const pendingLinkErrors = new WeakSet();
 
 function track(opened) {
   if (openingOwnTab) {
@@ -621,8 +622,13 @@ function track(opened) {
 // was the session's only tab, so every later action would fail on a closed
 // page. The session goes on from a blank tab: what the page showed is gone,
 // and the next navigate loads whatever the grants and holds allow, as before.
-async function keepPage() {
-  if (!context || !page || !page.isClosed()) return;
+async function keepPage(navigating) {
+  if (!context || !page) return;
+  // Only a new navigation needs a fresh tab if the refused document
+  // still hasn't committed. Keep the same browser context and grants.
+  const stalled = navigating && pendingLinkErrors.has(page.mainFrame());
+  if (!page.isClosed() && !stalled) return;
+  const previous = page;
   openingOwnTab = true;
   try {
     page = await context.newPage();
@@ -633,6 +639,7 @@ async function keepPage() {
   page.on("download", (download) => {
     download.cancel();
   });
+  if (!previous.isClosed()) await previous.close();
 }
 
 function digest(bytes) {
@@ -727,6 +734,7 @@ function writeKey(frameId, networkId) {
 // never answers the attach, so the op waiting on it gives up after
 // OP_TIMEOUT_MS; the attach may still finish later.
 async function trackNetwork(owner) {
+  owner.on("framenavigated", (frame) => pendingLinkErrors.delete(frame));
   await bounded(watchNetwork(owner), "page's CDP session").catch(() => {});
 }
 
@@ -1198,6 +1206,8 @@ function watchRedirect() {
     // Only that tab's pending main-frame commit can interrupt our next goto.
     async waitForErrorPage() {
       if (!refusedFrame || refusedFrame !== page.mainFrame() || refusedFrame.url().startsWith("chrome-error:")) return;
+      // The matching commit clears this even if it lands after the wait expires.
+      pendingLinkErrors.add(refusedFrame);
       await page.waitForEvent("framenavigated", {
         predicate: (frame) => frame === refusedFrame && frame.url().startsWith("chrome-error:"),
         timeout: 1000,
@@ -1306,7 +1316,7 @@ async function handle(message) {
   if (opening.size) await Promise.allSettled([...opening]);
   // A finish can collect rows even after the last page closed.
   if (message.op === "drain") return drain();
-  await keepPage();
+  await keepPage(message.op === "navigate");
   switch (message.op) {
     case "start":
       return start(message);

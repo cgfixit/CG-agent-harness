@@ -17,7 +17,16 @@ fn wrap_err(message: impl Into<String>) -> HarnessError {
 }
 
 const LINUX_OS_RO_DIRS: &[&str] = &[
-    "/usr", "/bin", "/lib", "/lib64", "/lib32", "/sbin", "/etc/ssl", "/etc/pki",
+    "/usr",
+    "/bin",
+    "/lib",
+    "/lib64",
+    "/lib32",
+    "/sbin",
+    "/etc/ssl",
+    "/etc/pki",
+    // Debian and Ubuntu link `cc` through here; `/usr/bin/cc` is not enough alone.
+    "/etc/alternatives",
 ];
 const LINUX_OS_RO_FILES: &[&str] = &[
     "/etc/passwd",
@@ -490,6 +499,28 @@ mod tests {
             !argv[..sep].iter().any(|a| a == "--new-session"),
             "bwrap must not split the child out of the killable process group"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_bwrap_argv_binds_alternatives_when_present() {
+        if !Path::new("/etc/alternatives").is_dir() {
+            return;
+        }
+        let candidate = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let argv = bwrap_argv(
+            Path::new("/usr/bin/bwrap"),
+            &["/bin/true".into()],
+            candidate.path(),
+            scratch.path(),
+            &[],
+        )
+        .expect("bwrap argv");
+        let bound = argv
+            .windows(3)
+            .any(|w| w[0] == "--ro-bind" && w[1] == "/etc/alternatives" && w[2] == "/etc/alternatives");
+        assert!(bound, "sandbox must follow Debian cc links: {argv:?}");
     }
 
     #[cfg(target_os = "macos")]

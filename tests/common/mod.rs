@@ -202,6 +202,8 @@ pub struct ServerOptions {
     pub public_search: Option<url::Url>,
     /// Test hook: more exact fixture hosts, beside `web_resolve`.
     pub resolve_extra: Vec<(String, SocketAddr)>,
+    /// Test hook: synthetic DNS answers that still pass `validate_addresses`.
+    pub dns_answers: Vec<(String, SocketAddr)>,
     /// Test hook: a fixture URL standing in for the fixed Tavily endpoint.
     pub tavily_search: Option<url::Url>,
     /// Test hook: the credential store the server uses. `None` gives a fresh
@@ -245,6 +247,7 @@ impl Default for ServerOptions {
             web_resolve: None,
             public_search: None,
             resolve_extra: Vec::new(),
+            dns_answers: Vec::new(),
             tavily_search: None,
             credential_store: None,
             os_credential_store: false,
@@ -358,6 +361,7 @@ pub async fn prepare_server(model_url: &str, opts: ServerOptions) -> PreparedSer
     app_opts.web_test_resolve = opts.web_resolve;
     app_opts.web_test_public_search = opts.public_search;
     app_opts.web_test_resolve_extra = opts.resolve_extra;
+    app_opts.web_test_dns = opts.dns_answers;
     app_opts.web_test_tavily_search = opts.tavily_search;
     assert!(
         !(opts.os_credential_store && opts.credential_store.is_some()),

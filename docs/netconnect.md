@@ -49,8 +49,9 @@ JSON to stdout, warnings and failures to stderr. Exit 0 completed, 2
 collector/OS failure, 3 invalid config, 4 disabled, refused or
 budget-truncated. `status` may succeed with empty scope and
 `active_tiers_refused: true`; `devices` reports `packets_sent: 0`. Linux
-reads proc tables and interfaces; macOS runs fixed-argv arp and netstat plus
-interface reads; other platforms report unsupported collectors. Scope
+reads proc tables (skipping `0x0` ARP) and interfaces; macOS runs fixed-argv
+arp and netstat (including shorthand CIDRs) plus interfaces; other OSes
+report unsupported. Scope
 filters every row. Labels are emitted as
 `{"value":"…","untrusted":true}`. Interface and route labels must start with
 an ASCII alphanumeric and use only alphanumerics, `_`, `.`, `:` or `-`;

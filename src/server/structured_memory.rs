@@ -37,8 +37,25 @@ pub const SUMMARIZER_VERSION: &str = "consolidator-v2";
 /// Every completion-suggestion `summarizer_version` starts with this.
 pub const SUGGESTION_VERSION_PREFIX: &str = "completion-suggestions-";
 
+/// SQL: episode `e` is in no failed or cancelled batch that still waits for its
+/// owner's retry. A later finished batch settles it. `?2` is the summarizer version.
+/// Pruning keeps the receipts this reads (`finish_consolidation_run`).
+const NO_RETRY_DUE: &str = "NOT EXISTS (
+  SELECT 1 FROM consolidation_runs r
+  WHERE r.owner_id=e.owner_id AND r.summarizer_version=?2
+    AND r.state IN ('failed','cancelled')
+    AND COALESCE(r.error_class,'') <> 'owner_retired'
+    AND instr(r.episode_ids, e.public_id) > 0
+    AND NOT EXISTS (
+      SELECT 1 FROM consolidation_runs d
+      WHERE d.owner_id=r.owner_id AND d.summarizer_version=?2 AND d.state='done'
+        AND d.created_ts >= r.created_ts AND instr(d.episode_ids, e.public_id) > 0
+    )
+)";
+
 /// Completion-suggestion runs share the run table but never own an episode's
-/// `consolidation_state`: only consolidation runs move it (pending, done, none).
+/// `consolidation_state`: only consolidation runs move it (pending, done, none),
+/// and a changed human summary reopens a pending or done episode.
 /// Otherwise a finished suggestion hides the episode from later human-summary
 /// consolidation, and a failed one resets an already consolidated episode.
 fn tracks_episode_state(summarizer_version: &str) -> bool {
@@ -1314,16 +1331,19 @@ impl StructuredMemoryStore {
                 "search query exceeds the configured character bound",
             ));
         }
-        let matcher = if natural_language {
-            crate::server::structured_memory_fts::safe_prompt_match
+        let max_tokens = self.limits.max_retrieval_tokens;
+        let matched = if natural_language {
+            crate::server::structured_memory_fts::safe_prompt_match(
+                query,
+                max_tokens,
+                self.limits.max_retrieval_token_chars,
+            )
         } else {
-            crate::server::structured_memory_fts::safe_match
+            // Every term must match, so a clipped one would hide the fact that
+            // stores the whole word. The query bound above bounds each term.
+            crate::server::structured_memory_fts::safe_match(query, max_tokens, max_chars)
         };
-        let Some(expr) = matcher(
-            query,
-            self.limits.max_retrieval_tokens,
-            self.limits.max_retrieval_token_chars,
-        ) else {
+        let Some(expr) = matched else {
             self.record_retrieval_health(&Ok(0), true);
             return Ok(Vec::new());
         };
@@ -1898,11 +1918,6 @@ impl StructuredMemoryStore {
                     self.limits.max_fact_chars,
                     false,
                 )?;
-                let category = self.clean_text(
-                    record.category.as_deref().unwrap_or(""),
-                    self.limits.max_category_chars,
-                    true,
-                )?;
                 self.bind_target(tx, owner, record)?;
                 let now = crate::common::now_ts();
                 let rowid = fact_rowid(tx, target)?;
@@ -1913,6 +1928,11 @@ impl StructuredMemoryStore {
                         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                     )
                     .map_err(sql)?;
+                // A proposal without a category says nothing about it; an empty one clears it.
+                let category = match record.category.as_deref() {
+                    Some(category) => self.clean_text(category, self.limits.max_category_chars, true)?,
+                    None => previous.0.clone(),
+                };
                 fts_delete(tx, rowid, &previous.0, &previous.1)?;
                 tx.execute(
                     "UPDATE facts SET content=?1, category=?2, content_digest=?3, revision=revision+1, updated_ts=?4
@@ -2065,7 +2085,7 @@ impl StructuredMemoryStore {
         let conn = self.lock();
         let now = crate::common::now_ts();
         let owners: Vec<String> = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT e.owner_id FROM episodes e
                  WHERE e.consolidation_state IN ('none','pending')
                    AND e.semantic_summary IS NOT NULL AND length(trim(e.semantic_summary)) >= 1
@@ -2074,16 +2094,10 @@ impl StructuredMemoryStore {
                      SELECT 1 FROM consolidation_runs r
                      WHERE r.owner_id=e.owner_id AND r.state='running'
                    )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM consolidation_runs r
-                     WHERE r.owner_id=e.owner_id AND r.summarizer_version=?2
-                       AND r.state IN ('failed','cancelled')
-                       AND COALESCE(r.error_class,'') <> 'owner_retired'
-                       AND instr(r.episode_ids, e.public_id) > 0
-                   )
+                   AND {NO_RETRY_DUE}
                  GROUP BY e.owner_id
-                 ORDER BY e.owner_id",
-            )
+                 ORDER BY e.owner_id"
+            ))
             .map_err(sql)?
             .query_map(params![now, SUMMARIZER_VERSION], |r| r.get(0))
             .map_err(sql)?
@@ -2093,29 +2107,23 @@ impl StructuredMemoryStore {
             return Ok(None);
         };
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT e.public_id FROM episodes e
-                 WHERE e.owner_id=?1 AND e.consolidation_state IN ('none','pending')
+                 WHERE e.owner_id=?3 AND e.consolidation_state IN ('none','pending')
                    AND e.semantic_summary IS NOT NULL AND length(trim(e.semantic_summary)) >= 1
-                   AND e.expires_ts > ?3
-                   AND NOT EXISTS (
-                     SELECT 1 FROM consolidation_runs r
-                     WHERE r.owner_id=e.owner_id AND r.summarizer_version=?4
-                       AND r.state IN ('failed','cancelled')
-                       AND COALESCE(r.error_class,'') <> 'owner_retired'
-                       AND instr(r.episode_ids, e.public_id) > 0
-                   )
+                   AND e.expires_ts > ?1
+                   AND {NO_RETRY_DUE}
                  ORDER BY e.created_ts ASC, e.public_id ASC
-                 LIMIT ?2",
-            )
+                 LIMIT ?4"
+            ))
             .map_err(sql)?;
         let ids = stmt
             .query_map(
                 params![
-                    owner,
-                    self.limits.max_consolidation_episodes as i64,
                     now,
-                    SUMMARIZER_VERSION
+                    SUMMARIZER_VERSION,
+                    owner,
+                    self.limits.max_consolidation_episodes as i64
                 ],
                 |r| r.get(0),
             )
@@ -2341,6 +2349,20 @@ impl StructuredMemoryStore {
             params![summary, byte_len, owner, id],
         )
         .map_err(sql)?;
+        if matches!(current.consolidation_state.as_str(), "pending" | "done")
+            && current.semantic_summary.as_deref() != Some(summary.as_str())
+        {
+            // That batch reads or read other text. Its receipt stays, but gives
+            // up the key that would replay its result for the new summary.
+            tx.execute(
+                "UPDATE consolidation_runs SET idempotency_key=public_id
+                 WHERE owner_id=?1 AND state IN ('running','done') AND instr(episode_ids, ?2) > 0
+                   AND substr(summarizer_version, 1, length(?3)) <> ?3",
+                params![owner, id, SUGGESTION_VERSION_PREFIX],
+            )
+            .map_err(sql)?;
+            Self::mark_episodes_state(&tx, owner, std::slice::from_ref(&current.id), "none")?;
+        }
         Self::prune_owner_episodes(&tx, owner, self.limits, id)?;
         let episode = tx
             .query_row(
@@ -3004,16 +3026,37 @@ impl StructuredMemoryStore {
         )
         .map_err(sql)?;
         if tracks_episode_state(&current.summarizer_version) {
-            Self::mark_episodes_state(&tx, owner, &current.episode_ids, "done")?;
+            // An episode whose summary changed meanwhile left `pending`: this
+            // run did not read the new text, so it stays open for the next one.
+            for id in &current.episode_ids {
+                tx.execute(
+                    "UPDATE episodes SET consolidation_state='done'
+                     WHERE owner_id=?1 AND public_id=?2 AND consolidation_state='pending'",
+                    params![owner, id],
+                )
+                .map_err(sql)?;
+            }
         }
         // One receipt per suggestion-eligible turn would otherwise grow the store
         // toward MAX_FILE_BYTES, past which the server refuses to start.
-        // Keep this completion even if the wall clock moved backward.
+        // Keep this completion even if the wall clock moved backward, and the
+        // newest one per live episode that settles a failed batch (`NO_RETRY_DUE`).
         tx.execute(
-            "DELETE FROM consolidation_runs WHERE owner_id=?1 AND state='done' AND public_id NOT IN (
+            "DELETE FROM consolidation_runs AS d WHERE d.owner_id=?1 AND d.state='done' AND d.public_id NOT IN (
                SELECT public_id FROM consolidation_runs WHERE owner_id=?1 AND state='done'
-               ORDER BY (public_id=?2) DESC, COALESCE(ended_ts, created_ts) DESC, id DESC LIMIT ?3)",
-            params![owner, id, DONE_RUN_RECEIPTS_KEPT],
+               ORDER BY (public_id=?2) DESC, COALESCE(ended_ts, created_ts) DESC, id DESC LIMIT ?3)
+             AND NOT (d.summarizer_version=?4 AND EXISTS (
+               SELECT 1 FROM episodes e
+               WHERE e.owner_id=?1 AND instr(d.episode_ids, e.public_id) > 0
+                 AND EXISTS (
+                   SELECT 1 FROM consolidation_runs r
+                   WHERE r.owner_id=?1 AND r.summarizer_version=?4 AND r.state IN ('failed','cancelled')
+                     AND r.created_ts <= d.created_ts AND instr(r.episode_ids, e.public_id) > 0)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM consolidation_runs n
+                   WHERE n.owner_id=?1 AND n.summarizer_version=?4 AND n.state='done'
+                     AND (n.created_ts, n.id) > (d.created_ts, d.id) AND instr(n.episode_ids, e.public_id) > 0)))",
+            params![owner, id, DONE_RUN_RECEIPTS_KEPT, SUMMARIZER_VERSION],
         )
         .map_err(sql)?;
         let run = tx
@@ -4880,6 +4923,148 @@ mod tests {
             .search_prompt_facts_fts("user_alice", query, 3)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn explicit_search_finds_a_word_longer_than_the_token_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let sha = "0123456789abcdef0123456789abcdef01234567"; // DevSkim: ignore DS173237 because this is a made-up commit id, not a key
+        assert!(sha.len() > store.limits.max_retrieval_token_chars);
+        let fact = store
+            .add_fact("user_alice", &format!("Release commit is {sha}."), "", "add")
+            .unwrap();
+        for query in [sha.to_string(), format!("commit {sha}")] {
+            let hits = store.search_facts_fts("user_alice", &query, 4).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0].fact.id, fact.id);
+        }
+        // Every term must still match, whole.
+        for miss in [format!("branch {sha}"), sha[..32].to_string(), format!("{sha}0")] {
+            assert!(
+                store.search_facts_fts("user_alice", &miss, 4).unwrap().is_empty(),
+                "{miss}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_summary_reopens_a_consolidated_episode_and_the_same_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let draft = || EpisodeDraft {
+            model_id: "local-test-model",
+            outcome: "completed",
+            user_chars: 8,
+            assistant_chars: 8,
+            sensitivity: "normal",
+        };
+        let episode = store.stage_episode("user_alice", draft()).unwrap();
+        let other = store.stage_episode("user_alice", draft()).unwrap();
+        let ids = std::slice::from_ref(&episode.id);
+        let finish = |ids: &[String], version: &str| {
+            let run = store.begin_consolidation_run("user_alice", ids, version).unwrap();
+            store
+                .finish_consolidation_run("user_alice", &run.id, "local-test-model", 0, 0, &[])
+                .unwrap()
+        };
+        let summarize = |id: &str, text: &str| store.set_episode_summary("user_alice", id, text, "remember").unwrap();
+        summarize(&episode.id, "Prefers metric units.");
+        summarize(&other.id, "Uses Rust.");
+        let done = finish(ids, SUMMARIZER_VERSION);
+        let kept = finish(std::slice::from_ref(&other.id), SUMMARIZER_VERSION);
+        let suggested = finish(ids, "completion-suggestions-v1");
+        assert!(store.next_auto_consolidation_batch().unwrap().is_none());
+
+        // Saving the same text again is not new input.
+        assert_eq!(
+            summarize(&episode.id, "Prefers metric units.").consolidation_state,
+            "done"
+        );
+        assert!(store.next_auto_consolidation_batch().unwrap().is_none());
+
+        assert_eq!(
+            summarize(&episode.id, "Prefers imperial units.").consolidation_state,
+            "none"
+        );
+        assert_eq!(
+            store.next_auto_consolidation_batch().unwrap(),
+            Some(("user_alice".to_string(), vec![episode.id.clone()]))
+        );
+        let again = store
+            .begin_consolidation_run("user_alice", ids, SUMMARIZER_VERSION)
+            .unwrap();
+        assert_ne!(again.id, done.id);
+        assert_eq!(
+            again.state, "running",
+            "the new text gets a model call, not the old result"
+        );
+        store
+            .finish_consolidation_run("user_alice", &again.id, "local-test-model", 0, 0, &[])
+            .unwrap();
+        assert!(store.next_auto_consolidation_batch().unwrap().is_none(), "and only one");
+
+        // Changed while its batch runs: that run finishes without closing it.
+        summarize(&episode.id, "Prefers nautical units.");
+        let running = store
+            .begin_consolidation_run(
+                "user_alice",
+                &[episode.id.clone(), other.id.clone()],
+                SUMMARIZER_VERSION,
+            )
+            .unwrap();
+        assert_eq!(summarize(&episode.id, "Prefers SI units.").consolidation_state, "none");
+        store
+            .finish_consolidation_run("user_alice", &running.id, "local-test-model", 0, 0, &[])
+            .unwrap();
+        let state = |id: &str| store.get_episode("user_alice", id).unwrap().consolidation_state;
+        assert_eq!(
+            (state(&episode.id).as_str(), state(&other.id).as_str()),
+            ("none", "done")
+        );
+        assert_eq!(
+            store.next_auto_consolidation_batch().unwrap(),
+            Some(("user_alice".to_string(), vec![episode.id.clone()]))
+        );
+        finish(ids, SUMMARIZER_VERSION);
+        assert!(
+            store.next_auto_consolidation_batch().unwrap().is_none(),
+            "no replay loop"
+        );
+
+        // Changed while its batch runs, and that batch fails: a manual retry is
+        // due, and once it is done a later change is picked up again.
+        summarize(&episode.id, "Prefers metric spoons.");
+        let failed = store
+            .begin_consolidation_run("user_alice", ids, SUMMARIZER_VERSION)
+            .unwrap();
+        summarize(&episode.id, "Prefers metric cups.");
+        store
+            .fail_consolidation_run("user_alice", &failed.id, "timeout")
+            .unwrap();
+        assert!(
+            store.next_auto_consolidation_batch().unwrap().is_none(),
+            "a failure waits for its owner"
+        );
+        finish(ids, SUMMARIZER_VERSION);
+        summarize(&episode.id, "Prefers metric scales.");
+        assert_eq!(
+            store.next_auto_consolidation_batch().unwrap(),
+            Some(("user_alice".to_string(), vec![episode.id.clone()]))
+        );
+
+        // Every receipt is still listed, completion suggestions included.
+        for run in [&done.id, &kept.id, &suggested.id, &running.id] {
+            assert_eq!(store.get_consolidation_run("user_alice", run).unwrap().state, "done");
+        }
+        // Newer receipts do not push out the one that settled the failure.
+        for i in 0..=DONE_RUN_RECEIPTS_KEPT {
+            finish(ids, &format!("{SUGGESTION_VERSION_PREFIX}{i}"));
+        }
+        assert_eq!(
+            store.next_auto_consolidation_batch().unwrap(),
+            Some(("user_alice".to_string(), vec![episode.id.clone()]))
+        );
     }
 
     #[test]

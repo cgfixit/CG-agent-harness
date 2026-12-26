@@ -1099,7 +1099,7 @@ server joins that entry to `<home>/logs/`. Reads refuse linked or non-private
 leaves, stay within `logs_max_bytes` of the tail, drop partial lines, count
 malformed ones, redact, then refuse the whole result on a scanner hit.
 `/diag inject` stages the last read in memory for that session's next
-local chat turn, fenced as untrusted; cloud chat and `/agent` refuse while
+stored local chat turn, fenced as untrusted; cloud chat and `/agent` refuse while
 staged (`DIAG_SURFACE_FORBIDDEN`), `/loop` never receives it, and clear, logout,
 account changes or a turn lacking log reads drop it. Audits hold names,
 counts, hashes and codes, never log text. With `diagnostics.model_tool` the

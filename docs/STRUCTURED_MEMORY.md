@@ -61,7 +61,7 @@ Model, schema and storage errors never fail the originating work.
 
 ## Ownership
 
-Every operation uses the signed-in account ID (`local` without accounts);
+Operations use the signed-in account ID (`local` without accounts);
 administrators get no cross-owner access. Episode IDs and turn references
 are opaque; episodes hold bounded metadata. The human `semantic_summary`
 comes from `/memory remember` or the summary route. TTL and quotas prune
@@ -80,9 +80,9 @@ need confirmation and a reason; decisions also take `revision` and boolean
 immediate transaction, applying once. Fact content
 and category pass the core injection scanner on create, propose and apply; a
 refused apply leaves the proposal pending. The scanner knows only core
-patterns, so recalled content stays untrusted even when it passes. Mutations
-deny unknown fields. Confirmation authorizes the write; confidence and source
-IDs only describe the draft.
+patterns; recalled content stays untrusted. Mutations deny unknown fields.
+Updates without `category` keep it. Confirmation authorizes the write;
+confidence and source IDs do not.
 
 ## Explicit recall
 
@@ -96,7 +96,7 @@ excludes memory.
 
 A contentless, Porter-stemmed FTS5 index covers active facts and updates
 with each mutation; bounded, quoted tokens keep input out of MATCH syntax.
-Explicit searches match all terms; `/search` returns candidates only.
+Explicit searches match all terms whole; `/search` returns candidates only.
 `retrieve: true` or `/memory retrieve` force-includes rechecked hits
 for a turn. `auto_retrieval` adds top hits unpicked, matching a
 meaningful term in the message's first 4,096 characters: filler and words
@@ -112,7 +112,7 @@ Manual runs take chosen episodes; auto runs need an eligible, nonblank
 human summary and idle model. Extraction uses only local episode evidence
 (no tools, web or recalled facts), yielding pending proposals. Owner,
 sorted episode IDs and consolidator version make completed batches
-idempotent. Failed, cancelled or interrupted batches need a manual retry,
+idempotent until a summary changes. Failed, cancelled or interrupted batches need a manual retry,
 except eligible owner-retired work when the account returns.
 
 ## Threat model (at rest)
