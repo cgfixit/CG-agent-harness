@@ -52,7 +52,7 @@ Writes: `canonical_repo_relative_path` (the read rule, so the review diff can re
 
 ## invariant: Nothing lands before it is judged
 
-Every proposed file is injection-scanned and code-shape-scanned, scope-checked against `protected_write_paths` (name-equivalence folded), and budget-checked BEFORE candidate content is changed. Whole-proposal preflight precedes staging; application failures roll back installed replacements, and failed rollback is fatal/quarantined with recovery backups retained. This is not crash-atomic or an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared or retrieved…
+Every proposed file is injection-scanned and code-shape-scanned, scope-checked against `protected_write_paths` (name-equivalence folded), and budget-checked BEFORE candidate content is changed. Whole-proposal preflight precedes staging; application failures roll back installed replacements, and failed rollback is fatal/quarantined with recovery backups retained. This is not crash-atomic or an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared, retrieved or…
 
 ## invariant: Approval is bound to what was reviewed
 
@@ -295,24 +295,24 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
 ## config: sections and keys (values omitted)
 
 - app
-  - app.agent_job_poll_ms: browser job polling in ms, clamped to 1000–30000
+  - app.agent_job_poll_ms: how often the console polls a coding (/agent) job, in ms; clamped to 1000–30000
 - models
   - models.cloud_chat
   - models.local_llm
-- chat: Local chat prompt compaction. Trigger is estimated next-prompt size, not lifetime TokenTally.total. System prompt and session.goal are never compacted. A web-enabled turn sends its tool results…
-  - chat.compact_prompt_tokens: floor=max_tokens + 4096 (hard-limit floor: effective reply reservation + 4096), capped at 30000 (more for a…
+- chat: Local chat prompt compaction. The trigger is the estimated next prompt (history, tool definitions and one reply reservation, counted as UTF-8 bytes/4 and scaled by reported usage), not lifetime…
+  - chat.compact_prompt_tokens: held each turn between max_tokens + 4096 and 30000 (the cap follows a window auto_tune measured); high 28000…
   - chat.compact_keep_messages: clamped to 2–40: at most this many recent messages kept verbatim, whole exchanges only
   - chat.compact_tail_percent: clamped to 10–50: verbatim tail budget as a percent of the trigger; at least the last exchange
-  - chat.compact_follow_window: an auto_tune-verified window above 32768 scales the trigger up in proportion; literal false keeps it
-  - chat.compact_max_prefill_sec: clamped to 30–1800: bounds scaled-trigger prefill only when compact_follow_window is true
+  - chat.compact_follow_window: literal false keeps the trigger; any other value, or a missing key, scales it up with an auto_tune-verified…
+  - chat.compact_max_prefill_sec: clamped to 30–1800: bounds a scaled-up trigger's prefill; unused while compact_follow_window is false
 - compaction
-  - compaction.summary_max_tokens: clamped to 128–2048; a missing key uses this shipped value; sent doubled where the reply is reserved twice
 
 ## config: sections and keys (values omitted) (part 2)
 
-- attachments: Chat text attachments (/api/chat/attachments). Size, count and quota limits are fixed in src/server/attachments.rs; this bounds how many upload bodies (up to ~45 MiB each) may be buffered at once.…
-  - attachments.max_concurrent_uploads
-  - attachments.body_timeout_sec
+- compaction.summary_max_tokens: clamped to 128–2048; a missing key uses this shipped value; sent doubled where the reply is reserved twice
+- attachments: Chat text attachments (/api/chat/attachments). Size, count and quota limits are fixed in src/server/attachments.rs.
+  - attachments.max_concurrent_uploads: 1–8 upload bodies (up to ~45 MiB each) buffered at once
+  - attachments.body_timeout_sec: 5–600 seconds to receive one body, a notes upload too; a stalled client then frees its permit
 - notes_corpus: Home-jail .md/.txt notes for local prompt retrieval. Separate from structured memory. Cloud and /agent never receive these bytes.
   - notes_corpus.enabled: literal false refuses uploads and keeps notes out of prompts (list/delete still work); a missing key is on;…
   - notes_corpus.max_files_per_owner: 1–256
@@ -320,59 +320,59 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - notes_corpus.max_pdf_bytes: 1024–15728640 stored size of one .pdf note; max_home_bytes still applies
   - notes_corpus.max_home_bytes: 1048576–33554432
   - notes_corpus.max_files_per_request: 1–16
-  - notes_corpus.max_concurrent_ingests: 1–8
-- api: These API limits and the listed web limits support admin Reload limits/SIGHUP. See the reloadable-limits section of docs/INSTALL.md; secrets, authority and other settings require restart.
 
 ## config: sections and keys (values omitted) (part 3)
 
-- api.rate_limit
+- notes_corpus.max_concurrent_ingests: 1–8
+- api: These API limits and the listed web limits support admin Reload limits/SIGHUP. See the reloadable-limits section of docs/INSTALL.md; secrets, authority and other settings require restart.
+  - api.rate_limit
   - api.harness_loop_rate_limit
 - loop: Server-side /loop runner bounds (Reload limits/SIGHUP; see docs/INSTALL.md and docs/CONSOLE.md). The console reads these from /api/status at runtime and falls back to these values. Both budgets ship…
-  - loop.max_turns: 0 (unlimited) or 1–1000000; /loop auto with no count runs to GOAL_DONE or this cap
-  - loop.max_total_completion_tokens: 0 (unlimited) or 1–100000000
+  - loop.max_turns: 0 (unlimited) or 1–1000000; /loop auto with no count runs to GOAL_DONE or this cap; high 1000
+  - loop.max_total_completion_tokens: 0 (unlimited) or 1–100000000; high 600000
   - loop.max_failures: 1–100
   - loop.cooldown_ms: 0–300000
-- web: Bounded public content reads; a fresh home enables web with one seeded allow rule, https://www.google.com/* (public Google search); /web deny removes it. Missing values in existing homes use these…
+- web: Bounded public content reads; a fresh home enables web with one seeded allow rule, https://www.google.com/* (public Google search); /web deny removes it. A missing number, mode or provider uses the…
   - web.capture
   - web.observe
-  - web.chat_tool_calls: 1–30 read-only calls per chat or local /loop turn; web.total_tokens usually binds first
-  - web.carry_forward_sources: 0 (off) or 1–50 earlier reads (URL/query only, no page text) listed in web turns, cited when used; reloadable
-  - web.goal_web_default: off|fetch|all; restart-only. The mode a /goal gets without --web.
+  - web.chat_tool_calls: 1–30 read-only calls per chat or /loop turn, 30 being the code ceiling; token room usually ends a turn first…
 
 ## config: sections and keys (values omitted) (part 4)
 
-- web.fetch_provenance: restart-only; a missing key is also on; false reads as before
+- web.carry_forward_sources: 0 (off) or 1–50 earlier reads (URL/query only, no page text) listed in web turns, cited when used; high 20
+  - web.goal_web_default: off|fetch|all; restart-only. The mode a /goal gets without --web.
+  - web.fetch_provenance: restart-only; a missing key is also on; false reads a composed URL without asking wherever the URL policy…
   - web.follow_permitted_redirects: restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs
-  - web.response_bytes: 1024–1048576; compressed bodies refused. Shipped 262144 until 2026-11-10: uncompressed, many documentation…
+  - web.response_bytes: 1024–1048576 for one HTML body; compressed bodies refused. Passage selection keeps a large page out of the…
   - web.pdf_response_bytes: 1024–15728640; an application/pdf body (text layer read locally). A budgeted run reads at most what…
-  - web.request_seconds: 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops…
+  - web.request_seconds: 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops share
   - web.html_parser_handles: 64–4096; bound open-element/formatting state, restart-only
   - web.concurrency: 1–4 total fetches; restart-only (shared permits)
-  - web.max_rules: 1–256 allowlist rules (one per pattern; a grant names 1–32); restart-only; file cap 4 KiB per rule, at least…
-  - web.pages: 1–40 per run
-  - web.run_bytes: 1024–8388608 per run; shipped 2097152 until 2026-11-10 (two full responses at the new response_bytes)
-  - web.run_seconds: 1–180
-  - web.per_site_pages: 1–20
 
 ## config: sections and keys (values omitted) (part 5)
 
-- web.pace_ms: 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
+- web.max_rules: 1–256 allow rules, and as many block rules (one per pattern; a grant names 1–32); restart-only; file cap 4…
+  - web.pages: 1–40 requests per crawl or batch
+  - web.run_bytes: 1024–8388608 per crawl or batch (eight full HTML responses)
+  - web.run_seconds: 1–180 per crawl or batch
+  - web.per_site_pages: 1–20 per crawl or batch; high 20
+  - web.pace_ms: 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
   - web.search_cooldown_public_sec: 60–3600 after public Google WEB_GOOGLE_CHALLENGE or WEB_GOOGLE_BLOCKED
   - web.search_cooldown_quota_sec: 0–3600 after SerpAPI or Tavily WEB_SEARCH_QUOTA; 0 waits for the next clock hour (SerpAPI's hourly cap)
   - web.cache_pages: 1–256; derived cache, oldest documents evicted
   - web.cache_bytes: 1048576–33554432 serialized cache bytes
-  - web.subqueries: 1–5 total model-selected subqueries
+  - web.subqueries: 1–5 model-selected subqueries per /web research run; high 5
   - web.rounds: 1–2 planning/retrieval rounds; one bounded crawl per run
-  - web.evidence_tokens: 256–6000, estimated when no tokenizer is available
-  - web.model_tokens: 256–2048 maximum synthesis completion
-  - web.total_tokens: 2048–128000, held at 32000 unless auto_tune measured a larger window; sized for a verified 32768-token window
-  - web.research_seconds: 10–3600 discovery and planning deadline
-  - web.synthesis_seconds: 10–3600 answer deadline, started after discovery; missing keys use 300
+  - web.evidence_tokens: 256–6000 by the bytes/4 estimate: one fetched page in chat, or all the evidence of a /web research run;…
 
 ## config: sections and keys (values omitted) (part 6)
 
-- web.run_limits: #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
-  - web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it…
+- web.model_tokens: 256–2048 maximum /web research synthesis completion
+  - web.total_tokens: 2048–128000, held at 32000 until auto_tune measures a larger window: one web turn's whole prompt and its…
+  - web.research_seconds: 10–3600 discovery and planning deadline; auto_tune can only raise it
+  - web.synthesis_seconds: 10–3600 answer deadline, started after discovery; auto_tune's measured speed replaces it
+  - web.run_limits: #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
+  - web.tool_offer: always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed turn in a session with no goal…
   - web.typed_selection: flag_is_true; restart-only. #772 trial: listings carry candidate ids, and web_select reads, skips or reports…
   - web.stale_seconds: 60–31536000; fetch age, not publication-date verification
   - web.search
@@ -380,22 +380,25 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
 - browser
   - browser.enabled
   - browser.sidecar
-  - browser.max_turns: model turns per task, clamped to 1–40
-  - browser.timeout_sec: whole task; the child tree is killed after it, clamped to 30–1800
-  - browser.takeover
-- computer: Native computer use (issue #996; docs/Browser-Use.md#roadmap-computer-use). Nothing reads this key yet: no route, child or driver exists. It ships now so the gate is closed before any of them is…
-  - computer.enabled
-- notifications: Completion webhooks are explicit operator configuration and restart-only.
-  - notifications.enabled
-  - notifications.schema_version
+  - browser.max_turns: model turns per task, clamped to 1–40; high 30
 
 ## config: sections and keys (values omitted) (part 7)
 
-- notifications.destinations: max 8: explicit id, owner, enabled, url, events, use_bearer, rate_per_minute
+- browser.timeout_sec: whole task, 20 s of it kept for teardown; the child tree is killed after it, clamped to 30–1800; high 1200
+  - browser.takeover
+- computer: Native computer use (issue #996; docs/Browser-Use.md#roadmap-computer-use). Nothing reads this key yet: no route, child or driver exists, only an unwired skeleton (src/common/computer.rs). It ships…
+  - computer.enabled
+- notifications: Completion webhooks are explicit operator configuration and restart-only. The values below are checked only while enabled is true; one outside its range then stops startup.
+  - notifications.enabled
+  - notifications.schema_version
+  - notifications.destinations: max 8: explicit id, owner, enabled, url, events (finished, failed, cancelled), use_bearer, rate_per_minute…
   - notifications.webhook_url: legacy global URL must be migrated explicitly; never invent an owner
-  - notifications.private_url_allowlist: exact URLs only; loopback/RFC1918/ULA require this grant
+  - notifications.private_url_allowlist: max 8 exact URLs; a loopback/RFC1918/ULA or http:// destination requires this grant
   - notifications.queue_capacity: 1–512 retained deliveries; pressure evicts terminal rows before refusing pending work
-  - notifications.batch_size: 1–32 metadata events per POST
+
+## config: sections and keys (values omitted) (part 8)
+
+- notifications.batch_size: 1–32 metadata events per POST
   - notifications.batch_interval_sec: 1–3600; initial batching delay
   - notifications.poll_interval_sec: 1–60; durable outbox scan
   - notifications.max_attempts: 1–3 per delivery/replay; IDs remain stable
@@ -405,23 +408,23 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - notifications.retention_sec: 60–2592000; pending and terminal delivery retention
   - notifications.max_replays: 0–10; explicit owner-confirmed replay cycles
   - notifications.timeout_sec: 1–30, includes DNS and request
-
-## config: sections and keys (values omitted) (part 8)
-
-- mcp: External MCP tools. Off until an operator declares servers. Never auto-discover. SSE loopback is an explicit toggle and ships off. MCP tools never appear on /loop. stdio command[0] must be an…
+- mcp: External MCP tools. Off until an operator sets mcp.enabled and declares servers. Never auto-discover. SSE loopback is an explicit toggle and ships off. MCP tools never appear on /loop. stdio…
   - mcp.server
   - mcp.enabled
   - mcp.sse_allow_loopback: explicit permission for declared loopback SSE servers
   - mcp.timeout_sec: 1–60
-  - mcp.max_result_bytes: 1024–262144
+  - mcp.max_result_bytes: 1024–262144 for each frame, an outgoing request included
   - mcp.servers
 - security
-  - security.api_key_optional: optional harness metadata key; account login remains required
+
+## config: sections and keys (values omitted) (part 9)
+
+- security.api_key_optional: unread; account login is required either way
   - security.allow_plaintext_key_file: keep managed provider keys in the OS credential store
 - tls
-  - tls.enabled: newly seeded homes use HTTPS; existing configs are not rewritten
+  - tls.enabled: newly seeded homes use HTTPS; a missing key is off, and a quoted value stops startup
   - tls.auto_generate: unique local cert/key in a private atomic PEM bundle
-  - tls.certificate_days: 1–365; renew explicitly before expiry
+  - tls.certificate_days: 1–365, checked when a certificate is generated or renewed; a missing key means 90. Renew explicitly before…
   - tls.cert_file: optional operator PEM chain, relative to home or absolute
   - tls.key_file: paired private PEM key; never overwritten by automatic generation
 - auth
@@ -432,10 +435,7 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - logging.request_log
   - logging.audit_file
   - logging.spend_file
-
-## config: sections and keys (values omitted) (part 9)
-
-- logging.max_file_bytes: clamped to 64 KiB–64 MiB; oversized events are dropped
+  - logging.max_file_bytes: clamped to 64 KiB–64 MiB; oversized events are dropped
   - logging.audit_lease_wait_ms: clamped to 0–5000
   - logging.audit_lease_retry_ms: clamped to 1–1000
   - logging.audit_queue_lines: 0, or clamped to 64–65536
@@ -444,33 +444,36 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - policy.prompt_filter
   - policy.privacy
 - personality
-  - personality.soul_max_chars: clamped to 1–65536
+
+## config: sections and keys (values omitted) (part 10)
+
+- personality.soul_max_chars: clamped to 1–65536
   - personality.prompt_skill_max_chars: clamped to 1–32768
   - personality.prompt_skills_total_chars: clamped to 1–65536
 - agentic
   - agentic.enabled: master switch; CLI no-ops (exit 0) while false
   - agentic.repo: set owner/name explicitly before enabling coding
   - agentic.mode: "read" | "write"
-  - agentic.writes_enabled: writes need mode=write AND this AND reason AND confirm
+  - agentic.writes_enabled: a write needs agentic.enabled, mode write, this, a reason and confirm; a coding run also needs…
   - agentic.gh_min_version
-  - agentic.gh_timeout_sec
-  - agentic.gh_retries
+  - agentic.gh_timeout_sec: seconds per gh call, at least 1; with gh_retries, setup must stay under 900 s or the coding child refuses to…
+  - agentic.gh_retries: 0 or more; at 30 s, 2 is the most that setup budget allows
   - agentic.registry_path: must stay under the home data/ tree
   - agentic.allowed_read_ops
   - agentic.sandbox
   - agentic.deepagent_github
 - unslop
-  - unslop.enabled: opt-in planner probe: counts fixed filler phrases, may nudge the next iteration; never rewrites or gates
+  - unslop.enabled: opt-in local-planner probe: counts how many of 16 fixed filler phrases appear, may nudge the next iteration;…
+  - unslop.metrics_path: home-relative, or absolute
 
-## config: sections and keys (values omitted) (part 10)
+## config: sections and keys (values omitted) (part 11)
 
-- unslop.metrics_path
 - diagnostics: Read-only /diag log inspection. New homes ship logs_enabled as literal true (quoted "true" is off); only admin and auditor accounts may read. An existing home config.yaml is not rewritten. Reads…
   - diagnostics.logs_enabled
   - diagnostics.logs_max_lines: 1–1000 per read
   - diagnostics.logs_max_bytes: 4096–262144 per read
   - diagnostics.logs_inject_max_chars: 512–24000 staged into one prompt
-  - diagnostics.logs_allowed_files: bare names [A-Za-z0-9._-]; unslop.metrics_path outside logs/ is not read
+  - diagnostics.logs_allowed_files: at most 16 bare names [A-Za-z0-9._-], no leading dot; unslop.metrics_path outside logs/ is not read
   - diagnostics.model_tool
   - diagnostics.self_knowledge
   - diagnostics.self_manual_max_chunks: 1–8 chunks per turn
@@ -480,7 +483,7 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - diagnostics.self_manual_min_harness_terms: 0–4 distinct harness words or /commands a message must name; 0 turns it off
   - diagnostics.live_state
 
-## config: sections and keys (values omitted) (part 11)
+## config: sections and keys (values omitted) (part 12)
 
 - memory: Account-private structured facts, governed proposals, and optional episodes. Distinct from harness.json.memory_enabled, which only includes pinned /memory notes in the chat prompt. Missing, quoted,…
   - memory.enabled
@@ -497,13 +500,13 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - structured_memory.suggestion_mode: summaries | insights | both; invalid values disable suggestions
   - structured_memory.suggestion_supported
   - structured_memory.suggestion_max_input_chars: clamped to 256–32000; total across input/output, split equally
-  - structured_memory.suggestion_max_queue: clamped to 1–32; queued inputs; one additional generation may be running
+  - structured_memory.suggestion_max_queue: clamped to 1–32; queued inputs across all accounts; one additional generation may be running
   - structured_memory.suggestion_queue_ttl_secs: clamped to 1–3600; volatile inputs expire; restart drops them
-  - structured_memory.suggestion_idle_ms: clamped to 10–30000
 
-## config: sections and keys (values omitted) (part 12)
+## config: sections and keys (values omitted) (part 13)
 
-- structured_memory.status_poll_ms: clamped to 250–30000; visible Memory pane only
+- structured_memory.suggestion_idle_ms: clamped to 10–30000
+  - structured_memory.status_poll_ms: clamped to 250–30000; visible Memory pane only
   - structured_memory.max_facts_per_owner: clamped to 1–256
   - structured_memory.max_fact_chars: clamped to 1–4000
   - structured_memory.max_category_chars: clamped to 1–64
@@ -515,15 +518,15 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - structured_memory.episode_ttl_secs: clamped to 60–31622400 (366 days)
   - structured_memory.max_export_bytes: clamped to 1 KiB–8 MiB
   - structured_memory.max_selected_facts: clamped to 1–32
-  - structured_memory.max_search_query_chars: clamped to 1–256
+  - structured_memory.max_search_query_chars: clamped to 1–256; a longer typed query is refused, not trimmed
   - structured_memory.max_search_results: clamped to 1–64
   - structured_memory.max_retrieval_results: clamped to 1–16
-  - structured_memory.max_retrieval_tokens: clamped to 1–16
+
+## config: sections and keys (values omitted) (part 14)
+
+- structured_memory.max_retrieval_tokens: clamped to 1–16 search words, not model tokens
   - structured_memory.max_retrieval_token_chars: clamped to 1–64
-
-## config: sections and keys (values omitted) (part 13)
-
-- structured_memory.max_search_time_ms: clamped to 10–5000
+  - structured_memory.max_search_time_ms: clamped to 10–5000
   - structured_memory.pinned_prompt_chars: clamped to 1–3000
   - structured_memory.selected_fact_prompt_chars: clamped to 1–3000
   - structured_memory.max_consolidation_episodes: clamped to 1–16
@@ -542,15 +545,15 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - netconnect.allowed_cidrs
   - netconnect.port_allowlist
   - netconnect.host_cap
-  - netconnect.rate_limit_per_min
+
+## config: sections and keys (values omitted) (part 15)
+
+- netconnect.rate_limit_per_min
   - netconnect.connect_timeout_ms
   - netconnect.read_timeout_ms
   - netconnect.max_dials
   - netconnect.diagnostics_targets
-
-## config: sections and keys (values omitted) (part 14)
-
-- netconnect.throughput_endpoint
+  - netconnect.throughput_endpoint
   - netconnect.ha_endpoint
   - netconnect.mqtt_endpoint
   - netconnect.untrusted_string_max_chars

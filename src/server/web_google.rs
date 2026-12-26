@@ -2271,6 +2271,36 @@ mod tests {
         );
     }
 
+    /// Under `auto` the status names the provider the saved keys select. A key
+    /// that cannot be read leaves only that unknown: a change that was already
+    /// saved is not answered as refused, and the policy stays readable.
+    #[tokio::test]
+    async fn an_unreadable_search_key_leaves_only_the_provider_unknown() {
+        let serp = chain::serpapi().await;
+        let mut chain = chain::Chain::new("web: {search: {provider: auto}}", "", &serp, None).await;
+        chain.web.tavily_key_from_file = true;
+        std::fs::write(chain.dir.path().join(".env"), "SERPAPI_API_KEY=not a key\n").unwrap();
+        let unreadable = chain.web.search_key().unwrap_err();
+        assert_eq!(unreadable.code, "WEB_SEARCH_KEY_UNAVAILABLE");
+
+        let saved = chain
+            .web
+            .set_mode(super::super::web_policy::Mode::Denylist, true, true)
+            .unwrap();
+        assert_eq!(saved["mode"], "denylist");
+        assert_eq!(saved["search_selection"], json!({"primary": null, "automatic": true}));
+        assert_eq!(saved["search_provider"], json!(unreadable.message));
+        assert_eq!(
+            chain.search("veeam").await.unwrap_err().code,
+            unreadable.code,
+            "the search is what refuses"
+        );
+
+        chain.web.search_provider = SearchProvider::GooglePublic;
+        let forced = chain.web.status(true, "owner").unwrap();
+        assert_eq!(forced["search_selection"]["primary"], "google-public", "reads no key");
+    }
+
     /// `permitted` is the check a keyless search makes, so the console stops
     /// asking for a rule that is already there (a fresh home seeds
     /// `SEEDED_WEB_RULE`). A path rule permits every query, an exact-URL rule
