@@ -739,6 +739,90 @@ pub(super) fn ordered_id_answer(question: &str, shown: &[Passage]) -> Option<Str
     Some(answer)
 }
 
+/// An explicit position report has a fixed output contract. Keep it separate
+/// from retrieval intent: a query for a subset need not cover the report.
+pub(super) struct PositionReport {
+    url: String,
+    count: usize,
+}
+
+impl PositionReport {
+    pub(super) fn requested(question: &str) -> Option<Self> {
+        static REPORT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?i)(?:^|[.!?;\n])\s*(?:please\s+)?(?:report|list|show)\s+positions\s+1\s+",
+                r"(?:through|to)\s+([0-9]{1,2})\s+in order with (?:the )?arxiv ids? and titles?",
+                r"(?: for each)?\s*[.!?]?\s*$"
+            ))
+            .expect("ordered position report")
+        });
+        let count = REPORT.captures(question)?[1].parse().ok()?;
+        if !(2..=MAX_LIST_IDS).contains(&count) {
+            return None;
+        }
+        // The provenance parser yields both spellings for a sentence-ending
+        // period. A numbered listing request uses the punctuation-free one.
+        let mut urls = super::operator_urls(question).filter(|url| !url.ends_with('.'));
+        let url = urls.next()?;
+        if !url.starts_with("https://arxiv.org/list/") || urls.any(|other| other != url) {
+            return None;
+        }
+        Some(Self { url, count })
+    }
+
+    /// Only a whole delivered header and its own title can fill a slot.
+    /// Never infer a position from the order of retrieval or the ID sequence.
+    pub(super) fn render(&self, shown: &[Passage]) -> Option<String> {
+        let first = shown.first()?;
+        if first.content_hash.is_empty()
+            || shown
+                .iter()
+                .any(|p| p.url != self.url || p.content_hash != first.content_hash)
+        {
+            return None;
+        }
+        let mut rows = vec![None; self.count];
+        for passage in shown {
+            for header in HEADER.captures_iter(&passage.text) {
+                let Some(index) = header[1].parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
+                    continue;
+                };
+                let Some(slot) = rows.get_mut(index) else { continue };
+                let rest = &passage.text[header.get(0)?.end()..];
+                // A passage can end halfway through a title. Require its
+                // terminating newline before treating it as a complete field.
+                let Some(title) = rest
+                    .split_inclusive('\n')
+                    .skip(1)
+                    .find(|line| !line.trim().is_empty())
+                    .filter(|line| line.ends_with('\n'))
+                    .and_then(|line| line.trim().strip_prefix("Title:"))
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                else {
+                    continue;
+                };
+                let row = (header.get(2)?.as_str(), title);
+                if slot.is_some_and(|old| old != row) {
+                    return None;
+                }
+                *slot = Some(row);
+            }
+        }
+        let mut unique = std::collections::HashSet::new();
+        let mut answer = String::new();
+        for (index, row) in rows.into_iter().enumerate() {
+            let text = match row {
+                Some((id, title)) if unique.insert(id) => format!("arXiv:{id} — {title}"),
+                Some(_) => return None,
+                None => "Gap — ID and title not verified in the delivered passages.".into(),
+            };
+            answer.push_str(&format!("{}. {text}\n", index + 1));
+        }
+        Some(answer)
+    }
+}
+
 /// Resolve a bare ordinal ID lookup against the numbered listing.
 /// Leave topic filters, comparisons and other fields to focused retrieval.
 fn paper_id_position(focus: &str) -> Option<usize> {
@@ -1107,6 +1191,46 @@ mod tests {
             paper_request("Skip the first ten papers, with only their arXiv IDs in order."),
             None
         );
+    }
+
+    #[test]
+    fn position_report_preserves_gaps_and_rejects_ambiguous_evidence() {
+        let url = "https://arxiv.org/list/cs.AI/new?skip=0&show=25";
+        let question =
+            format!("Read {url}. Report positions 1 through 5 in order with the arXiv ID and title for each.");
+        let report = PositionReport::requested(&question).unwrap();
+        let passage = |text: &str| Passage {
+            id: text.to_owned(),
+            source_id: "listing".into(),
+            url: url.into(),
+            title: String::new(),
+            heading: String::new(),
+            text: text.into(),
+            start: 0,
+            end: text.len(),
+            fetched_at: 0.0,
+            content_hash: "snapshot".into(),
+            original_sha256: None,
+            groups: vec![],
+            score: 1.0,
+        };
+        let fifth = passage("  [5]  arXiv:2612.39836 [ pdf ]\n \nTitle: Fifth\n");
+        let first = passage("[1] arXiv:2612.39780\nTitle: First\n[4] arXiv:2612.39826\nTitle: Trunc");
+        let outside = passage("[17] arXiv:2612.40131\nTitle: Outside\n");
+        let answer = report.render(&[fifth.clone(), outside, first.clone()]).unwrap();
+        assert!(answer.starts_with("1. arXiv:2612.39780 — First\n"));
+        assert!(answer.ends_with("5. arXiv:2612.39836 — Fifth\n"));
+        assert_eq!(answer.matches("Gap").count(), 3);
+        assert!(!answer.contains("39826") && !answer.contains("40131"));
+        let tail = report.render(std::slice::from_ref(&first)).unwrap();
+        assert!(tail.contains("5. Gap"));
+        let mut other = fifth.clone();
+        other.content_hash = "changed".into();
+        assert!(report.render(&[first, other]).is_none());
+        let conflict = passage("[5] arXiv:2612.39828\nTitle: Conflict\n");
+        assert!(report.render(&[fifth, conflict]).is_none());
+        assert!(PositionReport::requested(&format!("{question} Summarize each paper.")).is_none());
+        assert!(PositionReport::requested(&format!("Read https://example.org/. {question}")).is_none());
     }
 
     #[test]
