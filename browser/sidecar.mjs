@@ -1477,6 +1477,29 @@ async function drain() {
   };
 }
 
+// Diagnostic only. Hold the unmodified Chrome input stream in order at
+// a real error commit. No fabricated navigation, input or network verdict.
+function delayGuardCommit(id, delay) {
+  const browser = context.browser();
+  const transport = browser._connection.toImpl(browser)._connection._transport;
+  const deliver = transport.onmessage;
+  let queue;
+  transport.onmessage = (packet) => {
+    if (queue) return queue.push(packet);
+    if (traceId !== id || packet.method !== "Page.frameNavigated" ||
+        packet.params.frame.parentId || !packet.params.frame.url.startsWith("chrome-error:")) {
+      return deliver(packet);
+    }
+    traceLink("error-held");
+    queue = [packet];
+    setTimeout(() => {
+      traceLink("error-released");
+      transport.onmessage = deliver;
+      for (const message of queue) deliver(message);
+    }, delay);
+  };
+}
+
 let traceId;
 function traceLink(event, frame = "main") {
   if (traceId) console.error("trace1466", performance.now().toFixed(2), traceId, frame, event);
@@ -1488,6 +1511,8 @@ async function answer(message) {
   if (traceId) {
     traceId = message.id <= 16 ? message.id : undefined;
     traceLink("start");
+    if (traceId === 8) delayGuardCommit(traceId, 200);
+    if (traceId === 10 || traceId === 12) delayGuardCommit(traceId, 1350);
   }
   acting = ACTS.has(op);
   // A new action or a navigate ends the window the last action left open.
