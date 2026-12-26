@@ -11,7 +11,7 @@ best-effort writes can be missing. Cloud rows wait
 `logging.audit_lease_wait_ms` for a busy ledger (cancelled replies 50 ms); a
 torn tail is ended before the next row, so rows never merge.
 
-Local usage is unpriced; missing counts, rates or models give unknown USD.
+Local usage is unpriced; partial or missing counts, rates or models give unknown USD.
 Grok's reported cost wins. Bundled rates over 30 days old are
 marked stale. Reconcile with provider bills.
 

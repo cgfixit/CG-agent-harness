@@ -152,17 +152,6 @@ impl UsageTokens {
     pub fn usage_missing(&self) -> bool {
         !self.usage_reported()
     }
-
-    fn all_counts_none(&self) -> bool {
-        self.input_tokens.is_none()
-            && self.output_tokens.is_none()
-            && self.cached_input_tokens.is_none()
-            && self.reasoning_tokens.is_none()
-            && self.cache_creation_input_tokens.is_none()
-            && self.cache_read_input_tokens.is_none()
-            && self.cache_creation_5m_tokens.is_none()
-            && self.cache_creation_1h_tokens.is_none()
-    }
 }
 
 fn json_u64(v: Option<&Value>) -> Option<u64> {
@@ -277,7 +266,7 @@ pub fn estimate_usd(model: &str, tokens: &UsageTokens, provider: &str) -> UsdEst
             usd_source: "vendor_ticks",
         };
     }
-    if tokens.all_counts_none() {
+    if !tokens.usage_reported() {
         return UsdEstimate {
             usd: None,
             rate_unknown: false,
@@ -825,6 +814,41 @@ mod tests {
         assert_eq!(est.usd_source, "incomplete");
         assert!(est.usd.is_none());
         assert!(!est.rate_unknown);
+
+        for partial in [
+            UsageTokens {
+                input_tokens: Some(1_000),
+                ..UsageTokens::default()
+            },
+            UsageTokens {
+                output_tokens: Some(500),
+                ..UsageTokens::default()
+            },
+            UsageTokens {
+                cached_input_tokens: Some(250),
+                ..UsageTokens::default()
+            },
+        ] {
+            assert!(partial.usage_missing());
+            let grok = estimate_usd("grok-4.6", &partial, "grok");
+            assert_eq!(grok.usd_source, "incomplete");
+            assert!(grok.usd.is_none());
+            assert!(!grok.rate_unknown);
+            let claude = estimate_usd("claude-sonnet-5", &partial, "claude");
+            assert_eq!(claude.usd_source, "incomplete");
+            assert!(claude.usd.is_none());
+            assert!(!claude.rate_unknown);
+        }
+
+        // Vendor cost ticks still price a row even when token counts are partial.
+        let with_ticks = UsageTokens {
+            input_tokens: Some(1_000),
+            vendor_cost_ticks: Some(50_000_000),
+            ..UsageTokens::default()
+        };
+        let est = estimate_usd("grok-4.6", &with_ticks, "grok");
+        assert_eq!(est.usd_source, "vendor_ticks");
+        assert!((est.usd.unwrap() - 0.005).abs() < 1e-12);
     }
 
     #[test]
