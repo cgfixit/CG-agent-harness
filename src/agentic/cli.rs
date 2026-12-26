@@ -167,6 +167,21 @@ impl Opts {
     }
 }
 
+/// The error's message, then what the failed git or gh command printed, one
+/// indented line each: an exit code alone names no cause. Part of that text is
+/// the remote's, so control and invisible characters never reach a terminal;
+/// the shim redacts it for the console.
+pub(super) fn message_with_cause(err: &HarnessError) -> String {
+    let mut text = err.message.clone();
+    let printed = err.details["stderr"].as_str().unwrap_or("");
+    for line in printed.lines().filter(|line| !line.trim().is_empty()) {
+        text.push_str("\n    ");
+        let visible = line.chars().filter(|c| !crate::common::is_format_control(*c));
+        text.extend(visible.map(|c| if c.is_control() { ' ' } else { c }));
+    }
+    text
+}
+
 /// Entry point used by `main.rs`. Never panics out: a panic becomes exit 2.
 pub fn main(args: Vec<OsString>) -> u8 {
     match std::panic::catch_unwind(|| run(&args)) {
@@ -210,7 +225,7 @@ fn run(args: &[OsString]) -> u8 {
     match outcome {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("agentic {}: {}: {}", inv.action, err.code, err.message);
+            eprintln!("agentic {}: {}: {}", inv.action, err.code, message_with_cause(&err));
             exit_code_for(&err)
         }
     }
