@@ -868,7 +868,7 @@ pub(super) fn revision_credits(
 /// Cancellation covers model calls AND reads. The caller owns the generation gate.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_stream(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     web: &WebTool,
     owner: &str,
     sign_in: SignIn<'_>,
@@ -925,7 +925,7 @@ pub async fn run_stream(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_inner(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     web: &WebTool,
     owner: &str,
     sign_in: SignIn<'_>,

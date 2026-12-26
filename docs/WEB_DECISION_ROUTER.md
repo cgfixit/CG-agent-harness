@@ -27,8 +27,8 @@ Public Google refusals show capped providers and UTC resets; a URL-policy
 refusal of the fallback returns the keyed failure. Blocks override allow
 rules; refusals and `/web status` (which shows Google's permission) offer
 `/web unblock` for a fully blocked Google. Forced `google-public` offers
-no key. Under `auto`, an unreadable or [pending](INSTALL.md#supported-managed-keys)
-key refuses searches and leaves `search_selection.primary` null.
+no key. Unreadable or [pending](INSTALL.md#supported-managed-keys) keys refuse
+searches that need them; `auto` then leaves `search_selection.primary` null.
 
 Paid hops reserve units in `tools/web_units.sqlite` before dispatch.
 Restart-only per-home UTC-day ceilings ship 30 Tavily credits, 8 SerpAPI
