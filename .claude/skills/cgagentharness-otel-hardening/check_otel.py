@@ -667,7 +667,8 @@ INVENTORY: tuple[dict[str, object], ...] = (
                        "code of their own; the HTTP stack (reqwest/hyper/rustls/url) is a transport "
                        "whose callers are classified in the category 3/4 rows",
         "scope": "both crates", "reviewed": "2026-10-03",
-        "evidence": "T5 lock scan + manual read of each manifest on 2026-10-03",
+        "evidence": "T5 lock scan + manual read of each manifest on 2026-10-03; encoding_rs 0.8.44 "
+                    "source grepped 2026-12-26: no socket, file, process or environment access",
     },
     {
         "name": "sandbox and toolchain binaries", "category": 5, "controls": {},
@@ -696,6 +697,7 @@ INVENTORY_ALIASES: dict[str, str] = {
     "x509-parser": "loopback console + sidecar transport",
     "rmcp": "mcp clients (SSE / streamable HTTP)",
     "reqwest": "pure library crates", "url": "pure library crates",
+    "encoding_rs": "pure library crates",
     "tokio": "pure library crates", "tokio-util": "pure library crates",
     "futures-util": "pure library crates", "serde": "pure library crates",
     "serde_json": "pure library crates", "serde_yaml_ng": "pure library crates",

@@ -116,10 +116,13 @@ pub fn retrieve_passages(docs: &[PassageDoc], query: &str, limit: usize) -> Resu
         let score = p.score;
         candidates.push((matched, RankedCandidate::new(p, score, tie_key, diversity_key)));
     }
+    // Two passages per file spread hits across files. With one file there is
+    // nothing to spread across: it may fill the limit, as one web page does.
+    let one_file = docs.iter().all(|p| p.source_id == docs[0].source_id);
     Ok(crate::server::retrieval_ranking::select_diverse(
         crate::server::retrieval_ranking::prefer_identifier_matches(candidates),
         limit,
-        2,
+        if one_file { limit } else { 2 },
         |p| &p.text,
     ))
 }
