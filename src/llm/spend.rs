@@ -134,6 +134,7 @@ pub fn priced_as_of() -> &'static str {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageTokens {
     pub input_tokens: Option<u64>,
+    /// All billed output. `reasoning_tokens` is a part of it, never an addition.
     pub output_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
@@ -152,17 +153,6 @@ impl UsageTokens {
     pub fn usage_missing(&self) -> bool {
         !self.usage_reported()
     }
-
-    fn all_counts_none(&self) -> bool {
-        self.input_tokens.is_none()
-            && self.output_tokens.is_none()
-            && self.cached_input_tokens.is_none()
-            && self.reasoning_tokens.is_none()
-            && self.cache_creation_input_tokens.is_none()
-            && self.cache_read_input_tokens.is_none()
-            && self.cache_creation_5m_tokens.is_none()
-            && self.cache_creation_1h_tokens.is_none()
-    }
 }
 
 fn json_u64(v: Option<&Value>) -> Option<u64> {
@@ -172,14 +162,29 @@ fn json_u64(v: Option<&Value>) -> Option<u64> {
     }
 }
 
+/// Billed output of a Chat Completions reply, reasoning included. xAI's example
+/// reports reasoning beside `completion_tokens` (32 + 9 + 94 = 135), but its
+/// field text defines `total_tokens` as prompt plus completion, so a total that
+/// already adds up without the reasoning wins.
+fn chat_completions_output(usage: &Value) -> Option<u64> {
+    let completion = json_u64(usage.get("completion_tokens"))?;
+    let reasoning = json_u64(usage.pointer("/completion_tokens_details/reasoning_tokens")).unwrap_or(0);
+    let without_reasoning = json_u64(usage.get("prompt_tokens")).and_then(|prompt| prompt.checked_add(completion));
+    if without_reasoning.is_some() && without_reasoning == json_u64(usage.get("total_tokens")) {
+        return Some(completion);
+    }
+    Some(completion.saturating_add(reasoning))
+}
+
 /// xAI Responses (`input_tokens`) and Chat Completions (`prompt_tokens`).
+/// `output_tokens` includes reasoning for either shape.
 pub fn parse_grok_usage(usage: Option<&Value>) -> UsageTokens {
     let Some(usage) = usage else {
         return UsageTokens::default();
     };
     UsageTokens {
         input_tokens: json_u64(usage.get("input_tokens")).or_else(|| json_u64(usage.get("prompt_tokens"))),
-        output_tokens: json_u64(usage.get("output_tokens")).or_else(|| json_u64(usage.get("completion_tokens"))),
+        output_tokens: json_u64(usage.get("output_tokens")).or_else(|| chat_completions_output(usage)),
         cached_input_tokens: json_u64(usage.pointer("/input_tokens_details/cached_tokens"))
             .or_else(|| json_u64(usage.pointer("/prompt_tokens_details/cached_tokens"))),
         reasoning_tokens: json_u64(usage.pointer("/output_tokens_details/reasoning_tokens"))
@@ -231,10 +236,6 @@ pub struct UsdEstimate {
     pub usd_source: &'static str,
 }
 
-pub fn billed_output_tokens(tokens: &UsageTokens) -> u64 {
-    tokens.output_tokens.unwrap_or(0) + tokens.reasoning_tokens.unwrap_or(0)
-}
-
 pub fn rates_are_stale(now: Option<Date>) -> bool {
     let Ok(priced) = Date::parse(priced_as_of(), &time::format_description::well_known::Iso8601::DATE) else {
         return true;
@@ -277,7 +278,7 @@ pub fn estimate_usd(model: &str, tokens: &UsageTokens, provider: &str) -> UsdEst
             usd_source: "vendor_ticks",
         };
     }
-    if tokens.all_counts_none() {
+    if !tokens.usage_reported() {
         return UsdEstimate {
             usd: None,
             rate_unknown: false,
@@ -328,7 +329,7 @@ fn grok_table_usd(tokens: &UsageTokens, rates: &RateRow) -> f64 {
     let uncached = prompt.saturating_sub(cached);
     uncached as f64 * input_rate / 1_000_000.0
         + cached as f64 * cached_rate / 1_000_000.0
-        + billed_output_tokens(tokens) as f64 * output_rate / 1_000_000.0
+        + tokens.output_tokens.unwrap_or(0) as f64 * output_rate / 1_000_000.0
 }
 
 fn claude_table_usd(tokens: &UsageTokens, rates: &RateRow) -> f64 {
@@ -349,7 +350,7 @@ fn claude_table_usd(tokens: &UsageTokens, rates: &RateRow) -> f64 {
     tokens.input_tokens.unwrap_or(0) as f64 * rates.input / 1_000_000.0
         + cache_write_usd
         + tokens.cache_read_input_tokens.unwrap_or(0) as f64 * rates.cache_read.unwrap_or(0.0) / 1_000_000.0
-        + billed_output_tokens(tokens) as f64 * rates.output / 1_000_000.0
+        + tokens.output_tokens.unwrap_or(0) as f64 * rates.output / 1_000_000.0
 }
 
 const ALLOWED_SOURCES: &[&str] = &["chat", "loop", "agentic", "eval"];
@@ -749,8 +750,10 @@ mod tests {
         table_tokens.vendor_cost_ticks = None;
         let table = estimate_usd("grok-4.6", &table_tokens, "grok");
         assert_eq!(table.usd_source, "rate_table");
-        // uncached 3 * $2 + cached 128 * $0.50 + billed_out 870 * $6 per 1M
-        let expected = 3.0 * 2.0 / 1e6 + 128.0 * 0.50 / 1e6 + 870.0 * 6.0 / 1e6;
+        // The ticks above are $0.0037756 = 3 * $2 + 128 * $0.20 + 624 * $6 per 1M:
+        // xAI billed 624 output tokens, which already hold the 246 reasoning ones.
+        // Same counts at grok-4.6 rates: cached input is $0.50.
+        let expected = 3.0 * 2.0 / 1e6 + 128.0 * 0.50 / 1e6 + 624.0 * 6.0 / 1e6;
         assert!((table.usd.unwrap() - expected).abs() < 1e-15, "{}", table.usd.unwrap());
         let row = row_from_event(&SpendEvent {
             provider: "grok",
@@ -763,6 +766,100 @@ mod tests {
         assert!(row.get("usd").is_none());
         assert_eq!(row["served_model"], "grok-4.20-0309-reasoning");
         assert_eq!(row["usage_missing"], false);
+    }
+
+    /// xAI's own streaming example: its ticks are the grok-4.6 table price of
+    /// `output_tokens` alone.
+    /// https://docs.x.ai/developers/model-capabilities/text/streaming
+    #[test]
+    fn grok_responses_table_price_equals_the_vendor_charge() {
+        let mut tokens = parse_grok_usage(Some(&json!({
+            "input_tokens": 1270,
+            "input_tokens_details": {"cached_tokens": 1152},
+            "output_tokens": 294,
+            "output_tokens_details": {"reasoning_tokens": 252},
+            "total_tokens": 1564,
+            "cost_in_usd_ticks": 25_760_000
+        })));
+        let charged = tokens.vendor_cost_ticks.take().unwrap() as f64 / TICKS_PER_USD;
+        let table = estimate_usd("grok-4.6", &tokens, "grok");
+        assert_eq!(table.usd_source, "rate_table");
+        assert!((table.usd.unwrap() - charged).abs() < 1e-15, "{table:?}");
+    }
+
+    /// Chat Completions (the coding agent) reports reasoning beside
+    /// `completion_tokens`: xAI's example is 32 + 9 + 94 = 135.
+    /// https://docs.x.ai/developers/rest-api-reference/inference/chat-completions
+    #[test]
+    fn grok_chat_completions_reasoning_is_billed_exactly_once() {
+        let usage = |total: Value| {
+            json!({
+                "prompt_tokens": 32,
+                "completion_tokens": 9,
+                "total_tokens": total,
+                "prompt_tokens_details": {"cached_tokens": 6},
+                "completion_tokens_details": {"reasoning_tokens": 94}
+            })
+        };
+        // A total that already equals prompt + completion holds the reasoning.
+        for (total, output) in [(json!(135), 103), (Value::Null, 103), (json!(41), 9)] {
+            let tokens = parse_provider_usage("grok", Some(&usage(total)));
+            assert_eq!(tokens.output_tokens, Some(output));
+            assert_eq!(tokens.reasoning_tokens, Some(94));
+            let est = estimate_usd("grok-4.6", &tokens, "grok");
+            let expected = 26.0 * 2.0 / 1e6 + 6.0 * 0.50 / 1e6 + output as f64 * 6.0 / 1e6;
+            assert!((est.usd.unwrap() - expected).abs() < 1e-15, "{est:?}");
+        }
+        let hostile = json!({
+            "completion_tokens": u64::MAX,
+            "completion_tokens_details": {"reasoning_tokens": 1}
+        });
+        assert_eq!(parse_grok_usage(Some(&hostile)).output_tokens, Some(u64::MAX));
+        let reasoning_only = json!({"prompt_tokens": 5, "completion_tokens_details": {"reasoning_tokens": 1}});
+        assert!(parse_grok_usage(Some(&reasoning_only)).usage_missing());
+    }
+
+    #[test]
+    fn partly_reported_usage_is_unpriced_alone_and_in_the_rollup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spend.jsonl");
+        let full = json!({"input_tokens": 1000, "output_tokens": 500});
+        for (provider, model) in [("grok", "grok-4.6"), ("claude", "claude-sonnet-5")] {
+            for partial in [
+                json!({"input_tokens": 1000}),
+                json!({"output_tokens": 500}),
+                // Cached input alone, as Grok and as Claude report it.
+                json!({"input_tokens_details": {"cached_tokens": 250}, "cache_read_input_tokens": 250}),
+            ] {
+                let est = estimate_usd(model, &parse_provider_usage(provider, Some(&partial)), provider);
+                assert_eq!((est.usd, est.usd_source), (None, "incomplete"), "{provider} {partial}");
+                assert!(!est.rate_unknown, "{provider} {partial}");
+                let rows: String = [&full, &partial]
+                    .iter()
+                    .map(|usage| {
+                        let mut row = row_from_event(&SpendEvent {
+                            provider,
+                            model,
+                            served_model: None,
+                            source: "agentic",
+                            tokens: parse_provider_usage(provider, Some(usage)),
+                            outcome: None,
+                        });
+                        row["timestamp"] = json!("2026-12-01T00:00:00Z");
+                        format!("{row}\n")
+                    })
+                    .collect();
+                std::fs::write(&path, rows).unwrap();
+                let summary = summarize_file(&path);
+                let day = &summary["days"][0];
+                assert_eq!(day["calls"], 2);
+                assert!(day["estimate"]["usd"].is_null(), "{day}");
+                assert_eq!(day["estimate"]["usd_source"], "incomplete");
+            }
+        }
+        // The vendor's own cost needs no counts.
+        let ticks = parse_grok_usage(Some(&json!({"input_tokens": 1000, "cost_in_usd_ticks": 50_000_000})));
+        assert_eq!(estimate_usd("grok-4.6", &ticks, "grok").usd, Some(0.005));
     }
 
     #[test]
