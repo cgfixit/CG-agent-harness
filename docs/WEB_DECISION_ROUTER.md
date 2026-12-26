@@ -69,8 +69,8 @@ PDF workers stay local. Each uncached Markdown scrape (`maxAge: 0`,
 needs 11/day; `web.firecrawl.max_per_hour` ships 20, unsent reads freeing
 slots. Success needs an unchanged URL and returns `via: firecrawl`, linkless.
 
-A failed fallback keeps the pinned error or thin page and both statuses
-and codes; `web_fetch_fallback` audits outcomes. A refused redirect or site
+Failed fallbacks retain the pinned error or thin page, both statuses and
+codes; `web_fetch_fallback` audits outcomes. Refused redirects or site
 4xx (not 408/429) recurs unsent: from Firecrawl for an hour, in a `/loop` run
 once no fallback could differ. `WEB_FALLBACK_CAP` is a local hourly or daily
 limit (daily refusals also emit `web_units_refused`); `WEB_FALLBACK_QUOTA` is
@@ -78,13 +78,15 @@ Firecrawl's 402/429.
 
 ### Passage selection and loop carryover
 
-[Focused BM25](../src/server/chat_web/evidence.rs) delivers at most three
-whole passages per read, two per page across pages. arXiv listings favor
-unseen entries (ID, title, opening; ≤1,200 characters); “second paper arXiv
-ID” selects #2; completed ID-only lists use verified headers. “Search
-results” and result-title queries favor the first marked, numbered title.
-Contiguous follow-ups keep source order; dated-revision continuations end at
-headings, and their quotes can span adjacent same-snapshot passages.
+[BM25](../src/server/chat_web/evidence.rs) delivers ≤3 whole passages per
+read, ≤2 per page across pages. arXiv favors unseen entries (ID, title,
+opening; ≤1,200 characters). “second paper arXiv ID” selects #2. Completed
+ID lists use verified headers. For one listing, end chat requests with
+“Report positions 1 through 5 in order with the arXiv ID and title for each.”
+Harness buffers replies, marking gaps from one snapshot (2–10 positions).
+Result-title queries favor the first numbered title. Contiguous follow-ups
+keep source order. Dated revisions stop at headings and can quote adjacent
+passages from one snapshot.
 [Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
 dates, probabilities, funder roles and collaboration sentences (600
 characters, actor and capacity), citing editions, issues, notices, signers,
@@ -92,10 +94,9 @@ salaries, corrections and chronologies. `refresh: true` refetches once per
 URL per turn; `false` permits policy-checked reuse; omitted, only pages a
 loop already delivered are reused.
 
-[Capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) never
-changes routing. Check `web_observation` hashes per turn and channel;
-a missing scan leaves coverage unknown (`cached-passages` and
-`restored-passages` need no HTML).
+[Capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) leaves
+routing intact. Check `web_observation` hashes by turn and channel.
+Missing scans leave coverage unknown; cached and restored passages need no HTML.
 
 Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replayed
 batches on one unchanged cached page can prompt tools-off synthesis before
@@ -129,13 +130,13 @@ URL, 6 overall (rereads and digests included). A finite completion budget
 keeps half (up to the reply cap) for planning and synthesis; first-call
 usage calibrates restored evidence.
 
-In chat, an identical cached selection returns `already_delivered`,
-repeating no passages or receipts; truncated answers still fail.
+Identical cached selections return `already_delivered` without repeating
+passages or receipts. Truncated answers fail.
 `/api/chat` puts successful read metadata in `detail.details.web_reads`.
 
-`web.run_limits` (off by default) pre-counts searches and reads; excess
-calls return `WEB_RUN_BUDGET`, and [server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
-reserve one answer turn within their caps. Standalone research has discovery
+`web.run_limits` (default off) pre-counts searches and reads; excess calls
+return `WEB_RUN_BUDGET`. [Server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)
+reserve one answer turn. Standalone research has discovery
 (1,200 seconds, holding the search slot; also bounding pages, bytes and
 per-origin reads) and synthesis (1,800 seconds) deadlines. Ranges and
 `tool_offer: when_asked`: [config](../assets/config.default.yaml).
