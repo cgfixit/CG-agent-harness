@@ -34,12 +34,13 @@ triple-gate topology.
 | Routes / console listing / roles | `src/server/routes/mod.rs` (`REGISTERED_PATHS`, `ROUTE_CAPS`), `src/common/authz.rs`, `views.rs` |
 | Install / local verify | `scripts/verify-local.sh`, `scripts/smoke-ollama.sh`, `docs/INSTALL.md`, `docs/MODELS.md` |
 | Provider keys, spend, cloud consent | `src/common/credential_store.rs` (`update_verified`), `src/server/env_keys.rs`, `src/llm/spend.rs`, `src/common/bounded_log.rs`, `src/server/routes/core.rs` |
-| Packaging / release | `scripts/package-release.sh`, `docs/RELEASING.md`, `docs/DESKTOP.md` |
+| Packaging / release, live Mac run | `scripts/package-desktop.sh`, `scripts/package-release.sh`, `scripts/e2e-live-mac.py`, `docs/RELEASING.md`, `docs/DESKTOP.md` |
 | Web search, fetch, research, capture | `src/server/web_*.rs` (`web_observe.rs`, `web_capture.rs`), `chat_web.rs`, `docs/SECURE_RESEARCH.md`, `docs/WEB_DECISION_ROUTER.md` |
 | PDF text, `/browse` (read-only jobs, takeover, sidecar build check) | `src/common/pdf_text.rs`, `src/common/browser_host.rs`, `src/server/browser_jobs.rs`, `browser/sidecar.mjs`, `docs/Browser-Use.md` |
 | MCP (outbound client, inbound memory gateway) | `src/server/mcp*.rs`, `src/common/mcp*.rs`, `docs/MCP.md` |
 | Memory, notes, facts | `src/server/structured_memory*.rs`, `docs/STRUCTURED_MEMORY.md` |
-| Dependencies, telemetry | `docs/DEPENDENCIES.md`, both `deny.toml`, `browser/package-lock.json` |
+| Dependencies, telemetry | `docs/DEPENDENCIES.md`, both `deny.toml`, `browser/package-lock.json`, `scripts/playwright-pin-bump.py` |
+| Tests | `tests/README.md` (what each file proves), `tests/common/mod.rs` |
 
 Any other feature: the "Changing / Read first" table in `AGENTS.md`.
 
@@ -53,12 +54,12 @@ Any other feature: the "Changing / Read first" table in `AGENTS.md`.
 | `cgagentharness-gotchas` | Install/verify, desktop packaging, Chrome acceptance CI, clippy fights, write-gate debugging, "hangs" / false greens |
 | `cgagentharness-write-policy-redteam` | Hardening or changing writer, write gates, git approval, shim argv encoding, or clone jail |
 | `cgagentharness-config-guard` | Before merging `assets/config.default.yaml` changes; when asked to check config |
-| `verification-specialist` | Adversarial independent verify of a *supplied* change (try to break it; no project mutation) |
+| `verification-specialist` | Try to break a *supplied* change; no project mutation |
 | `cgagentharness-runtime-invariant-check` | Report-only walkthrough of the runtime invariants before pushing a core-path PR |
 | `verify-cg-agent-harness` | Linux/macOS proof of account sign-in, the loopback console, a web URL check and netconnect status from an empty home |
 | `dep-sync` | Fix (or, report-only, list) Cargo, toolchain, deny and CI drift against `origin/main` |
 | `run-cg-agent-harness`, `doc-sync`, `cgagentharness-otel-hardening` | Operator-only: ask the operator to run them |
-| `cgagentharness-optimize` | Focused improvement scans that may open a draft PR |
+| `cgagentharness-optimize` | Improvement scans; may open a draft PR |
 
 `cgagentharness-verify` and `cgagentharness-release` exist only under
 `.codex/skills/`.

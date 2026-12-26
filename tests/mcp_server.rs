@@ -326,7 +326,8 @@ async fn bounded_results_and_rates_preserve_service() {
         .0,
         200
     );
-    assert_eq!(call(&g, &alice, "tools/list", json!({})).await.0, 429);
+    let (status, limited) = call(&g, &alice, "tools/list", json!({})).await;
+    assert_eq!((status, limited["error"].as_str()), (429, Some("MCP_RATE_LIMIT")));
 }
 #[test]
 fn key_store_hashes_caps_rotates_revokes_and_never_resets_initialized_data() {
@@ -491,31 +492,33 @@ async fn slow_body_holds_bounded_permit_times_out_and_recovers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (_s, g, _keys, alice, _) = fixture(
         ALL,
-        &[("mcp.server.concurrency", "1"), ("mcp.server.request_timeout_sec", "1")],
+        &[("mcp.server.concurrency", "1"), ("mcp.server.request_timeout_sec", "2")],
     )
     .await;
     let mut slow = tokio::net::TcpStream::connect(g.address).await.unwrap();
     let request=format!("POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{{",g.address,alice);
     slow.write_all(request.as_bytes()).await.unwrap();
-    // Poll for the occupied permit instead of assuming a fixed scheduling delay.
-    tokio::time::timeout(Duration::from_millis(700), async {
+    // Poll for the occupied permit instead of assuming a fixed scheduling delay. The code tells it
+    // from the rate limit, which also answers 429 and would end the poll with no permit held.
+    tokio::time::timeout(Duration::from_millis(1_800), async {
         loop {
-            if call(&g, &alice, "tools/list", json!({})).await.0 == 429 {
+            let (status, body) = call(&g, &alice, "tools/list", json!({})).await;
+            if (status, body["error"].as_str()) == (429, Some("MCP_BUSY")) {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
     .unwrap();
     let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), slow.read_to_end(&mut response))
+    tokio::time::timeout(Duration::from_secs(10), slow.read_to_end(&mut response))
         .await
         .unwrap()
         .unwrap();
     assert!(String::from_utf8_lossy(&response).contains("MCP_TIMEOUT"));
     // The slow body's permit is dropped before its timeout response is sent, so a busy answer (429) on the
-    // first recovery call is a leak and fails at once. That call has the same one-second budget and runs
+    // first recovery call is a leak and fails at once. That call has the same two-second budget and runs
     // key authentication on a blocking thread; a loaded runner may time it out (408). A timed-out
     // blocking task cannot be cancelled and keeps the permit until it returns, so after a 408 a later
     // 429 is that task, not the slow body. Wait it out, bounded by a deadline.
@@ -551,7 +554,8 @@ async fn global_rate_limits_invalid_credentials_and_disabled_store_refuses() {
     .await;
     assert!(disabled.to_string().contains("MCP_MEMORY_DISABLED"));
     assert_eq!(call(&g, "unknown", "tools/list", json!({})).await.0, 401);
-    assert_eq!(call(&g, "different unknown", "tools/list", json!({})).await.0, 429);
+    let (status, limited) = call(&g, "different unknown", "tools/list", json!({})).await;
+    assert_eq!((status, limited["error"].as_str()), (429, Some("MCP_RATE_LIMIT")));
 }
 
 #[tokio::test]

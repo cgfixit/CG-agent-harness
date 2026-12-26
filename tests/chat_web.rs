@@ -2449,10 +2449,8 @@ async fn loop_search_falls_back_from_a_down_tavily_and_audits_the_provider() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the test fixture binds only an ephemeral loopback port.
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
-    // A loopback port with nothing listening: Tavily is down.
-    let down = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the test fixture binds only an ephemeral loopback port.
-    let down_addr = down.local_addr().unwrap();
-    drop(down);
+    // A loopback port that refuses connections: Tavily is down.
+    let down_addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, common::refused_port())); // DevSkim: ignore DS162092 because the test fixture names only its reserved loopback port.
     let s = common::spawn_server(
         &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
         common::ServerOptions {

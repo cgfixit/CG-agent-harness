@@ -148,8 +148,8 @@ async fn api_keys_panel_writes_dotenv_and_never_returns_values() {
         std::os::unix::fs::symlink(&foreign, s.home.join(".env")).unwrap();
         assert_eq!(s.get_json("/api/keys").await.0, 500);
         assert_eq!(
-            s.post_json("/api/keys", json!({"clear":["DEEPAGENT_API_KEY"]})).await.0,
-            400
+            s.refused("/api/keys", json!({"clear":["DEEPAGENT_API_KEY"]})).await,
+            (400, "ENV_KEY_REJECTED".into())
         );
         assert_eq!(std::fs::read_to_string(foreign).unwrap(), retained);
     }
@@ -1713,6 +1713,47 @@ async fn shared_web_policy_changes_are_audited_by_count() {
         !audit.contains("audit-fixture.example"),
         "rules stay in the policy file"
     );
+}
+
+/// The block list lets every public URL through that no rule names, so opening it
+/// needs a literal `confirm: true`; going back to the allowlist only narrows access.
+#[tokio::test]
+async fn opening_the_block_list_needs_confirm_and_a_refusal_changes_nothing() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let (policy_file, _) = s.state.web.policy_file();
+    let before = std::fs::read(&policy_file).ok();
+    for body in [
+        json!({"mode": "denylist"}),
+        json!({"mode": "denylist", "confirm": false}),
+    ] {
+        let (status, reply) = s.post_json("/api/web/mode", body.clone()).await;
+        assert_eq!(
+            (status, code(&reply).as_str()),
+            (403, "WEB_MODE_CONFIRM_REQUIRED"),
+            "{body}"
+        );
+        assert_eq!(
+            std::fs::read(&policy_file).ok(),
+            before,
+            "{body}: the policy was written"
+        );
+    }
+    let (status, reply) = s
+        .post_json("/api/web/mode", json!({"mode": "denylist", "confirm": "true"}))
+        .await;
+    assert_eq!((status, code(&reply).as_str()), (422, "VALIDATION_ERROR"));
+    assert_eq!(s.audit_log().matches("\"web.policy_mode\"").count(), 0);
+
+    for body in [
+        json!({"mode": "denylist", "confirm": true}),
+        json!({"mode": "allowlist"}),
+    ] {
+        let (status, reply) = s.post_json("/api/web/mode", body.clone()).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply["mode"], body["mode"], "{reply}");
+    }
+    assert_eq!(s.audit_log().matches("\"web.policy_mode\"").count(), 2);
 }
 
 fn json_body(response: &str) -> serde_json::Value {

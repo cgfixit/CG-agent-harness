@@ -28,6 +28,8 @@ const LINUX_OS_RO_FILES: &[&str] = &[
     "/etc/localtime",
     "/etc/hosts",
 ];
+/// The host's name servers, bound only into a sandbox that has the network.
+const LINUX_RESOLVER: &str = "/etc/resolv.conf";
 const MACOS_OS_RO_DIRS: &[&str] = &[
     "/System",
     "/usr/bin",
@@ -223,7 +225,8 @@ fn bwrap_argv_inner(
             out.extend(["--ro-bind".into(), (*dir).into(), (*dir).into()]);
         }
     }
-    for file in LINUX_OS_RO_FILES {
+    let resolver = (!unshare_net).then_some(&LINUX_RESOLVER);
+    for file in LINUX_OS_RO_FILES.iter().chain(resolver) {
         if Path::new(file).exists() {
             out.extend(["--ro-bind".into(), (*file).into(), (*file).into()]);
         }
@@ -296,7 +299,12 @@ pub fn wrap_mcp_stdio(
         let runtime_roots: Vec<&str> = if cfg!(target_os = "macos") {
             MACOS_OS_RO_DIRS.to_vec()
         } else if cfg!(target_os = "linux") {
-            LINUX_OS_RO_DIRS.iter().chain(LINUX_OS_RO_FILES).copied().collect()
+            LINUX_OS_RO_DIRS
+                .iter()
+                .chain(LINUX_OS_RO_FILES)
+                .chain([&LINUX_RESOLVER])
+                .copied()
+                .collect()
         } else {
             vec![]
         };

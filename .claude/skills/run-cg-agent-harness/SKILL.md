@@ -19,10 +19,16 @@ node scripts/chat-browser-acceptance.mjs
 ```
 
 The Python suite uses disposable homes, a real built backend, HTTPS/account
-login and a mock local model. `CGAH_TEST_BINARY` selects another binary. The
+login and a mock local model; one test fetches `https://example.com/` directly,
+so it fails (`WEB_FETCH_FAILED`) without unproxied egress. `CGAH_TEST_BINARY`
+selects another binary (`target/debug/cgagentharness` skips the release build). The
 browser suite uses installed Chrome and a Node runtime with WebSocket; it serves
 mock APIs and checks the real console/CSP. `CHROME_BIN` selects Chrome. Neither
 suite establishes actual-model or native WebKit acceptance.
+
+Without a model or Chrome, the
+[verify-cg-agent-harness](../verify-cg-agent-harness/SKILL.md) `drive.sh` lane
+launches one disposable HTTPS console and proves sign-in in seconds.
 
 For `/browse` (Playwright sidecar plus installed Chrome), mirror CI's
 `browser-guards` job as an unprivileged user; Chrome keeps its sandbox, so the
@@ -40,8 +46,8 @@ python3 scripts/test-browser-route.py target/debug/cgagentharness
 node scripts/browse-console-acceptance.mjs target/debug/cgagentharness
 ```
 
-A smoke home with a hand-written `config.yaml` reads every omitted ship-true
-key as off (except `config::MISSING_MEANS_ON`); `serve` logs one WARN naming them.
+A hand-written `config.yaml` must be mode 0600, and every omitted ship-true key
+reads as off (except `config::MISSING_MEANS_ON`); `serve` logs one WARN naming them.
 
 For a real disposable Chrome/model coding workflow, follow
 `docs/CODING_PIPELINE.md` and `scripts/browser-fixture.py`. That fixture explicitly
@@ -61,6 +67,7 @@ certificate checks. Use its authenticated `account` and `web` CLI examples for
 terminal operations. Preserve existing home/config/model state and never set a
 global Git identity for disposable tests.
 
-Run full repository checks per `AGENTS.md`. Actual native desktop verification is
-macOS-specific and recorded in PR bodies; Linux
-builds do not establish equivalent sandbox or WebKit behavior.
+Run repository checks per `AGENTS.md`. Native desktop verification is
+macOS-only: `scripts/e2e-live-mac.py` drives an installed app against real Ollama
+and Chrome (`macbook-e2e.yml` runs it on the operator's Mac). Linux builds prove
+no sandbox or WebKit equivalence.

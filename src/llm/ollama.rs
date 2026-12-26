@@ -564,18 +564,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_tag_query_is_none_not_an_empty_install() {
-        // Bound but never listening: the port refuses connections and stays
-        // reserved, so a parallel test's server cannot take it and answer.
-        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-        reserved.bind((std::net::Ipv4Addr::LOCALHOST, 0).into()).unwrap(); // DevSkim: ignore DS162092 because this unit test needs a refused loopback port.
-        let port = reserved.local_addr().unwrap().port();
+        let port = crate::common::refused_port();
         let limits = InventoryLimits {
             timeout: Duration::from_secs(2),
             max_bytes: 1 << 16,
         };
         let native = format!("http://127.0.0.1:{port}"); // DevSkim: ignore DS162092 because this unit test needs a refused loopback origin.
         assert!(list_tags(&native, limits, "").await.is_none());
-        drop(reserved);
     }
 
     /// Every native call carries the backend's own key, as the `/api/show`
@@ -820,9 +815,7 @@ mod tests {
     /// chat client would, and still refuses the model.
     #[tokio::test]
     async fn a_closed_ollama_port_is_an_unreachable_show() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // DevSkim: ignore DS162092 because the fixture reserves an ephemeral loopback port only to close it.
-        let native = format!("http://{}", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 because the closed loopback port carries no credentials.
-        drop(listener);
+        let native = format!("http://127.0.0.1:{}", crate::common::refused_port()); // DevSkim: ignore DS162092 DS137138 because the refusing loopback port carries no credentials.
         let limits = crate::llm::inventory::InventoryLimits {
             timeout: Duration::from_secs(2),
             max_bytes: 1 << 16,

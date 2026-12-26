@@ -60,7 +60,7 @@ jobs:
           save-if: false
       - name: Install Linux credential-store build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev
+        run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
       - name: Build the console binary
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cgah-target
