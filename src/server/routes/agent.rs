@@ -497,9 +497,9 @@ fn run_withheld(state: &AppState, owner: &str, outcome: &str) -> ApiError {
 /// The account is rechecked after the audit flush, just before the child
 /// starts, and again once it exits: a disable, deletion, loss of `RunCoding`
 /// or revoked sign-in refuses the step, or withholds its result (audited
-/// `agent_run_withheld`). The child is not stopped mid-flight: these steps are
-/// sized so a slow remote ends in the child's own INDETERMINATE record rather
-/// than a kill (`shim::REAL_REPO_RUN_WRITE_SEC`).
+/// `agent_run_withheld`). Neither that nor a closed console tab stops the child
+/// mid-flight: these steps are sized so a slow remote ends in the child's own
+/// INDETERMINATE record rather than a kill (`shim::REAL_REPO_RUN_WRITE_SEC`).
 async fn run_step_call(state: &Arc<AppState>, user: Caller, ops: OpsRequest) -> ApiResult<Json<Value>> {
     let account = user.as_ref().map(|user| user.0.clone());
     let owner = super::auth::context_owner(user);
@@ -508,7 +508,20 @@ async fn run_step_call(state: &Arc<AppState>, user: Caller, ops: OpsRequest) -> 
     if !owner_still_may_run(state, &owner, &account).await {
         return Err(run_withheld(state, &owner, "refused"));
     }
-    let outcome = agentic_call(state, ops).await;
+    // why: the step runs in its own task because dropping a request future
+    // kills its child. One killed after GitHub opened the pull request but
+    // before the run recorded it leaves that run unpublishable for good.
+    let step = tokio::spawn({
+        let state = state.clone();
+        async move { agentic_call(&state, ops).await }
+    });
+    let outcome = match step.await {
+        Ok(outcome) => outcome,
+        Err(failed) => match failed.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(cancelled) => panic!("run step did not finish: {cancelled}"),
+        },
+    };
     if !owner_still_may_run(state, &owner, &account).await {
         return Err(run_withheld(state, &owner, "withheld"));
     }

@@ -133,7 +133,8 @@ impl Decoder {
             return Err(invalid("model sent data after stream completion"));
         }
         let event: Value = serde_json::from_str(&data).map_err(|_| invalid("malformed model stream"))?;
-        if event.get("error").is_some() {
+        // A null optional field is an absent one, as in the unstreamed reply.
+        if event.get("error").is_some_and(|v| !v.is_null()) {
             return Err(invalid("model stream failed"));
         }
         if self.response.is_null() {
@@ -162,7 +163,7 @@ impl Decoder {
             self.content.push_str(value);
             text = Some(value.to_string());
         }
-        if let Some(calls) = delta.get("tool_calls") {
+        if let Some(calls) = delta.get("tool_calls").filter(|v| !v.is_null()) {
             let calls = calls
                 .as_array()
                 .ok_or_else(|| invalid("malformed streamed tool call"))?;
@@ -349,6 +350,33 @@ mod tests {
             .push(format!("data: {event}\n\ndata: [DONE]\n\n").as_bytes())
             .unwrap();
         assert!(decoder.finish().is_err(), "a missing index cannot be invented");
+    }
+
+    /// Some servers write every unset field as null in each chunk. The unstreamed
+    /// path already reads `"tool_calls": null` as no calls.
+    #[test]
+    fn null_optional_fields_in_a_streamed_answer_are_absent_fields() {
+        let mut decoder = Decoder::default();
+        for (content, finish) in [("Hel", Value::Null), ("lo", Value::Null), ("", json!("stop"))] {
+            let event = json!({"error":null,"usage":null,"choices":[{"index":0,"finish_reason":finish,
+                "delta":{"role":null,"content":content,"reasoning_content":null,"tool_calls":null}}]});
+            decoder.push(format!("data: {event}\n\n").as_bytes()).unwrap();
+        }
+        decoder.push(b"data: [DONE]\n\n").unwrap();
+        let reply = decoder.finish().unwrap();
+        assert_eq!(reply["choices"][0]["message"]["content"], "Hello");
+        assert!(reply["choices"][0]["message"].get("tool_calls").is_none());
+        // Only null is absent: a real error and a mistyped call list still fail.
+        for event in [
+            json!({"error":{"message":"x"},"choices":[]}),
+            json!({"error":"","choices":[]}),
+            json!({"choices":[{"index":0,"delta":{"tool_calls":{}}}]}),
+            json!({"choices":[{"index":0,"delta":{"tool_calls":false}}]}),
+        ] {
+            assert!(Decoder::default()
+                .push(format!("data: {event}\n\n").as_bytes())
+                .is_err());
+        }
     }
 
     #[test]
