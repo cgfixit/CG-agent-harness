@@ -16,24 +16,34 @@ pub(super) fn decode(data: Vec<u8>, content_type: &str, html: bool) -> String {
         return encoding.decode_without_bom_handling(&data[mark..]).0.into_owned();
     }
     let declared = label(content_type)
-        .or_else(|| {
-            html.then(|| meta_label(&data))
-                .flatten()
-                // HTML: a page whose `<meta>` was readable as ASCII is not UTF-16.
-                .filter(|encoding| *encoding != encoding_rs::UTF_16LE && *encoding != encoding_rs::UTF_16BE)
-        })
+        .or_else(|| html.then(|| meta_label(&data)).flatten())
+        // UTF-16 text has a zero byte in every space and line break.
+        .filter(|encoding| ![encoding_rs::UTF_16LE, encoding_rs::UTF_16BE].contains(encoding) || data.contains(&0))
         // The placeholder for retired encodings decodes to nothing but an error mark.
         .filter(|encoding| *encoding != encoding_rs::REPLACEMENT);
     if let Some(encoding) = declared.filter(|encoding| !encoding.is_ascii_compatible()) {
         return encoding.decode_without_bom_handling(&data).0.into_owned();
     }
     String::from_utf8(data).unwrap_or_else(|invalid| {
+        let data = invalid.as_bytes();
         declared
+            .filter(|_| !mostly_utf8(data))
             .unwrap_or(encoding_rs::UTF_8)
-            .decode_without_bom_handling(invalid.as_bytes())
+            .decode_without_bom_handling(data)
             .0
             .into_owned()
     })
+}
+
+/// A stray byte in UTF-8 text: legacy text rarely forms one valid multibyte
+/// character per invalid sequence, let alone more than four.
+fn mostly_utf8(data: &[u8]) -> bool {
+    let (mut valid, mut invalid) = (0usize, 0usize);
+    for chunk in data.utf8_chunks() {
+        valid += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        invalid += usize::from(!chunk.invalid().is_empty());
+    }
+    valid > 4 * invalid
 }
 
 /// The encoding named after `charset=` in a header value or a `<meta>` tag.
@@ -52,6 +62,7 @@ fn label(text: &str) -> Option<&'static Encoding> {
 }
 
 /// The first usable `<meta … charset=…>` outside a comment near the page start.
+/// A `content` counts only with `http-equiv`: a description may say "charset=".
 fn meta_label(data: &[u8]) -> Option<&'static Encoding> {
     let head = String::from_utf8_lossy(&data[..data.len().min(META_SCAN_BYTES)]).to_ascii_lowercase();
     let mut rest = head.as_str();
@@ -62,7 +73,8 @@ fn meta_label(data: &[u8]) -> Option<&'static Encoding> {
             continue;
         }
         let end = rest.find('>')?;
-        if let Some(found) = rest[..end].strip_prefix("<meta").and_then(label) {
+        let declares = |tag: &&str| !tag.contains("content") || tag.contains("http-equiv");
+        if let Some(found) = rest[..end].strip_prefix("<meta").filter(declares).and_then(label) {
             return Some(found);
         }
         rest = &rest[end..];
@@ -96,7 +108,16 @@ mod tests {
         assert_eq!(html("text/plain; charset=utf-16le", b"h\0i\0"), "hi");
         // ASCII bytes throughout, yet not UTF-8 text.
         assert_eq!(html("text/plain; charset=iso-2022-jp", b"\x1b$BF|K\\\x1b(B"), "日本");
-        // A stale legacy label on a UTF-8 page.
+        // A label that UTF-16 text would contradict, and prose about charsets.
+        assert_eq!(html("text/html; charset=utf-16", b"<p>hi"), "<p>hi");
+        let prose = b"<meta name=description content='fix charset=gbk'><meta charset=iso-8859-1>Caf\xe9";
+        assert!(html("text/html", prose).ends_with("Café"));
+        // A stale legacy label on a UTF-8 page, also with one broken byte.
+        let broken = [&b"Caf\xe9 "[..], "“naïve” déjà".as_bytes()].concat();
+        assert_eq!(
+            html("text/html; charset=iso-8859-1", &broken),
+            "Caf\u{fffd} “naïve” déjà"
+        );
         assert_eq!(html("text/html; charset=iso-8859-1", "Café".as_bytes()), "Café");
         assert_eq!(html("text/html; charset=utf-8", "Café".as_bytes()), "Café");
     }

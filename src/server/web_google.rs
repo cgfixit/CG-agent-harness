@@ -386,20 +386,21 @@ fn api_listing(query: &str, body: &[u8], limit: usize) -> Result<(Vec<SearchResu
 }
 
 /// One `site:` or `-site:` word as (excluded, host, path). `None` leaves the
-/// word to the provider: a constraint that cannot be read must not drop every
-/// row. A leading dot (`site:.gov`, `site:*.gov`) names a whole suffix, and a
+/// word to the provider: a constraint that cannot be read must not drop rows. A leading dot (`site:.gov`, `site:*.gov`) names a whole suffix, and a
 /// path counts up to its first wildcard.
 fn site_constraint(word: &str) -> Option<(bool, String, String)> {
     let word = word.trim_start_matches('(');
     let (excluded, word) = (word.starts_with('-'), word.trim_start_matches('-'));
     let raw = word
-        .strip_prefix("site:")?
+        .split_at_checked(5)
+        .filter(|(name, _)| name.eq_ignore_ascii_case("site:"))?
+        .1
         .trim_end_matches([')', ',', ';', '.', '"', '\''])
         .trim_start_matches(['"', '\'']);
-    let raw = raw
-        .strip_prefix("https://")
-        .or_else(|| raw.strip_prefix("http://"))
-        .unwrap_or(raw);
+    let raw = match raw.split_once("://") {
+        Some((scheme, rest)) if ["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) => rest,
+        _ => raw,
+    };
     let bare = raw.trim_start_matches("*").trim_start_matches('.');
     let url = url::Url::parse(&format!("https://{bare}")).ok()?;
     let host = url.host_str()?;
@@ -416,11 +417,22 @@ fn site_constraint(word: &str) -> Option<(bool, String, String)> {
 /// Provider `site:` echoes are hints; enforce recognizable host/path constraints locally.
 fn filter_sites(query: &str, value: &mut Value) {
     // A negated group negates words this reads one by one: leave it to the provider.
-    let negated_sites = |group: &str| group.split(')').next().is_some_and(|words| words.contains("site:"));
+    let negated_sites = |group: &str| {
+        group
+            .split(')')
+            .next()
+            .is_some_and(|words| words.to_ascii_lowercase().contains("site:"))
+    };
     if query.split("-(").skip(1).any(negated_sites) {
         return;
     }
-    let constraints: Vec<_> = query.split_whitespace().filter_map(site_constraint).collect();
+    let mut constraints: Vec<_> = query.split_whitespace().filter_map(site_constraint).collect();
+    // One site this cannot read (`site:.gov OR site:edu`) opens the whole choice.
+    let unread = query.split_whitespace().any(|word| {
+        let word = word.trim_start_matches('(').to_ascii_lowercase();
+        word.starts_with("site:") && site_constraint(&word).is_none()
+    });
+    constraints.retain(|(excluded, ..)| *excluded || !unread);
     if constraints.is_empty() {
         return;
     }
@@ -1325,7 +1337,12 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let all = ["www.gao.gov", "old.reddit.com", "stackoverflow.com", "notreddit.com"];
-        for query in ["budget site:.gov", "budget site:*.gov", "budget site:gao.gov, please"] {
+        for query in [
+            "budget site:.gov",
+            "budget site:*.gov",
+            "budget site:gao.gov, please",
+            "budget Site:HTTPS://GAO.gov",
+        ] {
             assert_eq!(kept(query), all[..1], "{query}");
         }
         assert_eq!(kept("rust -site:.gov"), all[1..]);
@@ -1341,6 +1358,7 @@ mod tests {
             "rust -(site:reddit.com OR site:gao.gov)",
             "rust site:reddit",
             "rust site:",
+            "rust (site:.gov OR site:edu)",
         ] {
             assert_eq!(kept(query), all, "{query}");
         }

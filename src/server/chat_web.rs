@@ -254,7 +254,8 @@ fn tool_args_record(name: &str, args: &str) -> Value {
 }
 
 /// What a call asks for, so a replay is recognised however the model spells it.
-/// `refresh` is left out: a read that reaches the origin adds evidence itself.
+/// `refresh` is left out: the page text a read returns joins the key instead,
+/// because a chat turn reads fresh unless told otherwise.
 fn ask_key(name: &str, args: &str) -> String {
     match name {
         "web_search" => serde_json::from_str::<SearchArgs>(args)
@@ -2289,10 +2290,10 @@ async fn run_inner(
                     json!({"error":failure.code,"message":message,"notice":notice})
                 }
             };
-            let from_origin = name == "web_fetch" && result.get("error").is_none() && result["cache_reused"] != true;
+            let page = result["content_hash"].as_str().unwrap_or("");
             replays.record(
-                ask,
-                from_origin || new_ranges > ranges_before || searches.len() > searches_before,
+                format!("{ask}{page}"),
+                new_ranges > ranges_before || searches.len() > searches_before,
             );
             if result.get("error").is_none() {
                 // Provider listings (SerpAPI, Tavily) are not URL evidence.

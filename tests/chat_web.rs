@@ -2037,8 +2037,9 @@ async fn chat_origin_grant_fetches_within_bound_and_refuses_n_plus_one() {
         get(move || {
             let reads = read_count.clone();
             async move {
-                reads.fetch_add(1, Ordering::SeqCst);
-                ([("content-type", "text/plain")], "PHASE2_FETCH_OK")
+                // New text each time: re-reading an unchanged page ends the turn earlier.
+                let read = reads.fetch_add(1, Ordering::SeqCst);
+                ([("content-type", "text/plain")], format!("PHASE2_FETCH_OK {read}"))
             }
         }),
     );
@@ -6020,9 +6021,14 @@ async fn each_local_model_call_records_tool_offer_and_finish_reason_without_text
 }
 
 /// Serves two pages and a model that plays `script` while it is offered tools,
-/// then repeats its last two entries until they are withdrawn. Returns the
-/// finished reply (or loop run) and the tool calls that ran.
-async fn replaying_model(script: &'static [(&'static str, &'static str)], loop_turn: bool) -> (Value, usize, String) {
+/// then repeats its last two entries until they are withdrawn. `refresh` is
+/// sent as given, or omitted. Returns the finished reply (or loop run) and the
+/// tool calls that ran.
+async fn replaying_model(
+    script: &'static [(&'static str, &'static str)],
+    refresh: Option<bool>,
+    loop_turn: bool,
+) -> (Value, usize, String) {
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = calls.clone();
     let fixture = common::ollama_router()
@@ -6050,7 +6056,10 @@ async fn replaying_model(script: &'static [(&'static str, &'static str)], loop_t
                         script.len() - 2 + (index - script.len()) % 2
                     };
                     let (page, focus) = script[step];
-                    let args = json!({"url":format!("http://docs.example/docs/{page}"),"query":focus,"refresh":false}); // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+                    let mut args = json!({"url":format!("http://docs.example/docs/{page}"),"query":focus}); // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+                    if let Some(refresh) = refresh {
+                        args["refresh"] = json!(refresh);
+                    }
                     Json(tool_call_reply(
                         "web_fetch",
                         &args.to_string(),
@@ -6112,8 +6121,9 @@ async fn replaying_model(script: &'static [(&'static str, &'static str)], loop_t
 /// `GOAL_DONE`, spent every call `web.chat_tool_calls` allows (30 as shipped).
 #[tokio::test]
 async fn a_replayed_read_plan_ends_web_use_after_one_verification_pass() {
-    for loop_turn in [false, true] {
-        let (result, calls, audit) = replaying_model(&[("a", "evidence"), ("b", "evidence")], loop_turn).await;
+    // Omitted, a chat reads the origin each time and a loop reads its cache.
+    for (loop_turn, refresh) in [(false, None), (false, Some(false)), (true, None), (true, Some(false))] {
+        let (result, calls, audit) = replaying_model(&[("a", "evidence"), ("b", "evidence")], refresh, loop_turn).await;
         assert_eq!(calls, 5, "a, b, one full verification pass, then the pass that ends it");
         assert!(audit.contains(r#""event":"web_replay_stop""#));
         if loop_turn {
@@ -6139,7 +6149,7 @@ async fn a_new_focus_restarts_a_replayed_read_plan() {
         ("a", "second focus"),
         ("b", "second focus"),
     ];
-    let (result, calls, _) = replaying_model(script, false).await;
+    let (result, calls, _) = replaying_model(script, None, false).await;
     assert_eq!(result["reply"], "Answered from both pages.", "{result}");
     assert_eq!(calls, 9, "each focus gets its own first read and verification pass");
 }
