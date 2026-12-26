@@ -44,7 +44,7 @@ flowchart TD
 
 ## Design invariants
 
-[INVARIANTS.md](INVARIANTS.md) holds the contracts; [the guard](tests/invariant_guard.rs) and focused tests check them. Accounts are not tenants ([shared state](SECURITY.md#local-authority-and-shared-resources)).
+[INVARIANTS.md](INVARIANTS.md) holds the contracts; [the guard](tests/invariant_guard.rs) checks them. Accounts are not tenants ([shared state](SECURITY.md#local-authority-and-shared-resources)).
 
 - **Loopback only.** Other binds are refused; fresh homes need HTTPS and login.
 - **Process isolation (I6).** Coding runs only as an `agentic` child behind an allowlisted [shim](src/shim/mod.rs); browser children get no provider keys.
@@ -52,6 +52,7 @@ flowchart TD
 - **Current permission.** Reads are DNS-pinned to public addresses; policy and sign-ins are rechecked after waits and before delivery.
 - **Strict config.** Gates need literal YAML `true`; malformed numbers and linked or non-regular job files stop startup.
 - **No secrets out, no telemetry.** Keys default to the OS credential store ([exceptions](docs/INSTALL.md#supported-managed-keys)) and never reach responses, logs or model context; both `deny.toml` files ban telemetry crates.
+- **Audit on save.** A closed tab still records the save.
 
 ## Quick start
 
