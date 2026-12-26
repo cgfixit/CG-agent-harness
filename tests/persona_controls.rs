@@ -554,6 +554,75 @@ async fn an_operator_reads_the_current_persona_to_propose_but_never_its_history(
     );
 }
 
+/// Proposals from any role share the history with the administrator's backups:
+/// they stop at their own limit, and a decided one makes room for the next.
+#[tokio::test]
+async fn proposals_never_fill_the_room_a_save_needs_and_decided_ones_make_way() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default().with("auth.enabled", "true")).await;
+    let admin = signed_in(&s, "persona-admin", "admin").await;
+    let operator = signed_in(&s, "persona-operator", "operator").await;
+    std::fs::write(s.home.join("soul.md"), "KEEP_ME").unwrap();
+    let (_, doc) = as_account(&s, &admin, Method::GET, "/api/soul/document", None).await;
+    let propose = |n: usize| {
+        let body = json!({"content":format!("PROPOSAL {n}"),"base_revision":doc["revision"],"reason":"suggest"});
+        as_account(&s, &operator, Method::POST, "/api/soul/proposals", Some(body))
+    };
+    let mut ids = Vec::new();
+    for n in 0..16 {
+        let (status, proposal) = propose(n).await;
+        assert_eq!(status, 200, "proposal {n}");
+        ids.push(proposal);
+    }
+    let (status, refused) = propose(16).await;
+    assert_eq!((status, code(&refused).as_str()), (400, "SOUL_HISTORY_FULL"));
+
+    // Every pending id is listed for the administrator who has to decide it.
+    let (_, managed) = as_account(&s, &admin, Method::GET, "/api/soul/document", None).await;
+    let listed = managed["pending_proposals"].as_array().unwrap();
+    assert_eq!(listed.len(), 16);
+    assert!(ids.iter().all(|proposal| listed.contains(&proposal["id"])));
+    let (_, own) = as_account(&s, &operator, Method::GET, "/api/soul/document", None).await;
+    assert!(
+        own.get("pending_proposals").is_none(),
+        "history stays the administrator's"
+    );
+
+    let reject = json!({"revision":ids[3]["revision"],"reason":"no","confirm":true,"apply":false});
+    let path = |n: usize| format!("/api/soul/proposals/{}", ids[n]["id"].as_str().unwrap());
+    let (status, _) = as_account(&s, &admin, Method::POST, &path(3), Some(reject)).await;
+    assert_eq!(status, 200, "the rejection");
+    let (status, decided) = as_account(&s, &admin, Method::GET, &path(3), None).await;
+    assert_eq!(
+        (status, decided["status"].as_str()),
+        (200, Some("rejected")),
+        "kept until room is needed"
+    );
+    assert_eq!(propose(17).await.0, 200, "the decided proposal made way");
+    let (status, gone) = as_account(&s, &admin, Method::GET, &path(3), None).await;
+    assert_eq!((status, code(&gone).as_str()), (400, "SOUL_PROPOSAL"));
+    for n in (0..16).filter(|n| *n != 3) {
+        let (_, pending) = as_account(&s, &admin, Method::GET, &path(n), None).await;
+        assert_eq!(pending["status"], "pending", "proposal {n}");
+    }
+
+    // The administrator's saves still have their half, each with its backup.
+    let mut base = doc["revision"].clone();
+    for n in 0..16 {
+        let edit = json!({"content":format!("SAVE {n}"),"base_revision":base,"reason":"edit","confirm":true});
+        let (status, saved) = as_account(&s, &admin, Method::POST, "/api/soul/document", Some(edit)).await;
+        assert_eq!(status, 200, "save {n}");
+        base = saved["revision"].clone();
+    }
+    let edit = json!({"content":"ONE TOO MANY","base_revision":base,"reason":"edit","confirm":true});
+    let (status, refused) = as_account(&s, &admin, Method::POST, "/api/soul/document", Some(edit)).await;
+    assert_eq!(
+        (status, code(&refused).as_str()),
+        (400, "SOUL_HISTORY_FULL"),
+        "nothing decided is left to drop"
+    );
+}
+
 /// A save keeps the replaced persona under its revision first. If that file
 /// already holds other text, saving would lose the only good copy, so the save
 /// is refused and both files stay as they were.

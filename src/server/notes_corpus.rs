@@ -285,7 +285,8 @@ impl NotesCorpus {
 
     /// Bytes are read and digest-checked under the store lock; PDF extraction
     /// runs after it is released, so a slow PDF never blocks uploads, deletes
-    /// or other owners' prompts. A note deleted meanwhile is left out.
+    /// or other owners' prompts. A note deleted meanwhile, or over a limit
+    /// lowered since its upload, is left out.
     pub fn verified_texts(&self, owner: &str) -> Result<Vec<VerifiedAttachment>> {
         let snapshot = {
             let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -299,7 +300,13 @@ impl NotesCorpus {
         let mut out = Vec::with_capacity(snapshot.len());
         for (blob, bytes) in snapshot {
             let pdf = blob.magic_mime == pdf_text::MIME;
-            let text = classify_note(&bytes, &self.limits, pdf, deadline)?;
+            let text = match classify_note(&bytes, &self.limits, pdf, deadline) {
+                Ok(text) => text,
+                // Stored under a higher limit than today's: this note stays out
+                // of the prompt, and the owner's other notes and chat go on.
+                Err(e) if e.code == "NOTES_TOO_LARGE" => continue,
+                Err(e) => return Err(e),
+            };
             drop(bytes);
             let injection_hits = scanner.scan_normalized(&text).len();
             let (text, sentinels_removed) = neutralize_sentinels(&text);
@@ -932,6 +939,37 @@ mod tests {
         // Only absence is recoverable; altered bytes still fail verification.
         std::fs::write(dir.path().join(note_rel(&notes[1]).unwrap()), "tampered").unwrap();
         assert_eq!(store.verified_texts("alice").unwrap_err().code, "NOTES_NOT_FOUND");
+    }
+
+    #[test]
+    fn a_note_over_a_lowered_limit_leaves_the_rest_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NotesCorpus::open(dir.path(), limits()).unwrap();
+        let large = "large ".repeat(400);
+        store
+            .store("alice", &[file("big.md", &large), file("small.md", "surviving")])
+            .unwrap();
+        drop(store);
+        let lowered = NotesLimits {
+            max_file_bytes: 1024,
+            ..limits()
+        };
+        let store = NotesCorpus::open(dir.path(), lowered).unwrap();
+        let texts = store.verified_texts("alice").unwrap();
+        assert_eq!(texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["surviving"]);
+        assert!(store
+            .fence_for_query("alice", "surviving", 4000)
+            .unwrap()
+            .contains("surviving"));
+        assert_eq!(
+            store.list_for_owner("alice").unwrap().len(),
+            2,
+            "the owner still sees both"
+        );
+        drop(store);
+        // Nothing was deleted: the limit alone decides.
+        let store = NotesCorpus::open(dir.path(), limits()).unwrap();
+        assert_eq!(store.verified_texts("alice").unwrap().len(), 2);
     }
 
     #[test]

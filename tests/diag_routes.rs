@@ -466,6 +466,50 @@ async fn a_staged_excerpt_reaches_one_local_turn_and_is_refused_elsewhere() {
     assert_eq!(forgot["cleared"], true);
 }
 
+/// A turn refused before its reply, or whose model call failed, stored
+/// nothing: the excerpt is still there for the corrected or repeated turn.
+#[tokio::test]
+async fn a_failed_turn_keeps_the_staged_excerpt_for_the_retry() {
+    let model = start_mock_model().await;
+    let s = server(&model, true).await;
+    let admin = account(&s, "ops-admin", "admin").await;
+    let (_, session) = json_call(&s, &admin, Method::POST, "/api/sessions", Some(json!({"title":"diag"}))).await;
+    let sid = session["session_id"].as_str().unwrap().to_string();
+    json_call(&s, &admin, Method::GET, "/api/diag/read?file=audit.jsonl&last=3", None).await;
+    let stage = Some(json!({"session_id": sid}));
+    let (status, staged) = json_call(&s, &admin, Method::POST, "/api/diag/inject", stage).await;
+    assert_eq!(status, 200, "staging the excerpt");
+    let turn = |body: serde_json::Value| json_call(&s, &admin, Method::POST, "/api/chat", Some(body));
+
+    let unknown = json!({"session_id": sid, "message": "what went wrong?", "attachment_ids": ["6cbca933-b650-466c-a2fb-0b7520181256"]});
+    let (status, body) = turn(unknown).await;
+    assert_eq!(
+        (status, code(&body).as_str()),
+        (404, "ATTACHMENT_NOT_FOUND"),
+        "the refused turn"
+    );
+    model.set_reply(common::ok_reply("", 10, 2));
+    let (status, body) = turn(json!({"session_id": sid, "message": "what went wrong?"})).await;
+    assert_eq!(
+        (status, code(&body).as_str()),
+        (502, "EMPTY_MODEL_RESPONSE"),
+        "the failed turn"
+    );
+    assert!(common::turn_message(&model.last_request().unwrap()).contains("<<<DIAG_DATA>>>"));
+    model.set_reply(common::ok_reply("pong", 10, 2));
+    let (_, now) = json_call(&s, &admin, Method::GET, "/api/diag", None).await;
+    assert_eq!(now["staged"]["sha256"], staged["sha256"], "still staged after both");
+
+    let (status, body) = turn(json!({"session_id": sid, "message": "what went wrong?"})).await;
+    assert_eq!(status, 200, "the retry");
+    assert!(common::turn_message(&model.last_request().unwrap()).contains("<<<DIAG_DATA>>>"));
+    let (_, now) = json_call(&s, &admin, Method::GET, "/api/diag", None).await;
+    assert!(now["staged"].is_null(), "the stored turn consumed it");
+    let (status, _) = turn(json!({"session_id": sid, "message": "again"})).await;
+    assert_eq!(status, 200);
+    assert!(!common::turn_message(&model.last_request().unwrap()).contains("DIAG_DATA"));
+}
+
 /// An excerpt staged by a request that was already past its role check when an
 /// admin changed the role (the route's `forget_owner` ran first) still never
 /// reaches the account's next turn under a role without log reads: delivery
