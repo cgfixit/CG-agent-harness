@@ -231,7 +231,19 @@ jobs:
           DEEPAGENT_API_KEY: ""
         run: |
           set -euo pipefail
-          for mode in guards takeover enter reach; do
+          echo "== browser guards"
+          guard_log=$(mktemp "$RUNNER_TEMP/browser-guards.XXXXXX")
+          trap 'rm -f "$guard_log"' EXIT
+          target/debug/cgagentharness browser guards --sidecar=browser/sidecar.mjs | tee "$guard_log"
+          if ! grep -q '^frame cross-site -> same-site -> cross-site -> ' "$guard_log"; then
+            echo "::error::Missing A3 frame re-navigation result (#1247)"
+            exit 1
+          fi
+          if ! grep -q '^late form decided after the window -> ' "$guard_log"; then
+            echo "::error::Missing A4 late-write result (#1247)"
+            exit 1
+          fi
+          for mode in takeover enter reach; do
             echo "== browser $mode"
             target/debug/cgagentharness browser "$mode" --sidecar=browser/sidecar.mjs
           done
