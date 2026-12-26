@@ -287,20 +287,22 @@ fn parse_proc_mask(hex: &str) -> Option<u8> {
     u8::try_from(value.count_ones()).ok()
 }
 
+/// Six octets as `aa:bb:cc:dd:ee:ff`. macOS `arp` prints `0:1c:42:0:0:8`, so a
+/// one-digit octet is padded.
 #[cfg(any(test, feature = "test-support", target_os = "linux", target_os = "macos"))]
 fn normalize_mac(raw: &str) -> Option<String> {
     let parts: Vec<&str> = raw.split(':').collect();
     if parts.len() != 6
         || !parts
             .iter()
-            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+            .all(|part| matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_hexdigit()))
     {
         return None;
     }
     Some(
         parts
             .iter()
-            .map(|part| part.to_ascii_lowercase())
+            .map(|part| format!("{:0>2}", part.to_ascii_lowercase()))
             .collect::<Vec<_>>()
             .join(":"),
     )
@@ -370,6 +372,24 @@ livingroom (192.168.1.50) at ab:cd:ef:01:23:45 on en0 ifscope [ethernet]
         assert!(rows.iter().all(|row| !row.address.to_string().contains(':')));
         assert_eq!(rows[2].hostname.as_deref(), Some("livingroom"));
         assert_eq!(rows[3].mac, None);
+    }
+
+    /// macOS `arp` prints each octet without its leading zero.
+    #[test]
+    fn bsd_arp_pads_the_octets_macos_prints_short() {
+        let text = "\
+? (192.168.1.1) at 0:1c:42:0:0:8 on en0 ifscope [ethernet]
+? (192.168.1.2) at A:b:c:d:e:f on en0 ifscope [ethernet]
+? (192.168.1.3) at 0:1c:42:0:8 on en0 ifscope [ethernet]
+? (192.168.1.4) at 0:1c:42:0::8 on en0 ifscope [ethernet]
+? (192.168.1.5) at 0:1c:42:0:0:123 on en0 ifscope [ethernet]
+? (192.168.1.6) at 0:1c:42:0:0:g on en0 ifscope [ethernet]
+";
+        let macs: Vec<_> = parse_bsd_arp(text).into_iter().map(|row| row.mac).collect();
+        assert_eq!(macs[0].as_deref(), Some("00:1c:42:00:00:08"));
+        assert_eq!(macs[1].as_deref(), Some("0a:0b:0c:0d:0e:0f"));
+        // Anything but six octets of one or two hex digits is still no address.
+        assert_eq!(macs[2..], [None, None, None, None]);
     }
 
     #[test]
