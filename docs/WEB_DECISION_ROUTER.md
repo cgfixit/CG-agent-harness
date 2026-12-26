@@ -32,7 +32,7 @@ withheld.
 
 Paid hops reserve units in `tools/web_units.sqlite` before dispatch.
 Restart-only per-home UTC-day ceilings ship 30 Tavily credits, 8 SerpAPI
-searches and 30 Firecrawl credits, across turns, jobs, CLI and restarts. An
+searches and 220 Firecrawl credits, across turns, jobs, CLI and restarts. An
 unavailable ledger refuses paid dispatch; only unsent requests release
 units. Local caps aren't provider balances.
 
