@@ -37,7 +37,7 @@ unavailable ledger refuses paid dispatch; only unsent requests release
 units. Local caps aren't provider balances.
 
 Listings carry rank, title, URL, snippet and bounded metadata, honor `site:`
-and `-site:`, and drop answer boxes, AI overviews, knowledge graphs and
+(suffixes, `OR` groups) and `-site:`, and drop answer boxes, AI overviews, knowledge graphs and
 Tavily answers; SerpAPI spelling and related queries grant no reads. A
 leaked provider key refuses the listing. Providers get only query, count and
 their own key, Firecrawl the URL; none sees chat. Opt-in
@@ -100,7 +100,8 @@ Missing scans leave coverage unknown; cached and restored passages need no HTML.
 
 Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replayed
 batches on one unchanged cached page can prompt tools-off synthesis before
-dispatch; refresh requests proceed.
+dispatch; refreshes proceed. A round of fruitless third asks withdraws
+tools (`web_replay_stop`).
 
 Changed evidence gets a digest (≤1,024 tokens); invalid JSON keeps the
 passages and reports failure. Quotes match modulo whitespace, and one over
