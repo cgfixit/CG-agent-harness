@@ -23,6 +23,7 @@
 | Persona or skill missing from chat | Wrong home, invalid file, toggle off, stale edit | `/soul status`, `/skill status`, `/prompt`. |
 | Coding check refuses before inference | Unprepared or unsandboxed | [Cargo verification](CODING_PIPELINE.md#offline-cargo-verification), [execution boundary](CODING_PIPELINE.md#execution-boundary). |
 | Coding write refuses | Gate, revoked authority, missing confirm, reason or reviewed PR body | [Policy](CODING_PIPELINE.md#git-approval-and-publication), [kill switch](CODING_PIPELINE.md#95-the-kill-switch). |
+| `push failed`, `publish failed` | Git or GitHub refused | Read its own lines under the message; they name a rule, a login problem or a pull request that already exists. |
 | Spend is partial | Retained ledger unreadable or invalid | Keep it; read [coverage](SPEND_AND_NOTIFICATIONS.md#read-spend-without-mistaking-missing-data-for-zero). |
 | Webhook missing or doubled | Grant, outbox failure or retry | Check **Job webhooks** and delivery audit; deduplicate by `delivery_id`. |
 | `stdio MCP child closed` | Child stdout closed | Reproduce it ([stdio diagnostics](PROCESS_LIFECYCLE.md#mcp-stdio-diagnostics)). |

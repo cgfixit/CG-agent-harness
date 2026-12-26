@@ -261,14 +261,15 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - Persona or skill missing from chat → `/soul status`, `/skill status`, `/prompt`.
 - Coding check refuses before inference → Cargo verification, execution boundary.
 - Coding write refuses → Policy, kill switch.
+- `push failed`, `publish failed` → Read its own lines under the message; they name a rule, a login problem or a pull request that already exists.
 - Spend is partial → Keep it; read coverage.
 - Webhook missing or doubled → Check **Job webhooks** and delivery audit; deduplicate by `delivery_id`.
 - `stdio MCP child closed` → Reproduce it (stdio diagnostics).
-- Cloud TLS fails behind inspection → Check OS roots (TLS trust).
-- `DIAG_DISABLED` → Set literal true; restart.
 
 ## troubleshooting: symptom to fix (part 3)
 
+- Cloud TLS fails behind inspection → Check OS roots (TLS trust).
+- `DIAG_DISABLED` → Set literal true; restart.
 - `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since`, `--last`.
 - `DIAG_REFUSED` → Use administrator or auditor.
 - `DIAG_SURFACE_FORBIDDEN` → Use local chat, or `/diag forget`.

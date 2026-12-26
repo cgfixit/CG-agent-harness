@@ -8,6 +8,11 @@
 #           fast instead of queueing for a day. Needs the MAC_RUNNER_STATUS_TOKEN
 #           secret: a token that can read this repository's runners (repo admin
 #           read; a classic PAT needs the `repo` scope). No secret, no run.
+#   mac-gate  Replaces `gate` when `mac_only` is ticked: the same branch check,
+#           on the Mac, so no job waits for a GitHub-hosted machine. The Mac
+#           taking the job is the proof that it is online; with the runner off
+#           the run queues until it starts (GitHub fails it after 24 hours),
+#           so cancel it by hand.
 #   verify  Packages the arm64 app and runs the fixture contracts (no inference).
 #   live    Installs that app and drives it against the Mac's real Ollama,
 #           Chrome and the public web (scripts/e2e-live-mac.py): first-run
@@ -22,9 +27,10 @@
 #   "Start Mac GitHub runner.command" (which runs
 #   ~/GitHub-Runners/start-mac-runner.sh). While that window is closed the Mac
 #   is offline, the gate sees "Mac offline", and the run fails in seconds with
-#   nothing queued. Keep the window open until the run finishes; closing it
-#   stops the job partway through. This is deliberate: the online requirement
-#   only means something because the runner is manual-only.
+#   nothing queued (a `mac_only` run queues instead). Keep the window open
+#   until the run finishes; closing it stops the job partway through. This is
+#   deliberate: the online requirement only means something because the runner
+#   is manual-only.
 #
 # Security: self-hosted runner on a public repo (fork-PR hijacking)
 #   Anyone can fork this public repo, add a workflow with `on: pull_request`
@@ -46,7 +52,7 @@
 #        as a shared service on 127.0.0.1:11434, so it stays reachable.
 #     3. Run the runner ephemeral (--ephemeral): one job, then re-register.
 #        Stops anything lingering between jobs, but not the first bad job
-  
+
 name: E2E - MacBook Pro
 
 on:
@@ -72,6 +78,10 @@ on:
         description: Fail on model-judgement checks too (otherwise they warn)
         type: boolean
         default: false
+      mac_only:
+        description: Run every job on the Mac (start its runner first, or the run waits)
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -86,7 +96,7 @@ jobs:
   # proceeds only when this repository has an open pull request for it.
   gate:
     name: main or an open pull request, and the Mac online
-    if: github.repository == 'cgfixit/CG-agent-harness'
+    if: github.repository == 'cgfixit/CG-agent-harness' && !inputs.mac_only
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -167,9 +177,46 @@ jobs:
             echo "::notice title=Mac busy::The Mac is running another job; these jobs queue behind it."
           fi
 
+  # A job of its own, not `gate` with a switched `runs-on`: a runner can be
+  # sent every secret its job names, even in a skipped step, and the status
+  # token must stay off the Mac. curl and python3: no `gh` needed there.
+  mac-gate:
+    name: main or an open pull request (checked on the Mac)
+    if: github.repository == 'cgfixit/CG-agent-harness' && inputs.mac_only
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Verify runner identity
+        run: |
+          test "$RUNNER_NAME" = Mac
+          test "$(id -u)" != 0
+
+      - name: Allow main, or a branch with an open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            exit 0
+          fi
+          # The token goes through stdin: arguments show in `ps`.
+          count="$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" \
+            | curl --fail --silent --show-error --max-time 30 --retry 3 --header @- --get \
+              --data-urlencode "head=${GITHUB_REPOSITORY_OWNER}:${GITHUB_REF_NAME}" \
+              --data state=open --data per_page=1 \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/pulls" \
+            | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')"
+          echo "${GITHUB_REF_NAME}: ${count} open pull request(s)"
+          test "$count" -ge 1
+
+  # One gate is always skipped. A skipped job anywhere upstream makes the
+  # implicit success() false, so both jobs below name the results they need.
   verify:
-    needs: gate
-    if: needs.gate.result == 'success'
+    needs: [gate, mac-gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.mac-gate.result == 'success') }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 90
     permissions:
@@ -264,8 +311,8 @@ jobs:
 
   live:
     name: live app on the Mac (Ollama, web, Chrome)
-    needs: [gate, verify]
-    if: inputs.live && needs.verify.result == 'success'
+    needs: verify
+    if: ${{ !cancelled() && inputs.live && needs.verify.result == 'success' }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 120
     permissions:
