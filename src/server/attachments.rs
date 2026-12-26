@@ -35,6 +35,7 @@ pub const MAX_HOME_BLOBS: usize = 512;
 const MULTIPART_OVERHEAD: u64 = 256 * 1024;
 pub const MAX_REQUEST_BYTES: u64 = MAX_FILE_BYTES * MAX_FILES_PER_REQUEST as u64 + MULTIPART_OVERHEAD;
 const MAX_LOSSY_REPLACEMENTS: usize = 32;
+const YAML_MIME: &str = "application/yaml";
 /// Extraction time one upload or one prompt assembly may spend across its
 /// PDFs, queueing included; each PDF is also held to `pdf_text::FILE_DEADLINE`.
 const EXTRACTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
@@ -798,6 +799,8 @@ fn classify_bytes_until(data: &[u8], ext: &str, deadline: std::time::Instant) ->
             }
             "application/json"
         }
+        // Text like the rest: it is never parsed, here or as settings.
+        "yaml" => YAML_MIME,
         _ => {
             return Err(HarnessError::new(
                 "ATTACHMENT_TYPE",
@@ -848,6 +851,7 @@ fn allowed_extension(filename: &str) -> Result<&'static str> {
         "json" => Ok("json"),
         "csv" => Ok("csv"),
         "log" => Ok("log"),
+        "yaml" | "yml" => Ok("yaml"),
         "docx" => Ok("docx"),
         "pdf" => Ok("pdf"),
         _ => Err(HarnessError::new(
@@ -862,6 +866,7 @@ fn guessed_ext_from_mime(mime: &str) -> &'static str {
         "text/markdown" => "md",
         "text/csv" => "csv",
         "application/json" => "json",
+        YAML_MIME => "yaml",
         super::docx::MIME => "docx",
         pdf_text::MIME => "pdf",
         _ => "txt",
@@ -1174,6 +1179,22 @@ mod tests {
             classify_file(&part("a.log", "line\n")).unwrap().magic_mime,
             "text/plain"
         );
+        // YAML is kept as written and never parsed: aliases, tags and broken
+        // documents are only text.
+        for name in ["compose.yaml", "ci.YML"] {
+            let source = "a: &x [1]\nb: *x\nc: !!python/object:os.system {}\n\td: [\n";
+            let yaml = classify_file(&part(name, source)).unwrap();
+            assert_eq!((yaml.magic_mime, yaml.text.as_str()), ("application/yaml", source));
+            assert_eq!(
+                classify_file(&part(name, "%PDF-1.7 fake")).unwrap_err().code,
+                "ATTACHMENT_TYPE"
+            );
+        }
+        let nul = IncomingFile {
+            filename: "a.yml".into(),
+            data: b"ok\0no".to_vec(),
+        };
+        assert_eq!(classify_file(&nul).unwrap_err().code, "ATTACHMENT_NUL");
         let nul = IncomingFile {
             filename: "a.txt".into(),
             data: b"ok\0no".to_vec(),
