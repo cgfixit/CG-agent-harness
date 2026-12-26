@@ -11,10 +11,13 @@ This manual is static text bundled with the build and indexed at startup. It is 
 - Web research: Search, permitted reads, `/web research` with checked quotes, PDF text, opt-in evaluation capture; paid providers capped daily. Starts: One seeded Google rule.
 - Goal loops: Eligible server runs outlive the tab. Starts: 200 turns, 200,000 tokens, five failures; local.
 - Memory: Pinned and uploaded notes, account-private facts. Starts: Proposals need review.
-- Local chat: Sessions, search, export, DOCX/PDF/text attachments, skills, styles; no Ollama cloud models. Starts: Ollama on loopback.
+- Local chat: Sessions, search, export, DOCX/PDF/YAML/text attachments, code with **Copy**, **STOP**, skills, styles; no Ollama cloud models. Starts: Ollama on loopback.
 - Browser tasks: `/browse <site> <task>` drives sandboxed Chrome on named sites, never types passwords, and sends an approved held write once; read-only jobs never… Starts: Administrators.
 - Accounts, diagnostics: Administrator, operator, auditor roles; eight sessions each; run history, **Estimate draft**, redacted `/diag` logs. Starts: `/diag`: admin or auditor.
 - Cloud chat: Grok or Claude; after consent, only the new message leaves, redacted. Starts: Needs a key.
+
+## readme: capability overview (part 2)
+
 - Off by default: Reviewed coding in isolated clones, MCP, Netconnect, Firecrawl, webhooks; native computer use is a closed gate (#996). Starts: Configure each.
 
 ## agents: process and home map

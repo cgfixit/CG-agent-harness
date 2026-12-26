@@ -155,8 +155,8 @@ split the reason at the last `::`. In web queries `--` ends flags.
 
 ### Text-file attachments and prompt preview
 
-The picker takes up to three `.txt`, `.md`, `.json`, `.csv`, `.log`, `.docx`
-or `.pdf` files of at most 15 MiB. `/prompt` uploads and previews fenced
+The picker takes up to three `.txt`, `.md`, `.json`, `.yaml`, `.csv`, `.log`,
+`.docx` or `.pdf` files of at most 15 MiB; YAML stays text, never parsed. `/prompt` uploads and previews fenced
 text for the next message. Owner-scoped pins (up to 12)
 supply matching passages to later local turns; `/session unpin` clears
 references, keeping blobs. Cloud chat and coding refuse live pins or
@@ -171,9 +171,9 @@ quota charged until a retry; unreadable or changed blobs refuse.
 
 ### DOCX attachments
 
-The parser reads main-document text, tables and breaks, skipping hidden or
-deleted runs and instructions; it follows no relationships and loads no
-macros or images. Ambiguous ZIP or XML, invalid types and empty documents
+The parser reads main-document text, tables, text boxes and breaks, skipping
+hidden, deleted or moved-away runs and instructions; it follows no
+relationships and loads no macros or images. Ambiguous ZIP or XML, invalid types and empty documents
 refuse. Caps: 256 package parts, 16 MiB declared
 expansion, 1 MiB document XML/output, 128 XML nesting levels and two
 seconds.
@@ -197,11 +197,12 @@ notes and web add byte bounds
 `delta` events are provisional, `done` carries the committed answer and
 usage, `error` the application status after HTTP 200 headers. Failed or
 cancelled text is removed and kept out of history; malformed or truncated
-model streams fail. Owner and URL permissions are rechecked before
+model streams fail. A finished reply shows fenced code with **Copy**, inline
+code and lists; other markup stays text. Owner and URL permissions are rechecked before
 evidence delivery; revocation cannot retract sent text.
 
-`POST /api/chat/cancel` stops a local or browser loop turn,
-`POST /api/loop/stop` a server run mid-turn. Closing a chat stream aborts it and
+**STOP** posts `/api/chat/cancel` for a local or browser loop turn,
+`/api/loop/stop` for a server run mid-turn. Closing a chat stream aborts it and
 releases claims (GPU release may lag). Tool calls validate before
 dispatch.
 
