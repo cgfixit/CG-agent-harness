@@ -877,3 +877,34 @@ async fn an_admin_write_whose_account_changes_mid_body_is_refused() {
         mgr.set_role("boss", "admin").unwrap();
     }
 }
+
+/// A client that leaves before the reply drops the whole request where it waits.
+/// It was admitted and may have changed something, so its line in the trail
+/// stays, with a null status because no reply was sent.
+#[tokio::test]
+async fn a_request_whose_client_left_keeps_its_line_in_the_trail() {
+    let model = start_mock_model().await;
+    model.set_delay_ms(60_000);
+    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let chat = s.req(Method::POST, "/api/chat").json(&json!({"message": "hi"}));
+    let client = tokio::spawn(chat.send());
+    eventually("the model call", || model.last_request().is_some()).await;
+    let lines = |s: &TestServer| -> Vec<serde_json::Value> {
+        s.audit_log()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|row: &serde_json::Value| row["event"] == "portal.request" && row["route"] == "/api/chat")
+            .collect()
+    };
+    assert!(lines(&s).is_empty(), "the request is still running");
+
+    client.abort();
+    eventually("the line of the request that got no reply", || !lines(&s).is_empty()).await;
+    let line = &lines(&s)[0];
+    assert_eq!((&line["actor"], &line["method"]), (&json!("local"), &json!("POST")));
+    assert!(line.get("status").is_some_and(serde_json::Value::is_null), "{line}");
+    assert!(
+        !cgagentharness::server::diag_reader::is_error_row(line),
+        "a closed tab is not a failure: {line}"
+    );
+}

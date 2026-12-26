@@ -874,3 +874,24 @@ async fn a_dropped_chat_request_keeps_the_gate_until_its_write_lands() {
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.json::<serde_json::Value>().await.unwrap()["removed"], 1);
 }
+
+/// A browser that disconnects drops the handler, but the files it already sent
+/// are still stored, and that must be on record.
+#[test]
+fn an_upload_stored_after_its_client_left_is_audited() {
+    use axum::{body::Body, extract::State, http::Request};
+    use cgagentharness::server::routes::core::upload_attachments;
+
+    with_one_blocking_thread(async {
+        let model = start_mock_model().await;
+        let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+        let (content_type, body) = multipart(&[("a.md", b"one-alpha")]);
+        let upload = Request::builder()
+            .header("content-type", content_type)
+            .body(Body::from(body))
+            .unwrap();
+        hang_up(upload_attachments(State(s.state.clone()), None, upload)).await;
+        assert_eq!(blob_files(&s.home).len(), 1, "the file was stored");
+        assert_eq!(s.audit_log().matches("chat_attachments_stored").count(), 1);
+    });
+}
