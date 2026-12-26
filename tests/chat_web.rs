@@ -1553,6 +1553,45 @@ async fn budget_server(router: Router, calls: usize) -> (common::TestServer, Arc
     (s, reads, base)
 }
 
+/// #1441: a window stop after the first page left the model planning another
+/// read. Keep the evidence even if no closing instruction fits beside it.
+#[tokio::test]
+async fn a_single_web_read_gets_a_final_answer_prompt_only_when_the_window_stops_chat() {
+    for (calls, small, remind) in [(3, true, true), (1, true, false), (3, false, false)] {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let url = small.then(|| "http://docs.example/docs/short".to_owned()); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+        let router = budget_model(1, None, url, requests.clone())
+            .route("/docs/short", get(|| async { "PAGE_EVIDENCE ".repeat(110) }));
+        let (s, _, base) = budget_server(router, calls).await;
+        // With a 9,000-token window and a 2,048-token reply, the short page
+        // leaves room for a reminder but not another round. The long page fills it.
+        let message = format!("fetch the page {}", "x".repeat(4 * (6_350 - base) as usize));
+        let (status, body) = s.post_json("/api/chat", json!({"message":message})).await;
+        assert_eq!(status, 200, "{body}");
+        let events = body["web_tools"].as_array().unwrap();
+        assert_eq!(events.iter().any(|e| e["code"] == "WEB_TOOLS_WITHHELD"), calls > 1);
+        let sid = body["session_id"].as_str().unwrap();
+        let (status, session) = s.get_json(&format!("/api/sessions/{sid}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(session["messages"].as_array().unwrap().len(), 2);
+        assert!(!session["messages"].to_string().contains("Harness note"));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "initial calibration, one read and one answer");
+        let answer = requests.last().unwrap();
+        assert!(answer.get("tools").is_none());
+        assert_eq!(answer["tool_choice"], "none");
+        let mut tail = answer["messages"].as_array().unwrap().iter().rev();
+        if remind {
+            let note = tail.next().unwrap();
+            assert_eq!(note["role"], "user");
+            assert!(note["content"].as_str().unwrap().contains("web tools are closed"));
+        }
+        let result = tail.next().unwrap();
+        assert_eq!(result["role"], "tool");
+        assert!(result["content"].as_str().unwrap().contains("PAGE_EVIDENCE"));
+    }
+}
+
 /// The model may batch every call it has left (`parallel_tool_calls`). A batch
 /// whose calls cannot each fit a minimal result in the follow-up runs none of
 /// its reads, and the model answers without tools. Before, the first of ten
