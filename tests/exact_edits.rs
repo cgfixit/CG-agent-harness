@@ -14,6 +14,7 @@ use common::*;
 use std::{cell::RefCell, path::Path};
 #[cfg(unix)]
 struct ScriptedProposer {
+    provider: &'static str,
     replies: RefCell<Vec<String>>,
     prompts: RefCell<Vec<String>>,
 }
@@ -22,6 +23,7 @@ struct ScriptedProposer {
 impl ScriptedProposer {
     fn new(replies: &[&str]) -> Self {
         Self {
+            provider: "scripted",
             replies: RefCell::new(replies.iter().rev().map(|s| s.to_string()).collect()),
             prompts: RefCell::new(Vec::new()),
         }
@@ -35,7 +37,7 @@ impl ProposerClient for ScriptedProposer {
         Ok(self.replies.borrow_mut().pop().unwrap_or_default())
     }
     fn provider(&self) -> &str {
-        "scripted"
+        self.provider
     }
 }
 
@@ -158,6 +160,82 @@ fn whole_proposal_refuses_truncation_unseen_files_staleness_and_ambiguity() {
             .contains("budget")
     );
     assert!(edits::parse("=== EDITS ===\n{\"edits\":[", &context, 10000).is_err());
+}
+
+/// Iteration 1 creates a file that fails the check. Iteration 2 must be shown
+/// that file: without it both proposal forms are refused as unseen, and a cloud
+/// planner, which cannot READ, could never correct its own new file.
+#[test]
+fn a_file_created_by_a_failed_iteration_is_shown_to_the_next_one() {
+    let created = "answer = 1\n";
+    let whole = block("new.txt", "answer = 2");
+    let edit = exact("new.txt", created, "= 1", "= 2");
+    for provider in ["scripted", "claude"] {
+        for correction in [&whole, &edit] {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = loop_ctx(dir.path());
+            let clone = clone_into_workspace(&ctx, dir.path());
+            let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+            let checks = [Check::new(
+                "answer",
+                vec!["sh".into(), "-c".into(), "grep -q 'answer = 2' new.txt".into()],
+            )
+            .unwrap()];
+            let mut p = params(&checks, &[], &[]);
+            p.max_iterations = 2;
+            let model = ScriptedProposer {
+                provider,
+                ..ScriptedProposer::new(&[&block("new.txt", "answer = 1"), correction])
+            };
+            assert_eq!(model.is_cloud(), provider == "claude");
+            let result = run_real_repo_loop(&ctx, &ws, &model, &p).unwrap();
+            assert_eq!(
+                result.iterations[0].decision.rejected_gates,
+                vec!["verification_failed"]
+            );
+            let prompts = model.prompts.borrow();
+            assert!(
+                prompts[1].contains("--- EXISTING FILE: new.txt ---"),
+                "{provider}: {}",
+                prompts[1]
+            );
+            assert!(result.accepted, "{provider}: {:?}", result.iterations[1].decision);
+            assert_eq!(std::fs::read_to_string(clone.join("new.txt")).unwrap(), "answer = 2\n");
+            assert_eq!(result.changed_files(), vec!["new.txt"]);
+        }
+    }
+}
+
+/// Only files the run created are added. A cloud planner is still never sent a
+/// file it did not write or the operator did not declare, and a denied basename
+/// stays out even when the planner itself wrote it.
+#[test]
+fn created_file_context_adds_no_undeclared_or_denied_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = loop_ctx(dir.path());
+    let clone = clone_into_workspace(&ctx, dir.path());
+    let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+    let checks = [Check::new("never", vec!["false".into()]).unwrap()];
+    let mut p = params(&checks, &[], &[]);
+    p.max_iterations = 3;
+    let model = ScriptedProposer {
+        provider: "claude",
+        ..ScriptedProposer::new(&[
+            &format!("{}{}", block("a.txt", "mine"), block("app/.env", "MODE=dev")),
+            // An existing file it was never shown: refused, so not added either.
+            &block("README.md", "blind"),
+            "",
+        ])
+    };
+    let result = run_real_repo_loop(&ctx, &ws, &model, &p).unwrap();
+    assert!(!result.accepted);
+    let prompts = model.prompts.borrow();
+    assert_eq!(prompts.len(), 3);
+    for prompt in &prompts[1..] {
+        assert!(prompt.contains("--- EXISTING FILE: a.txt ---"), "{prompt}");
+        assert!(!prompt.contains("EXISTING FILE: app/.env"), "{prompt}");
+        assert!(!prompt.contains("EXISTING FILE: README.md"), "{prompt}");
+    }
 }
 
 #[test]

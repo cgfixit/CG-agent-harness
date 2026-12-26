@@ -483,7 +483,7 @@ against `protected_write_paths` (name-equivalence folded), and budget-checked
 BEFORE candidate content is changed. Whole-proposal preflight precedes staging;
 application failures roll back installed replacements, and failed rollback is
 fatal/quarantined with recovery backups retained. This is not crash-atomic or
-an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared or retrieved context is refused for
+an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared, retrieved or run-created context is refused for
 whole-file replacement. Exact
 edits require a fresh full-file hash and unique original text in the displayed
 excerpt. Every attempt takes new snapshots; earlier writes grant no exemption.
@@ -583,20 +583,23 @@ false`, omitted; never raw. `logging.audit_file` stays home-relative: absolute,
 
 One ordered server writer drains `logging.audit_queue_lines` (4096,
 0 inline). Full queues refuse immediately. Refusals update
-`<audit file>.gaps` (0600), reloaded as `audit_gap` on `/api/status` and
-`/api/diag`. Crashes can lose accepted lines silently. Sign-in, keys,
-adoption and account create/delete/role/disable/enable require admission
-(`AUDIT_NOT_RECORDED` on refusal). Those five changes require
+`<audit file>.gaps` (0600), reloaded as `audit_gap` on
+`/api/{status,diag}`. Crashes can lose accepted lines silently. A disconnect drops
+neither `portal.request` (null `status`) nor saved changes' events.
+Sign-in, keys, adoption and account create/delete/role/disable/enable require
+admission (else `AUDIT_NOT_RECORDED`). Those five require
 `<event>_requested` before mutation, then best-effort `<event>` or
-`<event>_failed`. They and password changes/resets commit a
-`change_id` receipt atomically in `auth.sqlite3` (latest 4096).
-Records contain actor/target IDs, timestamp, action, and role/disabled transitions. No credentials.
-Password JSONL is best effort. Only committed changes clear staged diagnostics. Flush waits ≤10 s
-before agentic spawn (timeout permits spawn), `GET /api/audit`,
-`GET /api/diag/read`, Ctrl-C/SIGTERM and desktop shutdown.
+`<event>_failed`. They and password changes/resets (best-effort JSONL) commit a
+`change_id` receipt atomically in `auth.sqlite3` (latest 4096): actor/target
+IDs, timestamp, action, role/disabled transitions, no credentials.
+Only committed changes clear staged diagnostics. Flush waits ≤10 s
+before agentic spawn (timeout permits spawn),
+`GET /api/{audit,diag/read}`, Ctrl-C/SIGTERM and desktop shutdown.
 
 - Locked by: `tests/common_layer.rs`, `tests/panels.rs`, `tests/chat_and_sessions.rs`,
   `src/common/audit.rs` units,
+  `tests/auth_guards.rs::a_request_whose_client_left_keeps_its_line_in_the_trail`,
+  `tests/invariant_guard.rs::a_saved_change_is_audited_where_it_is_saved`,
   `tests/diag_routes.rs::an_account_change_sqlite_refuses_writes_no_completion_and_keeps_the_excerpt`,
   `tests/shim_and_agent_routes.rs::an_agentic_child_starts_after_the_audit_line_that_authorized_it`,
   `tests/secure_portal.rs::ctrl_c_and_sigterm_stop_serve_after_its_queued_audit_lines_land`.
@@ -936,7 +939,7 @@ waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store 
 `usage_missing`. They never store prompt/query/content/messages, credentials, or
 `usd`. Dollars are derived at read time (`estimate_usd`): prefer Grok
 `vendor_cost_ticks` (`TICKS_PER_USD = 10_000_000_000`); otherwise the dated
-rate table; incomplete usage and unknown models stay unpriced; local rows are
+rate table (output includes reasoning, once); incomplete usage and unknown models stay unpriced; local rows are
 always `local_unpriced`. `usage_reported` is true only when both input and
 output counts parsed as JSON numbers. HTTP 2xx with an interrupted (or cancelled),
 oversized or malformed body, empty text, or a cloud reply the provider did not report as
