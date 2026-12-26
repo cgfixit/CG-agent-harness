@@ -226,7 +226,7 @@ pub const FLOAT_LIMITS: &[Limit<f64>] = &[
         max: 1.0,
         out_of_range: OutOfRange::Clamp,
     },
-    // The OpenAI-compatible range; tool turns and the planner send 0 anyway.
+    // The OpenAI-compatible range; the planner, summaries and digests send 0 anyway.
     refuse_f64("models.local_llm.temperature", 0.1, 0.0, 2.0),
     // Ceiling: `server::model_limits::MAX_TIMEOUT_SEC`, one local-model call.
     refuse_f64("models.local_llm.timeout_sec", 1800.0, 1.0, 3600.0),
