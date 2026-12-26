@@ -28,7 +28,7 @@ the model. The worker receives a bounded diff and guides and can commit to the e
 | File | Purpose and trigger |
 |---|---|
 | [`bundle.yml`](bundle.yml) | CLI archives and universal macOS app artifacts on main pushes; does not publish releases. |
-| [`macbook-e2e.yml`](macbook-e2e.yml) | Hand-run on main or open PRs, only with `Mac` online. Fixtures, then a live run. |
+| [`macbook-e2e.yml`](macbook-e2e.yml) | Manual on main or open PRs with `Mac` online. Requires frame re-navigation and late-write results (#1247). Live optional. |
 | [`desktop.yml`](desktop.yml) | Universal macOS build, policy and bundle verification; Bundle, release or manual. |
 | [`desktop-check.yml`](desktop-check.yml) | Advisory desktop fmt, Clippy, tests and policy; desktop, TLS, handshake, launcher, packaging or workflow changes; manual. |
 | [`release.yml`](release.yml) | Plan, probe release permission, verify, package and publish; stable tags, each green Bundle on main, or manual preview/publish. Only `publish` uses the `release` environment (wait timer). |
