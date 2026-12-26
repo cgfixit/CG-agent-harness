@@ -139,6 +139,6 @@ approving again completes a killed approve.
 Push pins the recorded origin, destination and approved object ID; publish
 opens the draft against the recorded base only if the remote branch still
 reads back as the approved commit. Unpinned legacy runs cannot push. Each
-rechecks gates. Closing the page stops no step; read `/agent status`.
-HTTPS uses the gh credential helper, GitHub.com SSH your own
-configuration. Readbacks are point-in-time.
+rechecks gates. Closing the page stops no step. HTTPS uses the gh
+credential helper, GitHub.com SSH your own configuration. Readbacks are
+point-in-time.
