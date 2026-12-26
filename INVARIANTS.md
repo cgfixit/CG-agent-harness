@@ -483,7 +483,7 @@ against `protected_write_paths` (name-equivalence folded), and budget-checked
 BEFORE candidate content is changed. Whole-proposal preflight precedes staging;
 application failures roll back installed replacements, and failed rollback is
 fatal/quarantined with recovery backups retained. This is not crash-atomic or
-an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared or retrieved context is refused for
+an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared, retrieved or run-created context is refused for
 whole-file replacement. Exact
 edits require a fresh full-file hash and unique original text in the displayed
 excerpt. Every attempt takes new snapshots; earlier writes grant no exemption.

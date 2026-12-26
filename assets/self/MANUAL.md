@@ -52,7 +52,7 @@ Writes: `canonical_repo_relative_path` (the read rule, so the review diff can re
 
 ## invariant: Nothing lands before it is judged
 
-Every proposed file is injection-scanned and code-shape-scanned, scope-checked against `protected_write_paths` (name-equivalence folded), and budget-checked BEFORE candidate content is changed. Whole-proposal preflight precedes staging; application failures roll back installed replacements, and failed rollback is fatal/quarantined with recovery backups retained. This is not crash-atomic or an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared or retrieved…
+Every proposed file is injection-scanned and code-shape-scanned, scope-checked against `protected_write_paths` (name-equivalence folded), and budget-checked BEFORE candidate content is changed. Whole-proposal preflight precedes staging; application failures roll back installed replacements, and failed rollback is fatal/quarantined with recovery backups retained. This is not crash-atomic or an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared, retrieved or…
 
 ## invariant: Approval is bound to what was reviewed
 
