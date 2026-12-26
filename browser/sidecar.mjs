@@ -1512,7 +1512,7 @@ async function answer(message) {
     traceId = message.id <= 16 ? message.id : undefined;
     traceLink("start");
     if (traceId === 8) delayGuardCommit(traceId, 200);
-    if (traceId === 10 || traceId === 12) delayGuardCommit(traceId, 1350);
+    if (traceId === 10 || traceId === 12) delayGuardCommit(traceId, 6700);
   }
   acting = ACTS.has(op);
   // A new action or a navigate ends the window the last action left open.
