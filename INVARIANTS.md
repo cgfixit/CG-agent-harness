@@ -584,8 +584,8 @@ false`, omitted; never raw. `logging.audit_file` stays home-relative: absolute,
 One ordered server writer drains `logging.audit_queue_lines` (4096,
 0 inline). Full queues refuse immediately. Refusals update
 `<audit file>.gaps` (0600), reloaded as `audit_gap` on `/api/status` and
-`/api/diag`. Crashes can lose accepted lines silently. A disconnect drops
-neither `portal.request` (null `status`) nor a saved change's event.
+`/api/diag`. Crashes can lose accepted lines silently. Disconnect drops
+neither `portal.request` (null `status`) nor the save's event.
 Sign-in, keys, adoption and account create/delete/role/disable/enable require
 admission (else `AUDIT_NOT_RECORDED`). Those five require
 `<event>_requested` before mutation, then best-effort `<event>` or
