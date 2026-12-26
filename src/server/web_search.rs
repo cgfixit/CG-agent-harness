@@ -1039,26 +1039,36 @@ impl WebTool {
         }
     }
 
+    /// The provider a search tries first. Only `auto` follows the saved keys:
+    /// a Tavily key first, then SerpAPI.
+    fn primary_provider(&self) -> Result<super::web_provider::Hop> {
+        let auto = self.search_provider == super::web_provider::SearchProvider::Auto;
+        Ok(self.search_provider.primary(
+            auto && !self.search_key()?.trim().is_empty(),
+            auto && !self.tavily_key()?.trim().is_empty(),
+        ))
+    }
+
     /// Reads the policy and context files and, under the `auto` provider with
     /// no key in the environment, asks the OS credential store for the saved
     /// keys. That call can block on a locked store, so no caller holds the
     /// policy lock across it, and async callers run it on the blocking pool.
+    ///
+    /// A saved key that cannot be read leaves `primary` null and says so in
+    /// `search_provider`. It never fails the status: every change calls this
+    /// after its save, and a saved change must not be answered as refused.
     pub fn status(&self, enabled: bool, owner: &str) -> Result<Value> {
         let (policy, missing) = self.policy_or_empty()?;
         let stored = self.read_page(&self.context_path(owner), None).is_ok();
-        // Only `auto` follows the saved keys: a Tavily key first, then SerpAPI.
         let auto = self.search_provider == super::web_provider::SearchProvider::Auto;
-        let primary = self.search_provider.primary(
-            auto && !self.search_key()?.trim().is_empty(),
-            auto && !self.tavily_key()?.trim().is_empty(),
-        );
+        let primary = self.primary_provider();
         Ok(
             json!({"enabled": enabled, "allowlist": policy.rules.iter().map(|r| &r.pattern).collect::<Vec<_>>(),
             "rules": policy.rules, "policy_revision": policy.revision,
             "mode": policy.mode, "blocked": policy.blocked,
             "policy_scope":"shared_home", "context_scope":"account", "limits":self.limits,
-            "search_provider": primary.status_label(auto),
-            "search_selection": {"primary": primary.name(), "automatic": auto},
+            "search_provider": primary.as_ref().map_or_else(|unreadable| unreadable.message.as_str(), |hop| hop.status_label(auto)),
+            "search_selection": {"primary": primary.as_ref().ok().map(|hop| hop.name()), "automatic": auto},
             "public_google": self.public_google_status(&policy),
             // Whether a chat turn may read the exact URLs its own search listed.
             "search_result_reads": self.result_reads.enabled,

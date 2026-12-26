@@ -1757,6 +1757,118 @@ async fn opening_the_block_list_needs_confirm_and_a_refusal_changes_nothing() {
     assert_eq!(s.audit_log().matches("\"web.policy_mode\"").count(), 2);
 }
 
+/// A browser that disconnects drops the handler where it waits, but the save it
+/// handed to the blocking pool still lands. Everyone on this home shares these
+/// settings, so each change must be on record with no handler left to write it.
+#[test]
+fn a_shared_change_that_lands_after_its_client_left_is_audited() {
+    use axum::extract::State;
+    use cgagentharness::server::routes::{core, panels};
+
+    with_one_blocking_thread(async {
+        let model = start_mock_model().await;
+        // A provider with no `/api/show`, so choosing a model waits only for its save.
+        let options = ServerOptions::default().with("models.local_llm.provider", "\"lmstudio\"");
+        let s = spawn_server(&model.base_url(), options).await;
+        let app = || State(s.state.clone());
+        let docs = "https://docs.audit-fixture.example/*";
+        let ads = "https://ads.audit-fixture.example/*";
+
+        hang_up(panels::web_toggle(app(), None, valid_json(json!({"enabled": true})))).await;
+        hang_up(panels::web_allow(app(), None, valid_json(json!({"urls": [docs]})))).await;
+        hang_up(panels::web_block(app(), None, valid_json(json!({"urls": [ads]})))).await;
+        let denylist = json!({"mode": "denylist", "confirm": true});
+        hang_up(panels::web_mode(app(), None, valid_json(denylist))).await;
+        let (_, web) = s.get_json("/api/web").await;
+        assert_eq!(web["enabled"], true);
+        assert_eq!(web["mode"], "denylist");
+        assert_eq!(web["allowlist"], json!([docs]));
+        assert_eq!(web["blocked"].as_array().unwrap().len(), 1);
+        hang_up(panels::web_unblock(app(), None, valid_json(json!({"url": ads})))).await;
+        hang_up(panels::web_deny(app(), None, valid_json(json!({"url": docs})))).await;
+        let (_, web) = s.get_json("/api/web").await;
+        assert_eq!((&web["allowlist"], &web["blocked"]), (&json!([]), &json!([])));
+
+        hang_up(panels::memory_toggle(app(), None, valid_json(json!({"enabled": true})))).await;
+        hang_up(core::soul_toggle(app(), None, valid_json(json!({"enabled": false})))).await;
+        hang_up(core::model_select(app(), None, valid_json(json!({"model": "local"})))).await;
+        let settings = s.state.settings.lock().unwrap().clone();
+        assert_eq!((settings.memory_enabled, settings.soul_enabled), (true, false));
+
+        let audit = s.audit_log();
+        let rows: Vec<serde_json::Value> = audit.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let count = |event: &str, field: &str, value: serde_json::Value| {
+            rows.iter().filter(|r| r["event"] == event && r[field] == value).count()
+        };
+        for (event, field, value) in [
+            ("web.enabled_set", "enabled", json!(true)),
+            ("web.policy_rules", "action", json!("allow")),
+            ("web.policy_rules", "action", json!("block")),
+            ("web.policy_mode", "mode", json!("denylist")),
+            ("web.policy_rules", "action", json!("unblock")),
+            ("web.policy_rules", "action", json!("deny")),
+            ("memory.enabled_set", "enabled", json!(true)),
+            ("soul.enabled_set", "enabled", json!(false)),
+            ("model_switched", "result", json!("selected")),
+        ] {
+            assert_eq!(count(event, field, value.clone()), 1, "{event} {field}={value}");
+        }
+    });
+}
+
+/// The reply to a policy change names the search provider, which depends on
+/// whether a search key is saved. A key that cannot be read (here an import from
+/// `.env` still pending) must not turn the saved change into a refusal, nor hide
+/// the policy from the console.
+#[tokio::test]
+async fn an_unreadable_search_key_does_not_fail_a_saved_policy_change() {
+    let model = start_mock_model().await;
+    let mut p = prepare_server(&model.base_url(), ServerOptions::default()).await;
+    // Read from the home even where the operator exports these keys.
+    p.app_opts.key_file_sources = ["SERPAPI_API_KEY", "TAVILY_API_KEY"].map(String::from).into();
+    let (router, state) = cgagentharness::server::build_app(p.app_opts).await.unwrap();
+    let s = start_test_server(p.tmp, p.home_dir, p.api_key, router, state).await;
+    std::fs::write(s.home.join(".env"), "SERPAPI_API_KEY=pending\nTAVILY_API_KEY=pending\n").unwrap();
+    let docs = "https://docs.audit-fixture.example/*";
+    let mut replies = Vec::new();
+    for (path, body) in [
+        ("/api/web", json!({"enabled": true})),
+        ("/api/web/allow", json!({"urls": [docs]})),
+        (
+            "/api/web/block",
+            json!({"urls": ["https://ads.audit-fixture.example/*"]}),
+        ),
+        ("/api/web/mode", json!({"mode": "denylist", "confirm": true})),
+        (
+            "/api/web/unblock",
+            json!({"url": "https://ads.audit-fixture.example/*"}),
+        ),
+        ("/api/web/deny", json!({"url": docs})),
+        ("/api/web/forget", json!({})),
+    ] {
+        let (status, reply) = s.post_json(path, body).await;
+        replies.push((path, status, reply["mode"].clone()));
+    }
+    assert!(
+        replies
+            .iter()
+            .all(|(_, status, mode)| *status == 200 && !mode.is_null()),
+        "every saved change answers with the policy: {replies:?}"
+    );
+    let (status, web) = s.get_json("/api/web").await;
+    assert_eq!((status, web["mode"].as_str()), (200, Some("denylist")));
+    let audit = s.audit_log();
+    for event in [
+        "\"web.policy_mode\"",
+        "\"allow\"",
+        "\"block\"",
+        "\"unblock\"",
+        "\"deny\"",
+    ] {
+        assert!(audit.contains(event), "{event} is on record");
+    }
+}
+
 fn json_body(response: &str) -> serde_json::Value {
     let start = response.find('{').expect("json body");
     let end = response.rfind('}').expect("json end");

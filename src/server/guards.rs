@@ -175,6 +175,24 @@ pub fn enforce_direct_loopback(req: &Request<Body>) -> Result<(), ApiError> {
 /// equal, so a path added here cannot skip a capability the table assigns.
 pub(crate) const PUBLIC_API_PATHS: [&str; 3] = ["/api/status", "/api/auth/setup-status", "/api/auth/login"];
 
+/// The `portal.request` line of one admitted request, written when it ends.
+/// Written on drop: a client that disconnects drops the request where it waits,
+/// while work it already handed to the blocking pool still lands. `status` is
+/// null when no reply was sent.
+struct RequestLine<'a> {
+    audit: &'a crate::common::audit::Audit,
+    actor: String,
+    method: String,
+    route: String,
+    status: Option<u16>,
+}
+
+impl Drop for RequestLine<'_> {
+    fn drop(&mut self) {
+        self.audit.log(json!({"event":"portal.request","actor":self.actor,"method":self.method,"route":self.route,"status":self.status}));
+    }
+}
+
 pub async fn account_gate(State(state): State<Arc<AppState>>, mut req: Request<Body>, next: Next) -> Response {
     use axum::response::IntoResponse;
     if !req.uri().path().starts_with("/api/") {
@@ -266,15 +284,20 @@ pub async fn account_gate(State(state): State<Arc<AppState>>, mut req: Request<B
             actor_name = "anonymous".into();
         }
     }
-    let method = req.method().to_string();
-    let route = req
-        .extensions()
-        .get::<axum::extract::MatchedPath>()
-        .map(|p| p.as_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let mut line = RequestLine {
+        audit: &state.audit,
+        actor: actor_name,
+        method: req.method().to_string(),
+        route: req
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .map(|p| p.as_str())
+            .unwrap_or("unknown")
+            .to_string(),
+        status: None,
+    };
     let response = next.run(req).await;
-    state.audit.log(json!({"event":"portal.request","actor":actor_name,"method":method,"route":route,"status":response.status().as_u16()}));
+    line.status = Some(response.status().as_u16());
     response
 }
 

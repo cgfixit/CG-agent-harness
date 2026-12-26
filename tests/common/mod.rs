@@ -515,6 +515,59 @@ pub async fn hold_audit_lease(home: &Path) -> cgagentharness::common::file_lease
     panic!("the audit lease stayed busy");
 }
 
+/// Run `test` on a runtime with one blocking thread, so [`hang_up`] decides
+/// when queued work runs.
+pub fn with_one_blocking_thread(test: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(test);
+}
+
+/// Drop `handler` while its first blocking-pool work is queued, as a client that
+/// disconnects does, then let that work finish. Only under
+/// [`with_one_blocking_thread`]: the pool then runs in order, so nothing here
+/// depends on timing.
+pub async fn hang_up(handler: impl std::future::Future) {
+    hang_up_after(0, handler).await;
+}
+
+/// [`hang_up`], once `earlier` pieces of blocking-pool work have answered.
+pub async fn hang_up_after(earlier: usize, handler: impl std::future::Future) {
+    // The one thread is held during each poll. Work it could already run might
+    // answer within that poll, and the handler would then be a step ahead.
+    fn hold() -> std::sync::mpsc::Sender<()> {
+        let (held, released) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || released.recv());
+        held
+    }
+    async fn release(held: std::sync::mpsc::Sender<()>) {
+        drop(held);
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+    }
+    let mut handler = Box::pin(handler);
+    for _ in 0..earlier {
+        let held = hold();
+        assert!(is_waiting(handler.as_mut()).await, "the handler answered early");
+        release(held).await;
+    }
+    let held = hold();
+    assert!(is_waiting(handler.as_mut()).await, "the handler answered early");
+    drop(handler);
+    release(held).await;
+}
+
+async fn is_waiting<F: std::future::Future>(mut call: std::pin::Pin<&mut F>) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx).is_pending())).await
+}
+
+/// A request body as its handler receives it.
+pub fn valid_json<T: serde::de::DeserializeOwned>(body: Value) -> cgagentharness::server::schemas::ValidJson<T> {
+    cgagentharness::server::schemas::ValidJson(serde_json::from_value(body).unwrap())
+}
+
 /// Wait until `ready` holds, polling every 10 ms, and fail naming `what` after
 /// ten seconds. For a test that must see another task's effect before its next
 /// step: a fixed sleep guesses that task's speed and loses on a loaded runner.
