@@ -824,13 +824,20 @@ try {
   assert.equal(await evaluate('window.pwned'),undefined);assert.deepEqual(exfilHits,[]);
 
   // Unfinished and oversized replies stay the text the model wrote; the worst shapes stay quick.
-  await say('start\n```js\nnever closed `tick');
-  assert.equal(await evaluate(last+'.querySelector(".body").textContent.replace(/^start/,"")'),'\n```js\nnever closed `tick'.replace(/^\n/,'\n'));
+  const open='```js\nnever `closed`\n\n\n- `a`\n    b';
+  await say('start `x`\n'+open);
+  assert.deepEqual(await evaluate('[...'+last+'.querySelectorAll(".reply > *")].map(n=>n.textContent)'),['start x',open]);
   assert.equal(await evaluate(last+'.querySelectorAll("pre").length'),0);
+  // A fence may open on a marker line; one indented inside code is code.
+  const copies=async text=>{await say(text);return evaluate('[...'+last+'.querySelectorAll("pre code")].map(n=>n.textContent)');};
+  assert.deepEqual(await copies('1. ```bash\n   make\n   ```\n2. then `run`:\n\n   ```\n   ./app\n   ```\n\nText\n\n```\nb = 2\n```'),['make','./app','b = 2']);
+  assert.deepEqual(await evaluate('[...'+last+'.querySelector(".reply").children].map(n=>n.tagName)'),['OL','P','DIV']);
+  const shown='def doc():\n    """\n    ```\n    x\n    ```\n    """';
+  assert.deepEqual(await copies('```python\n'+shown+'\n```\nDone.'),[shown]);
   assert.equal(await evaluate('typeof renderReply("x".repeat(REPLY_MAX_CHARS+1))'),'string');
   const worst=await evaluate(`(()=>{const n=REPLY_MAX_CHARS,fill=unit=>unit.repeat(Math.floor(n/unit.length));
    const runs=[];for(let k=1,total=0;total+k+1<n;total+=k+1,k++)runs.push('\`'.repeat(k));
-   const shapes={ticks:runs.join(' '),falling:runs.slice().reverse().join('\\n'),fences:fill('\`\`\`\\n'),openers:fill('\`\`\`a\\n'),mixed:fill('~~~a\\n\`\`\`b\\n'),items:fill('- a\\n'),nested:fill('- - - - - - - - a\\n'),deep:fill('- a\\n  - b\\n    - c\\n      - \`\`\`\\n'),blank:fill('- a\\n\\n\\n'),pairs:fill('\`a\` ')};
+   const shapes={ticks:runs.join(' '),falling:runs.slice().reverse().join('\\n'),tildes:'~'.repeat(n-1)+'\`',span:'\` '+'a'.repeat(n-3)+'\`',fences:fill('\`\`\`\\n'),openers:fill('\`\`\`a\\n'),mixed:fill('~~~a\\n\`\`\`b\\n'),items:fill('- a\\n'),nested:fill('- - - - - - - - a\\n'),deep:fill('- a\\n  - b\\n    - c\\n      - \`\`\`\\n'),blank:fill('- a\\n\\n\\n'),pairs:fill('\`a\` ')};
    return Object.entries(shapes).map(([name,text])=>{const t=performance.now();renderReply(text);return [name,Math.round(performance.now()-t)];});})()`);
   console.log('Worst reply render times (ms): '+worst.map(([name,ms])=>name+' '+ms).join(', '));
   for(const [name,ms] of worst)assert.ok(ms<3000,name+' took '+ms+' ms');
@@ -845,6 +852,14 @@ try {
   [mid,end]=await slow('stream.scrollTop=200');
   assert.deepEqual([mid,end],[[200,false],[200,false]],'reading earlier text is left alone');
 
+  // A gap the reader did not make is closed again: a later note, a smaller pane.
+  await evaluate('followStream();agent("noted",null,"line\\n".repeat(60))');
+  assert.equal((await view())[1],true,'a source note does not end following');
+  await evaluate('stream.style.maxHeight="200px"');await until('stream.clientHeight<=200&&streamAtEnd()');
+  await evaluate('stream.scrollTop-=150;stream.style.maxHeight="180px"');await pause(100);
+  await evaluate('sys("later")');assert.equal((await view())[1],false,'scrolling up does');
+  await evaluate('stream.style.maxHeight="";followStream()');
+
   // STOP is there only while something runs, and stops it from the keyboard too.
   assert.equal(await evaluate('document.getElementById("stopReply").hidden'),true);
   const cancels=()=>requests.filter(r=>r[1]==='/api/chat/cancel').length;let cancelled=cancels();
@@ -858,6 +873,10 @@ try {
   assert.equal(cancels(),cancelled+1,'STOP cancels on the server too');
   assert.equal(await evaluate('document.getElementById("stopReply").hidden'),true);
   assert.equal(await evaluate('sendBtn.disabled'),false);
+  assert.equal(await evaluate('document.activeElement===input'),true,'focus returns to the composer');
+  await evaluate('loopState={remaining:2,total:3,auto:false,running:false};paintGoalLoop()');
+  assert.equal(await evaluate('document.getElementById("stopReply").hidden'),true,'a manual loop between turns runs nothing');
+  await evaluate('loopState=null;paintGoalLoop()');
   await pause(600);
   assert.equal(await evaluate('stream.innerText.includes("LATE_OLD_REPLY")'),false,'a stopped reply never lands');
   // A refused logout aborts the turn too, and STOP goes with it.

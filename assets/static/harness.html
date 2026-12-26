@@ -1290,9 +1290,11 @@ function releaseSendGate() {
   input.focus();
 }
 
-/* STOP shows only while something it can stop is running. */
+/* STOP shows only while something it can stop is running; a manual loop that
+   waits for the next /loop runs nothing. */
 function paintStop() {
-  $('stopReply').hidden = !(inflightChat || inflightSearch || loopState || autoLoopStart);
+  const looping = loopState && (loopState.running || loopState.runId);
+  $('stopReply').hidden = !(inflightChat || inflightSearch || looping || autoLoopStart);
 }
 
 function paintGoalLoop() {
@@ -1324,12 +1326,24 @@ function paintGoalLoop() {
 /* Restored history is built in a detached aria-live="off" wrapper (see
    /session use), so the polite log announces only messages added after it. */
 let msgTarget = null;
-/* New output keeps the newest line in view only for a reader who is already
-   there; one reading earlier messages is not pulled away. */
+/* New output keeps the newest line in view until the reader scrolls up, and
+   again once they return to the end. A gap that opens by itself (a resized
+   window, a taller composer, a late addition) is not scrolling up. */
+let following = true, followedTop = 0;
 const streamAtEnd = () => stream.scrollHeight - stream.scrollTop - stream.clientHeight < 40;
-function followStream() { stream.scrollTop = stream.scrollHeight; }
+function followsStream() {
+  if (streamAtEnd()) following = true;
+  else if (stream.scrollTop < followedTop - 1) following = false;
+  followedTop = stream.scrollTop;
+  return following;
+}
+function followStream() {
+  stream.scrollTop = stream.scrollHeight;
+  following = true; followedTop = stream.scrollTop;
+}
+new ResizeObserver(() => { if (followsStream()) followStream(); }).observe(stream);
 function addMsg(kind, who, body, meta) {
-  const follow = !msgTarget && streamAtEnd();
+  const follow = !msgTarget && followsStream();
   const div = document.createElement('div');
   div.className = 'msg ' + kind;
   const w = document.createElement('div'); w.className = 'who'; w.textContent = who;
@@ -1408,41 +1422,53 @@ function errorCopy(e, raw) {
 }
 /* ── finished replies ── */
 /* The grammar is small on purpose: paragraphs, lists, `code` and closed fences.
-   Anything else, and a reply past the bounds, stays the text the model wrote.
-   Every node is built here from text, so a reply cannot bring markup, a link or
-   a request with it. The server keeps the source for history, search and export. */
+   Anything else, all that follows a fence left open, and a reply past the
+   bounds stay the text the model wrote. Every node is built here from text, so
+   a reply cannot bring markup, a link or a request with it. The server keeps
+   the source for history, search and export. */
 const REPLY_MAX_CHARS = 200000, REPLY_MAX_DEPTH = 6;
-const REPLY_FENCE = /^([ \t]*)(`{3,}|~{3,})([^`]*)$/;
+/* The lookaheads keep a failed match linear: no shorter run is tried. */
+const REPLY_FENCE = /^([ \t]*)(`{3,}(?!`)|~{3,}(?!~))([^`]*)$/;
+const REPLY_FENCE_END = /^[ \t]*(`{3,}|~{3,})\s*$/;
 const REPLY_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(?=\S)/;
 const lineIndent = line => line.length - line.trimStart().length;
 const dedent = (line, width) => line.slice(Math.min(width, lineIndent(line)));
+const indentColumns = line => line.slice(0, lineIndent(line)).replace(/\t/g, '    ').length;
 
-/* A block is {text}, {code, label} or {ordered, items:[{marker, blocks}]}. */
+/* A block is {text}, {raw}, {code, label} or {ordered, items:[{marker, blocks}]}. */
 function replyBlocks(lines, depth = 0) {
-  const blocks = [], unclosed = {};
-  /* The line that closes a fence opened at `start`, or -1. A failed search
-     holds for every later fence of that size, so the scan stays linear. */
-  const fenceEnd = start => {
-    const open = REPLY_FENCE.exec(lines[start]);
-    if (!open) return -1;
+  const blocks = [], ends = [], failed = [];
+  lines.forEach((line, at) => {
+    const end = REPLY_FENCE_END.exec(line);
+    if (end) ends.push({at, mark: end[1][0], size: end[1].length, indent: indentColumns(line)});
+  });
+  /* The line after `start` that closes `open`, or -1. One indented four columns
+     past the fence is code that shows a fence. Starts only grow, so `ends`
+     sheds what is behind, and a failed search holds for every later fence no
+     easier to close: the scan stays near linear. */
+  let passed = 0;
+  const fenceEnd = (start, open, indent) => {
     const mark = open[2][0], size = open[2].length;
-    if (size >= unclosed[mark]) return -1;
-    for (let i = start + 1; i < lines.length; i++) {
-      const close = lines[i].trim();
-      if (close[0] === mark && close.length >= size && /^(?:`+|~+)$/.test(close)) return i;
+    if (failed.some(f => f.mark === mark && size >= f.size && indent <= f.indent)) return -1;
+    while (passed < ends.length && ends[passed].at <= start) passed++;
+    for (let i = passed; i < ends.length; i++) {
+      const end = ends[i];
+      if (end.mark === mark && end.size >= size && end.indent < indent + 4) return end.at;
     }
-    unclosed[mark] = size;
+    failed.push({mark, size, indent});
     return -1;
   };
+  const fenceAt = i => REPLY_FENCE.exec(lines[i]);
   const itemAt = i => depth < REPLY_MAX_DEPTH ? REPLY_ITEM.exec(lines[i]) : null;
   let i = 0;
   while (i < lines.length) {
     if (!lines[i].trim()) { i++; continue; }
-    const end = fenceEnd(i);
-    if (end > 0) {
-      const [, indent, , label] = REPLY_FENCE.exec(lines[i]);
-      const code = lines.slice(i + 1, end).map(line => dedent(line, indent.length)).join('\n');
-      blocks.push({code, label: label.trim()});
+    const open = fenceAt(i);
+    if (open) {
+      const end = fenceEnd(i, open, indentColumns(lines[i]));
+      if (end < 0) { blocks.push({raw: lines.slice(i).join('\n')}); break; }
+      const code = lines.slice(i + 1, end).map(line => dedent(line, open[1].length)).join('\n');
+      blocks.push({code, label: open[3].trim()});
       i = end + 1;
       continue;
     }
@@ -1450,14 +1476,18 @@ function replyBlocks(lines, depth = 0) {
     if (item) {
       const [lead, margin, marker] = item;
       const inner = [lines[i++].slice(lead.length)];
+      const take = last => { while (i <= last) inner.push(dedent(lines[i++], lead.length)); };
+      /* A fence may start on the marker's own line. */
+      const first = REPLY_FENCE.exec(inner[0]);
+      if (first) take(fenceEnd(i - 1, first, lead.length));
       /* Lines indented past the marker belong to the item, blank ones between
          them included, and so does a whole fence that starts there. */
       for (;;) {
         let next = i;
         while (next < lines.length && !lines[next].trim()) next++;
         if (next === lines.length || lineIndent(lines[next]) <= margin.length) break;
-        const last = Math.max(next, fenceEnd(next));
-        while (i <= last) inner.push(dedent(lines[i++], lead.length));
+        const inside = fenceAt(next);
+        take(Math.max(next, inside ? fenceEnd(next, inside, indentColumns(lines[next])) : -1));
       }
       const ordered = marker.length > 1, list = blocks[blocks.length - 1];
       const entry = {marker, blocks: replyBlocks(inner, depth + 1)};
@@ -1466,7 +1496,7 @@ function replyBlocks(lines, depth = 0) {
       continue;
     }
     const start = i++;
-    while (i < lines.length && lines[i].trim() && fenceEnd(i) < 0 && !itemAt(i)) i++;
+    while (i < lines.length && lines[i].trim() && !fenceAt(i) && !itemAt(i)) i++;
     blocks.push({text: lines.slice(start, i).join('\n')});
   }
   return blocks;
@@ -1482,7 +1512,8 @@ function appendInline(parent, text) {
     if (i % 2 === 0 || end >= parts.length) { plain += parts[i]; continue; }
     flush();
     const code = document.createElement('code');
-    code.textContent = parts.slice(i + 1, end).join('').replace(/^ (.*\S.*) $/s, '$1');
+    const span = parts.slice(i + 1, end).join('');
+    code.textContent = span.startsWith(' ') && span.endsWith(' ') && span.trim() ? span.slice(1, -1) : span;
     parent.append(code);
     i = end;
   }
@@ -1524,7 +1555,8 @@ function appendBlocks(parent, blocks) {
       parent.append(codeBlock(block.code, block.label));
     } else {
       const paragraph = document.createElement('p');
-      appendInline(paragraph, block.text);
+      if (block.raw !== undefined) paragraph.textContent = block.raw;
+      else appendInline(paragraph, block.text);
       parent.append(paragraph);
     }
   }
@@ -1566,6 +1598,7 @@ const agent = (text, meta, historicalNote) => {
     excerpt.textContent = historicalNote;
     note.append(label, origin, excerpt);
     row.appendChild(note);
+    if (!msgTarget && followsStream()) followStream();
   }
   return row;
 };
@@ -5795,14 +5828,14 @@ async function sendChat(text, asLoop, extra) {
     /* The stream is a polite live log; hold announcements while tokens arrive
        so a screen reader reads the finished reply once, not every delta. */
     if (!preview) { stream.setAttribute('aria-busy', 'true'); preview = agent('', 'Generating · partial reply not saved'); }
-    const follow = streamAtEnd();
+    const follow = followsStream();
     preview.querySelector('.body').appendChild(document.createTextNode(delta));
     if (follow) followStream();
   };
   /* Swap the preview for the finished reply, which finishChat renders before
      its first wait, without moving a reader who scrolled away from the end. */
   const settle = r => {
-    const top = streamAtEnd() ? null : stream.scrollTop;
+    const top = followsStream() ? null : stream.scrollTop;
     if (preview) { preview.remove(); preview = null; }
     const done = finishChat(r, asLoop);
     if (top !== null) stream.scrollTop = top;
@@ -6327,7 +6360,7 @@ function setComposer(text, recalling = false) {
 }
 
 sendBtn.addEventListener('click', onSend);
-$('stopReply').addEventListener('click', stopActiveWork);
+$('stopReply').addEventListener('click', () => { stopActiveWork(); input.focus(); });
 /* Footer items insert their command; like every suggestion, nothing runs until Send. */
 // A footer shortcut fills only an empty composer: a typed draft is never replaced.
 document.querySelectorAll('.statusbar [data-insert]').forEach(b => b.addEventListener('click', () => { if (!input.value.trim()) setComposer(b.dataset.insert); input.focus(); }));

@@ -105,7 +105,7 @@ console.log('Unattended loop retries a verdict-less turn up to MAX_LOOP_FAILURES
  function waitFixture(auto,chat,status){
   const box={composerRevision:0,clock:0,posts:0,polls:0,notices:[],stops:[],errors:[],refreshes:0,sessionRevision:1,currentSession:'s',inflightChat:null,lastStatus:null,
    loopState:{remaining:1,total:1,auto,stop:false},sendBtn:{disabled:false},stream:{setAttribute(){},removeAttribute(){},scrollTop:0,scrollHeight:0},
-   AbortController,awaitStyleWrites:async()=>{},user(){},agent(){},releaseSendGate(){},paintStop(){},streamAtEnd:()=>true,followStream(){},apiRetryDelay:()=>0,modelEndpoint:()=>'',
+   AbortController,awaitStyleWrites:async()=>{},user(){},agent(){},releaseSendGate(){},paintStop(){},followsStream:()=>true,followStream(){},apiRetryDelay:()=>0,modelEndpoint:()=>'',
    finishChat:async r=>r.reply};
   box.input={value:''}; box.setComposer=text=>{box.input.value=text;};
   box.Date={now:()=>box.clock};
