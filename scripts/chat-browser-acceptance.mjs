@@ -28,6 +28,7 @@ let adminPassword=FIXTURE_SETUP_CODE;
 const userIds={admin:'1'.repeat(32),'audit-fixture':'2'.repeat(32),'memory-second':'3'.repeat(32),'op-fixture':'4'.repeat(32)}; // random_hex(16) owner ids
 let persona=''; let clearFails=false, slashMode='dispatch';
 let authFixture=false, signedIn=false, logoutStatus=200, whoamiDrop=false, mustChange=true, authRole='admin', authUsername='admin';
+const memoryOwnerId=()=>authFixture?userIds[authUsername]:'local';
 // Mirrors authz::Capability::name + grants() (src/common/authz.rs): the console
 // hides controls by these names, never by role strings.
 const CAPS={
@@ -53,6 +54,7 @@ let suggestionRun=null;
 let automaticSuggestions=null, memoryOwnerFixture=null, holdMemoryHistory=false, memoryHistoryHeld=null, rejectHeldMemoryHistory=null;
 let failFactSelectOnce=false, factSaveHeld=null, releaseHeldFactSave=null;
 let holdMemoryFacts=false, memoryFactsHeld=null, releaseHeldMemoryFacts=null;
+let holdMemoryCount=false, memoryCountHeld=null, releaseMemoryCount=null;
 let holdMemoryDecision=false, memoryDecisionHeld=null, releaseHeldMemoryDecision=null, rateLimitMemoryOnce=false, failMemoryOnce=false;
 let latestEpisode={id:'episode_labeled_latest',outcome:'completed',semantic_summary:null};
 const memoryProposals=[
@@ -277,9 +279,15 @@ const server=createServer(async(req,res)=>{
  }
  if(path==='/api/memory/add'||path==='/api/memory/forget'||path==='/api/memory/clear'){reply(memoryPayload());return;}
  if(path==='/api/structured-memory'){
+  if(holdMemoryCount){
+   holdMemoryCount=false;
+   const snapshot={owner_id:memoryOwnerId(),enabled:true,pending_proposal_count:memoryProposals.filter(p=>p.status==='pending').length};
+   res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.flushHeaders();
+   releaseMemoryCount=()=>reply(snapshot);memoryCountHeld();return;
+  }
   if(rateLimitMemoryOnce){rateLimitMemoryOnce=false;res.setHeader('Retry-After','1');reply({detail:{code:'RATE_LIMIT',message:'Fixture rate limit',details:{retry_after_sec:1}}},429);return;}
   if(failMemoryOnce){failMemoryOnce=false;reply({detail:{code:'UNAVAILABLE',message:'Fixture transient memory failure'}},503);return;}
-  reply({enabled:structuredOpen,fact_count:structuredOpen?(memoryOwnerFixture?.facts||savedFacts).length:0,pending_proposal_count:structuredOpen?(memoryOwnerFixture?.proposals||memoryProposals).filter(p=>p.status==='pending').length:0,limits:{max_reason_chars:1000,max_facts_per_owner:64},...(automaticSuggestions?{automatic_suggestions:automaticSuggestions}:{}),config_drift:['structured_memory.retrieval','structured_memory.auto_retrieval']});return;
+  reply({owner_id:memoryOwnerId(),enabled:structuredOpen,fact_count:structuredOpen?(memoryOwnerFixture?.facts||savedFacts).length:0,pending_proposal_count:structuredOpen?(memoryOwnerFixture?.proposals||memoryProposals).filter(p=>p.status==='pending').length:0,limits:{max_reason_chars:1000,max_facts_per_owner:64},...(automaticSuggestions?{automatic_suggestions:automaticSuggestions}:{}),config_drift:['structured_memory.retrieval','structured_memory.auto_retrieval']});return;
  }
  if(path==='/api/structured-memory/facts'&&req.method==='GET'){
   if(!structuredOpen){reply({detail:{code:'STRUCTURED_MEMORY_DISABLED',message:'structured memory is disabled'}},409);return;}
@@ -289,9 +297,9 @@ const server=createServer(async(req,res)=>{
    // Match the real API's no-store headers before delaying the body. Otherwise
    // Chromium serializes identical GETs behind its pending cache transaction.
    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.flushHeaders();
-   releaseHeldMemoryFacts=()=>reply({owner_id:'user_fixture_owner',facts:snapshot,count:snapshot.length});memoryFactsHeld();return;
+   releaseHeldMemoryFacts=()=>reply({owner_id:memoryOwnerId(),facts:snapshot,count:snapshot.length});memoryFactsHeld();return;
   }
-  reply({owner_id:memoryOwnerFixture?.owner||'user_fixture_owner',facts,count:facts.length,search:false,retrieval:false,fts:false});return;
+  reply({owner_id:memoryOwnerId(),facts,count:facts.length,search:false,retrieval:false,fts:false});return;
  }
  if(path==='/api/structured-memory/facts'&&req.method==='POST'){
   if(!structuredOpen){reply({detail:{code:'STRUCTURED_MEMORY_DISABLED',message:'structured memory is disabled'}},409);return;}
@@ -307,7 +315,7 @@ const server=createServer(async(req,res)=>{
   assert.equal(body.confirm,true);assert.ok(body.reason.trim());
   latestEpisode.semantic_summary=body.summary;reply(latestEpisode);return;
  }
- if(path==='/api/structured-memory/proposals?status=pending'){reply({proposals:(memoryOwnerFixture?.proposals||memoryProposals).filter(p=>p.status==='pending')});return;}
+ if(path==='/api/structured-memory/proposals?status=pending'){reply({owner_id:memoryOwnerId(),proposals:(memoryOwnerFixture?.proposals||memoryProposals).filter(p=>p.status==='pending')});return;}
  if(path.startsWith('/api/structured-memory/proposals/')){
   const proposal=memoryProposals.find(p=>p.id===path.split('/').at(-1));
   assert.equal(req.method,'POST');assert.equal(req.headers['x-cyclaw-csrf'],'fixture');
@@ -336,7 +344,7 @@ const server=createServer(async(req,res)=>{
     res.writeHead(503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.flushHeaders();
     rejectHeldMemoryHistory=()=>reply({detail:{code:'FIXTURE_HISTORY_ERROR',message:'Old account history failed'}},503);memoryHistoryHeld();return;
    }
-   reply({runs:suggestionRun?[suggestionRun]:[],count:suggestionRun?1:0});return;
+   reply({owner_id:memoryOwnerId(),runs:suggestionRun?[suggestionRun]:[],count:suggestionRun?1:0});return;
   }
   if(!structuredGates.consolidation){reply({detail:{code:'STRUCTURED_MEMORY_DISABLED',message:'structured consolidation is disabled; selected episodes are not summarized'}},409);return;}
   reply({id:'run_labeled_alpha',state:'done',proposal_count:0,candidate_count:0,rejected_count:0,auto:false});return;
@@ -957,7 +965,15 @@ try {
  await send('/memory facts');
  assert.ok(await evaluate('document.getElementById("stream").innerText.includes("store is closed; no facts to list")'));
  assert.equal(factReads(),closedFactReads,'a closed store is reported without reading facts');
+ assert.equal(await evaluate('document.getElementById("memoryPending").hidden'),true);
  structuredOpen=true;
+ await until('!memoryRefreshBusy');
+ await evaluate('selectSideTab("commands")');
+ const firstBadgeRead=requests.length;
+ await evaluate('refreshMemoryProposals()');
+ assert.deepEqual(requests.slice(firstBadgeRead).filter(r=>r[1].startsWith('/api/structured-memory')).map(r=>r[1]),['/api/structured-memory'],'the inactive tab reads status only');
+ assert.equal(await evaluate('document.getElementById("memoryPending").textContent'),'2');
+ assert.equal(await evaluate('document.getElementById("tab-memory").getAttribute("aria-label")'),'Memory, 2 suggestions to review');
  await send('/memory proposals');
  await until('document.querySelectorAll("#pane-memory form").length === 2');
  await until('document.getElementById("pane-memory").textContent.includes("Saved facts (1)")');
@@ -1050,6 +1066,11 @@ try {
  assert.equal(decisions().length,0,'empty reason cannot apply');
  await evaluate('document.querySelector("#pane-memory form input").value=" ";document.querySelector("#pane-memory form button").click()');
  assert.equal(decisions().length,0,'whitespace reason cannot apply');
+ holdMemoryCount=true;const countSeen=new Promise(resolve=>{memoryCountHeld=resolve;});
+ await evaluate('window.earlierCount=refreshMemoryProposals();true');
+ await Promise.race([countSeen,pause(5000).then(()=>{throw Error('count request not held');})]);
+ const incoming=[1,2].map(i=>({...arrived,id:'new_while_reviewing_'+i,status:'pending'}));
+ memoryProposals.push(...incoming);
  await evaluate('document.querySelector("#pane-memory form input").value="Reviewed preference";document.querySelector("#pane-memory form button").click()');
  await until('document.getElementById("pane-memory").textContent.includes("Memory saved.")');
  assert.ok(await evaluate('document.getElementById("pane-memory").textContent.includes("Saved facts below")'),'Apply names where the fact went');
@@ -1057,9 +1078,14 @@ try {
  assert.equal(await evaluate('document.querySelectorAll("#pane-memory section.saved-facts").length'),1,'Apply re-lists saved facts in place');
  assert.equal(await evaluate('document.querySelectorAll("#pane-memory script").length'),0,'an applied fact stays inert text');
  assert.equal(decisions().at(-1)[2].apply,true);
+ await until('document.getElementById("memoryPending").textContent==="3"');
+ releaseMemoryCount();await evaluate('window.earlierCount');
+ assert.equal(await evaluate('document.getElementById("memoryPending").textContent'),'3','a late poll cannot hide suggestions received during review');
+ for (const extra of incoming) extra.status='rejected';
  await evaluate('document.querySelectorAll("#pane-memory form")[1].querySelector("input").value="Not durable";document.querySelectorAll("#pane-memory form")[1].querySelectorAll("button")[1].click()');
  await until('document.getElementById("pane-memory").textContent.includes("Suggestion dismissed.")');
  assert.equal(decisions().at(-1)[2].apply,false);
+ await until('document.getElementById("memoryPending").hidden');
  assert.equal(chatCount(),beforeRememberChat);
  suggestionRun={id:'run_empty',created_ts:1,episode_ids:['episode_labeled_latest'],model_id:'fixture-local-b',proposal_ids:[],summarizer_version:'completion-suggestions-v1',state:'done',proposal_count:0,candidate_count:0,rejected_count:0};
  await evaluate('refreshMemoryProposals()');
@@ -1068,6 +1094,17 @@ try {
  suggestionRun={...suggestionRun,state:'failed',error_class:'STRUCTURED_MEMORY_SCHEMA'};
  await evaluate('refreshMemoryProposals()');
  assert.ok(await evaluate('document.getElementById("pane-memory").textContent.includes("STRUCTURED_MEMORY_SCHEMA")'));
+ suggestionRun={...suggestionRun,state:'done',error_class:null,coverage:{input:{total_chars:18233,kept_chars:7989},output:{total_chars:11,kept_chars:11}}};
+ await evaluate('refreshMemoryProposals()');
+ const partial=await evaluate('document.querySelector("#memoryReview .memory-latest").textContent');
+ assert.match(partial,/Partial check .*input 7989 of 18233 .*output 11 of 11 .*No suggestions from these excerpts/);
+ assert.ok(await evaluate('document.querySelector("#memoryReview .memory-outcomes").textContent.includes("Partial check")'));
+ assert.doesNotMatch(partial,/No lasting details found/);
+ assert.match(await evaluate('memoryRunOutcome({state:"done",candidate_count:0,proposal_count:0,coverage:{input:{total_chars:5,kept_chars:5},output:{total_chars:2,kept_chars:2}}})'),/Full check .*No lasting details found/);
+ assert.match(await evaluate('memoryRunOutcome({state:"done",candidate_count:0,proposal_count:0,coverage:{input:{total_chars:5,kept_chars:5},output:{total_chars:0,kept_chars:0}}})'),/Full input check .*No lasting details found/);
+ assert.match(await evaluate('memoryRunOutcome({state:"done",candidate_count:1,proposal_count:1,coverage:{input:{total_chars:9000,kept_chars:8000},output:{total_chars:0,kept_chars:0}}})'),/Partial check .*input 8000 of 9000 characters\. Created 1 suggestion/);
+ assert.match(await evaluate('memoryRunOutcome({state:"done",candidate_count:2,proposal_count:0})'),/No suitable new/);
+ assert.match(await evaluate('memoryRunOutcome(null,{queued:false,reason:"local_only"})'),/account allows local chat without memory/);
  await evaluate('Promise.all([refreshMemoryProposals(),refreshMemoryProposals()])');
  assert.equal(await evaluate('document.querySelectorAll("#pane-memory section.saved-facts").length'),1,'overlapping refreshes leave one saved-facts section');
  // A change/removal needs a readable target, including when the facts snapshot
@@ -1619,8 +1656,10 @@ try {
  holdMemoryHistory=true;const historyRequestSeen=new Promise(resolve=>{memoryHistoryHeld=resolve;});
  await evaluate('selectSideTab("memory");window.oldMemoryLoad=refreshMemoryProposals();true');
  await Promise.race([historyRequestSeen,pause(5000).then(()=>{throw Error('history fixture request not held');})]);
+ assert.equal(await evaluate('document.getElementById("memoryPending").textContent'),'1');
  await evaluate('document.getElementById("hAuthLogout").click()');
  await until('!document.getElementById("hAuthLoginBox").hidden');
+ assert.equal(await evaluate('document.getElementById("memoryPending").hidden && !document.getElementById("memoryPending").textContent'),true,'sign-out clears the badge even while history is loading');
  memoryOwnerFixture={owner:'user_next',facts:[{id:'fact_next_owner',revision:1,category:'insight',content:'NEXT_OWNER_FACT',active:true}],proposals:[{id:'proposal_next_owner',revision:'revision_next',action:'add',category:'insight',content:'NEXT_OWNER_PROPOSAL',status:'pending'}]};
  await evaluate('document.getElementById("hAuthUser").value="memory-second";document.getElementById("hAuthPass").value="browser-memory-password";document.getElementById("hAuthLogin").click()');
  await until('document.getElementById("hAuthLoginBox").hidden');
@@ -1632,6 +1671,13 @@ try {
  assert.equal(await evaluate('document.getElementById("pane-memory").textContent.includes("PRIVATE_PRIOR_OWNER_PROPOSAL")'),false,'old-account history failure cannot reveal its captured proposals after account switch');
  assert.ok(await evaluate('document.getElementById("pane-memory").textContent.includes("NEXT_OWNER_PROPOSAL")'));
  assert.equal(await evaluate('document.querySelectorAll("#pane-memory form").length'),1,'the current account keeps its own proposal after the rejected stale request');
+ // A cookie replaced in another tab must clear the old view and recheck whoami.
+ authUsername='admin';memoryOwnerFixture=null;
+ await until('!memoryRefreshBusy');
+ await evaluate('refreshMemoryProposals()');
+ await until('memoryOwner === "'+userIds.admin+'" && !memoryRefreshBusy && document.getElementById("memoryReview").textContent.includes("Saved facts (2)")');
+ assert.equal(await evaluate('document.getElementById("memoryReview").textContent.includes("NEXT_OWNER_PROPOSAL")'),false);
+ assert.equal(await evaluate('document.getElementById("memoryPending").hidden'),true);
  await evaluate('document.getElementById("hAuthLogout").click()');
  await until('!document.getElementById("hAuthLoginBox").hidden');memoryOwnerFixture=null;
  await evaluate('document.getElementById("hAuthUser").value="admin";document.getElementById("hAuthPass").value="browser-fixture-password";document.getElementById("hAuthLogin").click()');
@@ -1648,6 +1694,7 @@ try {
  await evaluate('document.getElementById("hAuthLogout").click()');
  await until('document.getElementById("hAuthWho").textContent==="logout rejected (401)"');
  assert.equal(await evaluate('document.getElementById("memoryReview").childElementCount'),0,'a 401 logout clears facts even when the follow-up probe fails');
+ assert.equal(await evaluate('document.getElementById("memoryPending").hidden'),true,'logout rejection cannot restore the old count');
  assert.equal(await evaluate('document.getElementById("stream").innerText.includes("fact_labeled_saved")'),false);
  assert.equal(await evaluate('currentSession'),null,'a 401 logout drops the session even when the follow-up probe fails');
  whoamiDrop=false;

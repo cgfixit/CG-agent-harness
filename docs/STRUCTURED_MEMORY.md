@@ -50,14 +50,15 @@ dropped. Full capacity refuses generation or trims a batch to free slots. A
 run yields pending `session_summary` or `insight` proposals, leaving the
 episode's human summary and consolidation state alone.
 
-Receipts are queued, running, done, failed or cancelled (accepting an entry
-records a metadata-only `idle`). Chat preempts and requeues generation.
-Clear, cancellation and expiry discard input; restart marks lost input or
-interrupted inference without replay; pending proposals persist. The
-[queue bound](../assets/config.default.yaml) counts waiting inputs plus at
-most one active generation, checked before model calls. Generation is
-temperature zero with bounded output; a valid empty list completes the run.
-Model, schema and storage errors never fail the originating work.
+After scanning and redaction, roles share `suggestion_max_input_chars`,
+lending unused space. Truncated roles send separate beginning and ending
+excerpts. Receipts count retained and total characters per role when known.
+
+One generation serves a [bounded queue](../assets/config.default.yaml)
+(`idle` → running → done, failed or cancelled). Chat preempts and requeues.
+Clear, cancellation and expiry discard inputs. Restart records interruptions
+without replay, preserving proposals. Temperature-zero JSON has bounded output.
+Empty lists succeed. Suggestion errors never fail originating work.
 
 ## Ownership
 

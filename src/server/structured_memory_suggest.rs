@@ -13,7 +13,7 @@ use crate::llm::openai_chat::ChatMessage;
 
 use super::routes::structured_memory::off_worker;
 use super::state::AppState;
-use super::structured_memory::{capture_available, current_gates, EpisodeDraft};
+use super::structured_memory::{capture_available, current_gates, EpisodeDraft, RoleCoverage, SuggestionCoverage};
 use super::structured_memory_consolidate::{bind_candidates, drafts_from_bound, parse_consolidator_output};
 
 pub const VERSION: &str = "completion-suggestions-v1";
@@ -66,14 +66,68 @@ impl Source {
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Excerpt {
+    Complete(String),
+    Partial {
+        beginning: String,
+        omitted_chars: usize,
+        ending: String,
+    },
+}
+
+impl Excerpt {
+    fn new(text: String, coverage: RoleCoverage) -> Self {
+        let kept = coverage.kept_chars;
+        if kept == coverage.total_chars {
+            return Self::Complete(text);
+        }
+        Self::Partial {
+            beginning: text.chars().take(kept.div_ceil(2)).collect(),
+            omitted_chars: coverage.total_chars - kept,
+            ending: text.chars().skip(coverage.total_chars - kept / 2).collect(),
+        }
+    }
+}
+
+struct Evidence {
+    input: Excerpt,
+    output: Excerpt,
+    coverage: SuggestionCoverage,
+}
+
+/// Split the budget fairly, lending either role the other's unused space.
+/// Keep a visible gap so fragments never become one apparent statement.
+fn bounded_evidence(input: String, output: String, cap: usize) -> Evidence {
+    let user = input.chars().count();
+    let reply = output.chars().count();
+    let input_kept = user.min(cap.div_ceil(2).max(cap.saturating_sub(reply)));
+    let coverage = SuggestionCoverage {
+        input: RoleCoverage {
+            total_chars: user,
+            kept_chars: input_kept,
+        },
+        output: RoleCoverage {
+            total_chars: reply,
+            kept_chars: reply.min(cap - input_kept),
+        },
+    };
+    Evidence {
+        input: Excerpt::new(input, coverage.input),
+        output: Excerpt::new(output, coverage.output),
+        coverage,
+    }
+}
+
 struct Job {
     owner: String,
     episode: String,
     source: Source,
     model: String,
     run: String,
-    input: String,
-    output: String,
+    input: Excerpt,
+    output: Excerpt,
     created: Instant,
 }
 
@@ -363,9 +417,7 @@ pub fn enqueue_for_model(
         );
     }
     let cap = state.cfg.limit("structured_memory.suggestion_max_input_chars") as usize;
-    // Each side receives half the shared budget; never retain an unbounded transcript.
-    let input = crate::common::clip_chars(&state.audit.redact(input), cap / 2);
-    let output = crate::common::clip_chars(&state.audit.redact(output), cap / 2);
+    let evidence = bounded_evidence(state.audit.redact(input), state.audit.redact(output), cap);
     let max = state.cfg.limit("structured_memory.suggestion_max_queue") as usize;
     if queue.jobs.len() >= max {
         state
@@ -407,8 +459,8 @@ pub fn enqueue_for_model(
                 model_id: "coding-run",
                 outcome: "completed",
                 sensitivity: "normal",
-                user_chars: input.chars().count(),
-                assistant_chars: output.chars().count(),
+                user_chars: evidence.coverage.input.kept_chars,
+                assistant_chars: evidence.coverage.output.kept_chars,
             },
         ),
         _ => {
@@ -435,7 +487,7 @@ pub fn enqueue_for_model(
             )
         }
     };
-    let run = match store.queue_suggestion_run(owner, std::slice::from_ref(&episode), VERSION) {
+    let run = match store.queue_suggestion_run(owner, std::slice::from_ref(&episode), VERSION, evidence.coverage) {
         Ok(run) => run,
         Err(err) => {
             return attempt(
@@ -464,8 +516,8 @@ pub fn enqueue_for_model(
         source,
         model,
         run: run.id.clone(),
-        input,
-        output,
+        input: evidence.input,
+        output: evidence.output,
         created: Instant::now(),
     }));
     if !queue.worker {
@@ -481,7 +533,7 @@ pub fn enqueue_for_model(
         owner,
         source,
         Some(&episode),
-        json!({"queued":true,"run_id":run.id,"approval_required":true}),
+        json!({"queued":true,"run_id":run.id,"coverage":run.coverage,"approval_required":true}),
     )
 }
 
@@ -805,6 +857,10 @@ async fn generate(state: &Arc<AppState>, job: &Arc<Job>, cancel: &CancellationTo
             content: payload,
         }];
         let system = system_prompt(mode(state));
+        let partial = (matches!(job.input, Excerpt::Partial { .. })
+            || matches!(job.output, Excerpt::Partial { .. }))
+            .then(|| format!("{system}\nBeginning and ending are separate excerpts. Never join them across the gap, infer omitted text or rely on an incomplete statement."));
+        let system = partial.as_deref().unwrap_or(&system);
         let reply = tokio::select! {
             biased;
             _ = store.wait_for_cancel(&run.id) => {
@@ -816,7 +872,7 @@ async fn generate(state: &Arc<AppState>, job: &Arc<Job>, cancel: &CancellationTo
             _ = state.shutdown.cancelled() => {
                 return Err(HarnessError::new("interrupted", "the backend is shutting down"));
             }
-            reply = state.chat.chat_json(&system, &messages, Some(&job.model), 1024, 0.0) => reply?,
+            reply = state.chat.chat_json(system, &messages, Some(&job.model), 1024, 0.0) => reply?,
         };
         let (st, jb, id) = (state.clone(), job.clone(), run.id.clone());
         off_worker(move || finish(&st, &jb, &id, &reply.body_text, &reply.model)).await

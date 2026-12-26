@@ -187,6 +187,7 @@
     border-bottom: 2px solid transparent;
   }
   .side-tab.active { color: var(--accent-amber); border-bottom-color: var(--accent-amber); }
+  #memoryPending { margin-left: 4px; padding: 1px 4px; border-radius: 8px; color: var(--bg-primary); background: var(--accent-amber); font-weight: 700; letter-spacing: 0; }
   .side-body { flex: 1; overflow-y: auto; padding: 10px; }
   .side-pane { display: none; }
   .side-pane.active { display: block; }
@@ -738,7 +739,7 @@ dialog p { margin-bottom:12px; }
         <button class="side-tab active" id="tab-commands" data-pane="commands" role="tab" aria-selected="true" aria-controls="pane-commands" type="button">Commands</button>
         <button class="side-tab" id="tab-sessions" data-pane="sessions" role="tab" aria-selected="false" aria-controls="pane-sessions" tabindex="-1" type="button">Sessions</button>
         <button class="side-tab" id="tab-api-keys" data-pane="api-keys" role="tab" aria-selected="false" aria-controls="pane-api-keys" tabindex="-1" type="button">API Keys</button>
-        <button class="side-tab" id="tab-memory" data-pane="memory" role="tab" aria-selected="false" aria-controls="pane-memory" tabindex="-1" type="button">Memory</button>
+        <button class="side-tab" id="tab-memory" data-pane="memory" role="tab" aria-selected="false" aria-controls="pane-memory" tabindex="-1" type="button">Memory<span id="memoryPending" hidden></span></button>
         <button class="side-tab" id="tab-users" data-pane="users" role="tab" aria-selected="false" aria-controls="pane-users" tabindex="-1" type="button">Users</button>
         <button class="side-tab" id="tab-netconnect" data-pane="netconnect" role="tab" aria-selected="false" aria-controls="pane-netconnect" tabindex="-1" type="button">LAN</button>
       </div>
@@ -6913,7 +6914,6 @@ function selectSideTab(pane) {
   });
   document.querySelectorAll('.side-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + pane));
   document.querySelector('.sidebar').classList.toggle('memory-review', pane === 'memory');
-  if (pane !== 'memory') clearTimeout(memoryRefreshTimer);
 }
 const sideTabs = Array.from(document.querySelectorAll('.side-tab'));
 sideTabs.forEach((tab, index) => {
@@ -6998,8 +6998,8 @@ function setPasswordRequired(on) {
    message inherits the previous view. */
 function resetAccountView() {
   resetNotesDialog();
-  clearTimeout(memoryRefreshTimer); memoryViewRevision++; memoryRefreshBusy = false;
-  clearTranscript(); sessionSearchQuery = ''; sessionSearchSeq++; $('pane-sessions').replaceChildren(); $('pane-api-keys').replaceChildren(); $('memoryReview').replaceChildren(); $('usersPanelBody').replaceChildren();
+  setMemoryOwner(null);
+  clearTranscript(); sessionSearchQuery = ''; sessionSearchSeq++; $('pane-sessions').replaceChildren(); $('pane-api-keys').replaceChildren(); $('usersPanelBody').replaceChildren();
   netconnectRevision++; $('pane-netconnect').replaceChildren();
   setCurrentSession(null); sessionGoal = ''; loopAuto = false; stopLoop();
   forgetBrowseJob('');
@@ -7196,6 +7196,8 @@ async function refreshHarnessAuth() {
       setHarnessLogoutVisible(false);
       refreshHeaderFeatures(true);
       if (who) who.textContent = 'authentication disabled by local configuration';
+      setMemoryOwner('local');
+      refreshMemoryProposals();
       return;
     }
     if (me.ok) {
@@ -7216,11 +7218,12 @@ async function refreshHarnessAuth() {
       $('reloadLimits').hidden = !can('manage_config') || data.must_change_password;
       $('webModeToggle').hidden = !can('manage_web_policy') || data.must_change_password;
       if (who) who.textContent = accountLabel(data);
+      setMemoryOwner(can('own_data') && !data.must_change_password ? data.user_id : null);
       if (data.must_change_password) openPasswordChange(true);
       if (completedElsewhere) {
         await refreshStatus(); await refreshSessions(); await refreshMemoryProposals();
         sys('Initial setup was completed in another window.');
-      }
+      } else refreshMemoryProposals();
       return;
     }
     clearAnalytics();
@@ -7276,6 +7279,7 @@ if (hAuthLogin) {
       setHarnessLogoutVisible(true);
       showSignIn(null, initialPassword && data.must_change_password === true);
       refreshHeaderFeatures(!data.must_change_password);
+      setMemoryOwner(can('own_data') && !data.must_change_password ? data.user_id : null);
       if (data.must_change_password) openPasswordChange(true);
       else {
         await refreshMemoryProposals(); await refreshStatus(); await refreshSessions();
@@ -7484,13 +7488,66 @@ $('passwordForm').addEventListener('submit', async event => {
     $(firstRunPassword || $('passwordDialog').open ? 'passwordFeedback' : 'hAuthError').textContent = error.message;
   } finally { $('passwordSave').disabled = false; }
 });
-refreshHarnessAuth();
 let memoryRefreshTimer = null, memoryRefreshBusy = false, memoryViewRevision = 0, memoryFactsRevision = 0;
+let memoryOwner = null, memoryCountRequest = 0;
+refreshHarnessAuth();
+function paintPendingCount(count) {
+  const badge = $('memoryPending'), tab = $('tab-memory');
+  const visible = Number.isSafeInteger(count) && count > 0;
+  badge.hidden = !visible;
+  badge.textContent = visible ? String(count) : '';
+  if (visible) tab.setAttribute('aria-label', 'Memory, ' + count + (count === 1 ? ' suggestion' : ' suggestions') + ' to review');
+  else tab.removeAttribute('aria-label');
+}
+function paintReviewCount(feedback, count) {
+  paintPendingCount(count);
+  feedback.textContent = count ? count + (count === 1 ? ' suggestion to review.' : ' suggestions to review.') + ' Nothing is saved until you choose.' : 'Nothing to review yet. Not every conversation needs a memory.';
+}
+function setMemoryOwner(owner) {
+  if (owner && owner === memoryOwner) return;
+  memoryOwner = owner;
+  clearTimeout(memoryRefreshTimer);
+  memoryViewRevision++;
+  memoryRefreshBusy = false;
+  suggestionNoticeSession = null;
+  paintPendingCount(0);
+  $('memoryReview').replaceChildren();
+}
+function memoryVisible() {
+  return memoryOwner && can('own_data') && !document.hidden && !passwordRequired && !document.body.classList.contains('signed-out');
+}
+function sameMemoryOwner(reply) {
+  if (memoryOwner && reply.owner_id === memoryOwner) return true;
+  if (memoryOwner) {
+    // Another tab replaced the cookie. Drop the prior account's view before
+    // asking who is signed in. Only whoami may establish the new owner.
+    showSignIn('login');
+    refreshHarnessAuth();
+  }
+  return false;
+}
+async function refreshDecisionCount(feedback) {
+  const request = ++memoryCountRequest, session = sessionRevision, revision = memoryViewRevision;
+  const current = () => request === memoryCountRequest && session === sessionRevision && revision === memoryViewRevision && feedback.isConnected && memoryVisible();
+  if (!current() || apiRetryDelay()) return;
+  try {
+    // A new suggestion may have arrived while the owner was reviewing.
+    const status = await api('/api/structured-memory');
+    if (current() && sameMemoryOwner(status)) paintReviewCount(feedback, status.pending_proposal_count);
+  } catch (error) {
+    if (!current()) return;
+    if ([401, 403].includes(error.status)) { showSignIn('login'); return; }
+    paintPendingCount(0);
+    feedback.textContent = 'Updating suggestion count…';
+    // A successful decision stays locked even when its follow-up read fails.
+  }
+}
 document.addEventListener('visibilitychange', () => {
   clearTimeout(memoryRefreshTimer);
   if (!document.hidden) refreshMemoryProposals();
 });
 function memoryRecovery(reason) {
+  if (reason === 'local_only') return 'This account allows local chat without memory. This turn was not checked.';
   if (reason === 'queue_expired') return 'This suggestion expired while waiting. Repeat the relevant message to try again.';
   if (['input_lost_on_restart', 'interrupted'].includes(reason)) return 'The app restarted before this suggestion finished. Repeat the relevant message to try again; old conversations are not replayed.';
   if (reason === 'source_cleared') return 'The source conversation was cleared, so its unfinished suggestion was discarded.';
@@ -7516,6 +7573,10 @@ function memoryRecovery(reason) {
 function showMemoryAttempt(attempt, chat) {
   if (!attempt || attempt.reason === 'loop_turn') return;
   if (attempt.queued) {
+    if (memoryVisible() && !$('pane-memory').classList.contains('active')) {
+      clearTimeout(memoryRefreshTimer);
+      memoryRefreshTimer = setTimeout(refreshMemoryProposals, Math.max(2500, apiRetryDelay()));
+    }
     if (!chat || suggestionNoticeSession !== currentSession) {
       if (chat) suggestionNoticeSession = currentSession;
       sys('Checking this activity for useful memories. Suggestions will appear in Memory for you to review; nothing is saved automatically.');
@@ -7524,20 +7585,35 @@ function showMemoryAttempt(attempt, chat) {
     sys('No memory suggestion started. ' + memoryRecovery(attempt.reason));
   }
 }
-function memoryRunOutcome(run) {
-  if (run.state === 'idle') return 'Waiting for the local model.';
-  if (run.state === 'running') return 'Looking for useful memories on this device…';
-  if (run.state === 'failed' || run.state === 'cancelled') return memoryRecovery(run.error_class);
-  if (run.proposal_count > 0) return 'Created ' + run.proposal_count + (run.proposal_count === 1 ? ' suggestion' : ' suggestions') + '.';
-  return run.candidate_count === 0 ? 'No lasting details found to suggest. Nothing was saved.' : 'No suitable new memories to suggest. Nothing was saved.';
+function memoryRunOutcome(run, attempt) {
+  if (attempt && !attempt.queued) return memoryRecovery(attempt.reason);
+  if (!run) return attempt ? 'Check queued. Result unavailable.' : '';
+  const coverage = run.coverage;
+  const partial = coverage && ['input','output'].some(role => coverage[role].kept_chars < coverage[role].total_chars);
+  let message;
+  if (run.state === 'idle') message = 'Waiting for the local model.';
+  else if (run.state === 'running') message = 'Looking for useful memories on this device…';
+  else if (run.state !== 'done') message = memoryRecovery(run.error_class);
+  else if (run.proposal_count > 0) message = 'Created ' + run.proposal_count + (run.proposal_count === 1 ? ' suggestion' : ' suggestions') + '.';
+  else if (run.candidate_count > 0) message = 'No suitable new memories to suggest. Nothing was saved.';
+  else message = partial ? 'No suggestions from these excerpts. Nothing was saved.' : 'No lasting details found to suggest. Nothing was saved.';
+  if (!coverage) return message;
+  const inputOnly = coverage.output.total_chars === 0;
+  if (!partial) {
+    if (run.state !== 'done') return message;
+    return (inputOnly ? 'Full input check · ' : 'Full check · ') + message;
+  }
+  const roles = inputOnly ? ['input'] : ['input','output'];
+  const counts = roles.map(role => role + ' ' + coverage[role].kept_chars + ' of ' + coverage[role].total_chars);
+  return 'Partial check · ' + counts.join(' · ') + ' characters. ' + message;
 }
 async function refreshMemoryProposals() {
   const pane = $('pane-memory'), panel = $('memoryReview');
-  if (memoryRefreshBusy || document.hidden || !pane.classList.contains('active') || document.body.classList.contains('signed-out') || document.body.classList.contains('password-required')) return;
+  if (memoryRefreshBusy || !memoryVisible()) return;
   if (apiRetryDelay()) { clearTimeout(memoryRefreshTimer); memoryRefreshTimer = setTimeout(refreshMemoryProposals, apiRetryDelay()); return; }
   memoryRefreshBusy = true;
   clearTimeout(memoryRefreshTimer);
-  const revision = memoryViewRevision;
+  const revision = memoryViewRevision, session = sessionRevision, request = ++memoryCountRequest;
   // A transient failure before status arrives must not stop visible polling.
   let delay = statusBackoffMs;
   let feedback = panel.querySelector(':scope > .memory-feedback');
@@ -7556,13 +7632,19 @@ async function refreshMemoryProposals() {
     header.append(heading, refresh);
     panel.replaceChildren(header, feedback, latest, forms, automatic, outcomes);
   }
-  const current = () => revision === memoryViewRevision && feedback.isConnected;
+  const current = () => revision === memoryViewRevision && session === sessionRevision && request === memoryCountRequest && memoryVisible() && feedback.isConnected;
   try {
     const status = await api('/api/structured-memory');
-    if (!current()) return;
+    if (!current() || !sameMemoryOwner(status)) return;
+    paintPendingCount(status.enabled ? status.pending_proposal_count : 0);
     const automatic = status.automatic_suggestions;
-    delay = automatic && automatic.poll_interval_ms;
-    if (automatic && (automatic.queued || automatic.running)) delay = Math.max(250, delay / 2);
+    delay = automatic?.poll_interval_ms || 30000;
+    if (automatic && (automatic.queued || automatic.running)) delay = Math.min(5000, Math.max(250, delay / 2));
+    // Background updates read account status only. Proposal text stays in the review pane.
+    if (!pane.classList.contains('active')) {
+      delay = Math.max(2500, delay);
+      return;
+    }
     const info = panel.querySelector(':scope > .memory-automatic');
     if (automatic) {
       const modes = {summaries:'Conversation summaries', insights:'Useful details', both:'Summaries and useful details'};
@@ -7570,9 +7652,9 @@ async function refreshMemoryProposals() {
     }
     if (!status.enabled) { feedback.textContent = 'Saved memory is unavailable. Your pinned notes are separate and can still be used.'; return; }
     const result = await api('/api/structured-memory/proposals?status=pending');
-    if (!current()) return;
+    if (!current() || !sameMemoryOwner(result) || !pane.classList.contains('active')) return;
     const pending = (result.proposals || []).filter(p => p.status === 'pending');
-    feedback.textContent = pending.length ? pending.length + (pending.length === 1 ? ' suggestion to review.' : ' suggestions to review.') + ' Nothing is saved until you choose.' : 'Nothing to review yet. Not every conversation needs a memory.';
+    paintReviewCount(feedback, pending.length);
     const outcomes = panel.querySelector(':scope > .memory-outcomes');
     const lines = [];
     let recentRun = null;
@@ -7581,7 +7663,7 @@ async function refreshMemoryProposals() {
     if (attempt) lines.push('Most recent completion attempt: ' + attempt.source + ' · ' + new Date(attempt.created_ts * 1000).toLocaleTimeString() + ' · episode ' + (attempt.episode_id || 'not created') + (attempt.queued ? ' · run ' + attempt.run_id : ' · not queued (' + attempt.reason + (attempt.discarded_reason ? '; discarded: ' + attempt.discarded_reason : '') + '). ' + memoryRecovery(attempt.reason)));
     try {
       const history = await api('/api/structured-memory/consolidation');
-      if (!current()) return;
+      if (!current() || !sameMemoryOwner(history) || !pane.classList.contains('active')) return;
       const runs = history.runs || [];
       const latestSummary = runs.find(run => run.summarizer_version !== 'completion-suggestions-v1');
       const newerSummary = attempt && latestSummary && latestSummary.created_ts > attempt.created_ts;
@@ -7605,11 +7687,7 @@ async function refreshMemoryProposals() {
     const activityText = outcomes.querySelector('pre');
     if (activityText.textContent !== outcomeText) activityText.textContent = outcomeText;
     const latest = panel.querySelector(':scope > .memory-latest');
-    latest.textContent = latestIsCompletion && !attempt.queued ? memoryRecovery(attempt.reason) : recentRun ? memoryRunOutcome(recentRun) : '';
-    if (latestIsCompletion && attempt.queued) {
-      if (automatic.queued) latest.textContent = automatic.queued + (automatic.queued === 1 ? ' suggestion is waiting' : ' suggestions are waiting') + ' for the local model.';
-      if (automatic.running) latest.textContent = 'Looking for useful memories on this device…';
-    }
+    latest.textContent = memoryRunOutcome(recentRun, latestIsCompletion ? attempt : null);
     if (latest.textContent) latest.textContent = 'Latest activity: ' + latest.textContent;
     const forms = panel.querySelector(':scope > .memory-proposals');
     const keys = new Set(pending.map(p => p.id + ':' + p.revision));
@@ -7648,11 +7726,13 @@ async function refreshMemoryProposals() {
         apply.disabled = reject.disabled = true;
         try {
           const result = await api('/api/structured-memory/proposals/' + encodeURIComponent(proposal.id), 'POST', {revision:proposal.revision,reason:reason.value.trim(),confirm:true,apply:event.submitter === apply});
+          if (revision !== memoryViewRevision || !form.isConnected) return;
           /* The decision reply is the proposal row; an add carries no new fact id. */
           const where = result.status !== 'applied' ? ''
             : result.action === 'deactivate' ? ' This memory is no longer active.'
             : ' You can find it in Saved facts below.';
           form.dataset.reviewState = 'decided';
+          refreshDecisionCount(feedback);
           reason.disabled = true; resultText.textContent = (result.status === 'applied' ? result.action === 'deactivate' ? 'Memory removed.' : 'Memory saved.' : 'Suggestion dismissed.') + where;
           if (result.status === 'applied' && form.isConnected) await appendSavedFacts(panel);
         } catch (error) { form.dataset.reviewState = 'pending'; resultText.textContent = error.message; apply.disabled = targeted && form.dataset.targetLoaded !== 'true'; reject.disabled = false; }
@@ -7663,13 +7743,15 @@ async function refreshMemoryProposals() {
     const factsError = await appendSavedFacts(panel);
     if (factsError && factsError.retryAfter) delay = Math.max(delay || 0, factsError.retryAfter * 1000);
   } catch (error) {
+    if (current() && [401, 403].includes(error.status)) showSignIn('login');
     if (current()) feedback.textContent = error.status === 429 ? 'Updates are paused briefly. Your review is kept; we will retry automatically.' : 'Could not refresh suggestions. Your review is kept. ' + error.message;
     if (error.retryAfter) delay = Math.max(delay || 0, error.retryAfter * 1000);
   }
   finally {
     if (revision === memoryViewRevision) {
       memoryRefreshBusy = false;
-      if (delay && !document.hidden && pane.classList.contains('active') && !document.body.classList.contains('signed-out') && !document.body.classList.contains('password-required')) memoryRefreshTimer = setTimeout(refreshMemoryProposals, Math.max(delay, apiRetryDelay()));
+      if (session !== sessionRevision) delay = 0;
+      if (memoryVisible()) memoryRefreshTimer = setTimeout(refreshMemoryProposals, Math.max(delay, apiRetryDelay()));
     }
   }
 }
@@ -7707,7 +7789,7 @@ async function appendSavedFacts(panel) {
   const stale = () => revision !== memoryViewRevision || request !== memoryFactsRevision || !panel.isConnected;
   try {
     const result = await api('/api/structured-memory/facts');
-    if (stale()) return;
+    if (stale() || !sameMemoryOwner(result)) return;
     const facts = result && Array.isArray(result.facts) ? result.facts : [];
     /* #621 U3: the open session's explicit selection. A load failure is shown
        in the section and never hides the facts list. */
