@@ -583,8 +583,8 @@ false`, omitted; never raw. `logging.audit_file` stays home-relative: absolute,
 
 One ordered server writer drains `logging.audit_queue_lines` (4096,
 0 inline). Full queues refuse immediately. Refusals update
-`<audit file>.gaps` (0600), reloaded as `audit_gap` on `/api/status` and
-`/api/diag`. Crashes can lose accepted lines silently. A disconnect drops
+`<audit file>.gaps` (0600), reloaded as `audit_gap` on
+`/api/{status,diag}`. Crashes can lose accepted lines silently. A disconnect drops
 neither `portal.request` (null `status`) nor saved changes' events.
 Sign-in, keys, adoption and account create/delete/role/disable/enable require
 admission (else `AUDIT_NOT_RECORDED`). Those five require
@@ -593,8 +593,8 @@ admission (else `AUDIT_NOT_RECORDED`). Those five require
 `change_id` receipt atomically in `auth.sqlite3` (latest 4096): actor/target
 IDs, timestamp, action, role/disabled transitions, no credentials.
 Only committed changes clear staged diagnostics. Flush waits ≤10 s
-before agentic spawn (timeout permits spawn), `GET /api/audit`,
-`GET /api/diag/read`, Ctrl-C/SIGTERM and desktop shutdown.
+before agentic spawn (timeout permits spawn),
+`GET /api/{audit,diag/read}`, Ctrl-C/SIGTERM and desktop shutdown.
 
 - Locked by: `tests/common_layer.rs`, `tests/panels.rs`, `tests/chat_and_sessions.rs`,
   `src/common/audit.rs` units,
