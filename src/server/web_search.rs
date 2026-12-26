@@ -686,6 +686,10 @@ pub struct WebTool {
     /// Test hook: more exact fixture hosts. Compiled only with `test-support`.
     #[cfg(any(test, feature = "test-support"))]
     pub test_resolve_extra: Vec<(String, SocketAddr)>,
+    /// Test hook: synthetic DNS answers that still pass `validate_addresses`.
+    /// Unlike `test_resolve`, loopback here is `WEB_SSRF_DENIED`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub test_dns: Vec<(String, SocketAddr)>,
     // Pause the synthetic DNS answer until the test has updated authority.
     #[cfg(test)]
     pub(super) test_dns_wait: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -759,6 +763,8 @@ impl WebTool {
             test_resolve: None,
             #[cfg(any(test, feature = "test-support"))]
             test_resolve_extra: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_dns: Vec::new(),
             #[cfg(test)]
             test_dns_wait: None,
             permits: Arc::new(Semaphore::new(limits.concurrency)),
@@ -1423,6 +1429,20 @@ impl WebTool {
         None
     }
 
+    /// Synthetic DNS that still goes through [`validate_addresses`].
+    #[cfg(any(test, feature = "test-support"))]
+    fn test_dns_answer(&self, host: &str) -> Option<SocketAddr> {
+        self.test_dns
+            .iter()
+            .find(|(test_host, _)| test_host == host)
+            .map(|(_, addr)| *addr)
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn test_dns_answer(&self, _host: &str) -> Option<SocketAddr> {
+        None
+    }
+
     /// The fixture replacing the public Google search URL, when a test set one.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn public_search_fixture(&self) -> Option<url::Url> {
@@ -1447,9 +1467,12 @@ impl WebTool {
                 vec![addr]
             }
             None => {
-                let addresses = crate::common::dns::lookup_bounded(host, port)
-                    .await
-                    .map_err(|_| error("WEB_DNS", "DNS lookup failed"))?;
+                let addresses = match self.test_dns_answer(host) {
+                    Some(addr) => vec![addr],
+                    None => crate::common::dns::lookup_bounded(host, port)
+                        .await
+                        .map_err(|_| error("WEB_DNS", "DNS lookup failed"))?,
+                };
                 validate_addresses(&addresses)?;
                 addresses
             }

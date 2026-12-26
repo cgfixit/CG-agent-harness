@@ -682,6 +682,10 @@ async fn web_tool_is_allowlist_only_ssrf_safe_and_bounded() {
         .with("api.rate_limit.max_requests", "1000")
         .with("web.max_rules", "32");
     opts.web_resolve = Some(("docs.example".to_string(), page));
+    // `.example` is reserved and must not hit real DNS. A synthetic DNS
+    // answer still goes through `validate_addresses`, so a granted hostname
+    // that pins to loopback is `WEB_SSRF_DENIED`, not `WEB_TIMEOUT`.
+    opts.dns_answers = vec![("host0.example".to_string(), "127.0.0.1:443".parse().unwrap())];
     let s = spawn_server(&model.base_url(), opts).await;
     let host_port = format!("docs.example:{}", page.port());
     // Enabled on a fresh home, but no URL can be fetched without a grant.
@@ -846,15 +850,12 @@ async fn web_tool_is_allowlist_only_ssrf_safe_and_bounded() {
         .await;
     assert_eq!(status, 400);
     assert_eq!(code(&body), "WEB_ALLOWLIST_FULL");
-    // Real DNS path: a public hostname that resolves to loopback is refused.
+    // Synthetic DNS: a granted hostname that pins to loopback is refused.
     let (status, body) = s
         .post_json("/api/web/fetch", json!({"url": "https://host0.example/"}))
         .await;
-    assert!(status == 502 || status == 400, "{body}");
-    assert!(
-        matches!(code(&body).as_str(), "WEB_DNS" | "WEB_SSRF_DENIED" | "WEB_FETCH_FAILED"),
-        "{body}"
-    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(code(&body), "WEB_SSRF_DENIED", "{body}");
 }
 
 // ---------------------------------------------------------------- views
