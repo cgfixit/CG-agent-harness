@@ -270,11 +270,11 @@ async fn change_policy(
     state: &Arc<AppState>,
     owner: String,
     event: Value,
-    change: impl FnOnce(&crate::server::web_search::WebTool, bool) -> crate::common::errors::Result<Value> + Send + 'static,
+    change: impl FnOnce(&crate::server::web_search::WebTool) -> crate::common::errors::Result<()> + Send + 'static,
 ) -> ApiResult<Json<Value>> {
     let recorder = state.clone();
     web_blocking(state, move |web, enabled| {
-        change(web, enabled)?;
+        change(web)?;
         recorder.audit.log(event);
         web.status(enabled, &owner)
     })
@@ -297,8 +297,8 @@ pub async fn web_allow(
     let owner = super::auth::context_owner(user);
     let patterns = req.patterns();
     let event = rules_event(&owner, "allow", patterns.len());
-    change_policy(&state, owner, event, move |web, enabled| {
-        web.allow_rules(&patterns, &req.group, &req.seeds, enabled)
+    change_policy(&state, owner, event, move |web| {
+        web.save_allow_rules(&patterns, &req.group, &req.seeds)
     })
     .await
 }
@@ -310,7 +310,7 @@ pub async fn web_deny(
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
     let event = rules_event(&owner, "deny", 1);
-    change_policy(&state, owner, event, move |web, enabled| web.deny(&req.url, enabled)).await
+    change_policy(&state, owner, event, move |web| web.save_deny(&req.url)).await
 }
 
 pub async fn web_mode(
@@ -320,10 +320,7 @@ pub async fn web_mode(
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
     let event = json!({"event": "web.policy_mode", "owner": owner, "mode": req.mode, "confirmed": req.confirm});
-    change_policy(&state, owner, event, move |web, enabled| {
-        web.set_mode(req.mode, req.confirm, enabled)
-    })
-    .await
+    change_policy(&state, owner, event, move |web| web.save_mode(req.mode, req.confirm)).await
 }
 
 pub async fn web_block(
@@ -333,10 +330,7 @@ pub async fn web_block(
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
     let event = rules_event(&owner, "block", req.urls.len());
-    change_policy(&state, owner, event, move |web, enabled| {
-        web.block_rules(&req.urls, enabled)
-    })
-    .await
+    change_policy(&state, owner, event, move |web| web.save_block_rules(&req.urls)).await
 }
 
 pub async fn web_unblock(
@@ -346,7 +340,7 @@ pub async fn web_unblock(
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
     let event = rules_event(&owner, "unblock", 1);
-    change_policy(&state, owner, event, move |web, enabled| web.unblock(&req.url, enabled)).await
+    change_policy(&state, owner, event, move |web| web.save_unblock(&req.url)).await
 }
 
 pub async fn web_fetch(

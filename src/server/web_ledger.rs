@@ -114,11 +114,64 @@ impl TurnSummary {
     }
 }
 
-/// Whether `reply` contains `url`, scheme and trailing slash aside.
+/// Whether `reply` contains `url`, scheme and trailing slash aside, at URL token boundaries.
 fn cites(reply: &str, url: &str) -> bool {
     let url = url.trim().trim_end_matches('/');
     let bare = url.split_once("://").map_or(url, |(_, rest)| rest);
-    bare.chars().count() >= MIN_CITATION_CHARS && reply.contains(bare)
+    if bare.chars().count() < MIN_CITATION_CHARS {
+        return false;
+    }
+    let is_url_char = |c: char| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '-' | '.'
+                    | '_'
+                    | '~'
+                    | ':'
+                    | '/'
+                    | '?'
+                    | '#'
+                    | '['
+                    | ']'
+                    | '@'
+                    | '!'
+                    | '$'
+                    | '&'
+                    | '\''
+                    | '*'
+                    | '+'
+                    | ','
+                    | ';'
+                    | '='
+                    | '%'
+            )
+    };
+    let is_closing = |c: char| matches!(c, ')' | ']' | '>' | '"');
+    let is_trailing_wrap = |c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~');
+    let mut start = 0;
+    while let Some(offset) = reply[start..].find(bare) {
+        let abs = start + offset;
+        let end = abs + bare.len();
+        let before = reply[..abs].trim_end_matches(['_', '~']);
+        let before_ok = match before.chars().next_back() {
+            None => true,
+            Some('/') => before.ends_with("://"),
+            Some(c) => !c.is_ascii_alphanumeric() && !matches!(c, '-' | '.' | '_' | '~' | '%'),
+        };
+        let after = &reply[end..];
+        let after = after.strip_prefix('/').unwrap_or(after);
+        let rest = after.trim_start_matches(is_trailing_wrap);
+        let after_ok = rest
+            .chars()
+            .next()
+            .is_none_or(|next| !is_url_char(next) || is_closing(next));
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + bare.chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 /// Fold one turn's `web_tools` events into `sources`. `turn` is the session's
@@ -481,6 +534,39 @@ mod tests {
         assert!(sources.is_empty());
         assert!(!cites("see a.io for more", "https://a.io/"));
         assert!(cites("per docs.example/guide.", "https://docs.example/guide/"));
+        assert!(!cites("see https://example.com/page10", "https://example.com/page1"));
+        assert!(!cites("see https://example.org/deep/path", "https://example.org/"));
+        assert!(cites("see https://example.org/ for details", "https://example.org/"));
+        assert!(!cites("see https://example.org.attacker.test", "https://example.org/"));
+        assert!(!cites("see https://sub.example.org/", "https://example.org/"));
+        assert!(!cites("see https://example.com/page?a=1", "https://example.com/page"));
+        assert!(cites(
+            "Did you read https://example.com/page?",
+            "https://example.com/page"
+        ));
+        assert!(cites(
+            "see [link](https://docs.example/guide)",
+            "https://docs.example/guide"
+        ));
+        assert!(cites(
+            "see **https://docs.example/guide**",
+            "https://docs.example/guide"
+        ));
+        assert!(cites(
+            "see *https://docs.example/guide*, please",
+            "https://docs.example/guide"
+        ));
+        assert!(cites(
+            "**See https://docs.example/guide.**",
+            "https://docs.example/guide"
+        ));
+        assert!(cites(
+            "see _docs.example/guide_ and ~~https://docs.example/guide~~",
+            "https://docs.example/guide"
+        ));
+        assert!(!cites("see https://example.com/page*2", "https://example.com/page"));
+        assert!(!cites("see https://example.com/page_2", "https://example.com/page"));
+        assert!(!cites("see foo_docs.example/guide", "https://docs.example/guide"));
     }
 
     #[test]
