@@ -562,11 +562,21 @@ struct Extraction {
     original_sha256: String,
 }
 
+/// A `Content-Type` value without its parameters.
+fn media_type(declared_type: &str) -> String {
+    declared_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
 // Dropping this future (timeout, /web cancel or caller abort) also signals
 // queued/running blocking work. The worker, never the caller, owns the permit.
 async fn extract_in_worker(
     data: Vec<u8>,
-    kind: String,
+    declared_type: String,
     base: url::Url,
     max_handles: usize,
     deadline: tokio::time::Instant,
@@ -575,8 +585,8 @@ async fn extract_in_worker(
     run_web_cpu(deadline, permit, move |checkpoint| {
         checkpoint()?;
         let original_sha256 = crate::common::sha256_bytes_hex(&data);
-        let body =
-            String::from_utf8(data).unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
+        let kind = media_type(&declared_type);
+        let body = super::web_charset::decode(data, &declared_type, kind.contains("html"));
         let (title, text, links) = extract(&body, &kind, &base, max_handles, checkpoint)?;
         Ok(Extraction {
             body,
@@ -1521,10 +1531,12 @@ impl WebTool {
                 if page.url != target.as_str() {
                     return Err(error("WEB_EVIDENCE_INVALID", "validator source mismatch"));
                 }
-                if let Some(etag) = &page.etag {
+                // A copy saved before `web_charset` lost characters a 304 would keep lost.
+                let lossy = page.text.contains(char::REPLACEMENT_CHARACTER);
+                if let Some(etag) = page.etag.as_ref().filter(|_| !lossy) {
                     request = request.header(reqwest::header::IF_NONE_MATCH, etag);
                 }
-                if let Some(modified) = &page.last_modified {
+                if let Some(modified) = page.last_modified.as_ref().filter(|_| !lossy) {
                     request = request.header(reqwest::header::IF_MODIFIED_SINCE, modified);
                 }
             }
@@ -1604,13 +1616,8 @@ impl WebTool {
                 if header(reqwest::header::CONTENT_ENCODING).is_some_and(|v| v != "identity") {
                     return Err(error("WEB_ENCODING_REFUSED", "compressed responses are not enabled"));
                 }
-                let content_type = header(reqwest::header::CONTENT_TYPE)
-                    .unwrap_or_default()
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase();
+                let declared_type = header(reqwest::header::CONTENT_TYPE).unwrap_or_default();
+                let content_type = media_type(&declared_type);
                 let pdf = content_type == crate::common::pdf_text::MIME;
                 if !pdf
                     && !matches!(
@@ -1665,7 +1672,7 @@ impl WebTool {
                     }
                     extract_in_worker(
                         bytes,
-                        content_type.clone(),
+                        declared_type,
                         target.clone(),
                         self.limits.html_parser_handles,
                         deadline,
@@ -2020,6 +2027,52 @@ mod tests {
         started: Arc<Notify>,
         release: Arc<Notify>,
         requests: Arc<AtomicUsize>,
+    }
+
+    #[tokio::test]
+    async fn a_legacy_page_is_read_in_its_declared_encoding_and_a_lossy_copy_is_read_again() {
+        let app = Router::new().route(
+            "/legacy",
+            get(|headers: axum::http::HeaderMap| async move {
+                let status = match headers.contains_key("if-none-match") {
+                    true => axum::http::StatusCode::NOT_MODIFIED,
+                    false => axum::http::StatusCode::OK,
+                };
+                (
+                    status,
+                    [("content-type", "text/html; charset=ISO-8859-1"), ("etag", "\"v1\"")],
+                    b"<title>Caf\xe9</title><p>50 \xb0C</p>".to_vec(),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the test fixture binds only loopback
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = AppConfig::from_str("{}", Path::new("config.yaml")).unwrap();
+        write_json_atomic(&dir.path().join("web_allowlist.json"), &json!({"version":1,"rules":[]})).unwrap();
+        let mut web = WebTool::new(dir.path(), &cfg).unwrap();
+        web.test_resolve = Some(("fixture.invalid".into(), address));
+        let url = format!("http://fixture.invalid:{}/legacy", address.port()); // DevSkim: ignore DS137138 because the test fixture serves plain HTTP on loopback
+        web.allow(&url, true).unwrap();
+        let page = web.get(&url, None, None, 1024).await.unwrap();
+        assert_eq!((page.title.as_str(), page.text.as_str()), ("Café", "50 °C"));
+        assert_eq!(page.content_type, "text/html");
+        // An intact copy is revalidated; one saved with lost characters is not.
+        let kept = web.get(&url, None, Some(&page), 1024).await.unwrap();
+        assert_eq!((kept.transfer_bytes, kept.text.as_str()), (0, "50 °C"));
+        let text = "50 \u{fffd}C".to_string();
+        let lossy = Page {
+            content_hash: crate::common::sha256_hex(&text),
+            text,
+            ..page
+        };
+        let healed = web.get(&url, None, Some(&lossy), 1024).await.unwrap();
+        assert_eq!(healed.text, "50 °C");
+        assert!(healed.transfer_bytes > 0);
+        server.abort();
     }
 
     #[tokio::test]

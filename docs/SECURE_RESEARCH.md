@@ -103,7 +103,8 @@ also follows permitted links), `/web pages` searches permitted pages,
 
 Local chat and loops use `web_search` and `web_fetch` under
 [read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback),
-empty-allowlist, block and private-address checks. A busy search slot
+empty-allowlist, block and private-address checks. Pages decode by byte-order
+mark, declared charset or early `<meta>`, else UTF-8. A busy search slot
 returns `WEB_BUSY` to `/web`; chat waits up to `web.request_seconds`
 (research frees it at synthesis).
 

@@ -63,6 +63,7 @@ pub mod tool_inventory;
 pub mod transport;
 pub mod views;
 mod web_capture;
+mod web_charset;
 mod web_command;
 mod web_firecrawl;
 mod web_google;

@@ -418,6 +418,27 @@
   .msg table { border-collapse: collapse; margin-top: 4px; font-size: var(--fs-small); }
   .msg td, .msg th { border: 1px solid var(--border); padding: 3px 9px; text-align: left; }
   .msg th { color: var(--accent-amber); }
+  .reply p, .reply ul, .reply ol, .reply .code { margin: 0 0 .8em; }
+  .reply > :last-child, .reply li > :last-child { margin-bottom: 0; }
+  .reply ul, .reply ol { padding: 0 0 0 1ch; list-style: none; }
+  .reply li { margin-bottom: .3em; }
+  .reply li > p:first-child { padding-left: 3ch; text-indent: -3ch; }
+  .reply li > ul, .reply li > ol, .reply li > .code { margin-left: 2ch; }
+  .reply .mark { color: var(--accent-amber); }
+  .reply code { font-family: var(--mono); }
+  .reply :not(pre) > code { background: var(--bg-tertiary); border-radius: 4px; padding: 0 4px; }
+  .reply .code { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .reply .code-head {
+    display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 2px 10px;
+    background: var(--bg-tertiary); color: var(--text-secondary); font-size: var(--fs-micro);
+  }
+  .reply .code-head span { min-width: 0; overflow-wrap: anywhere; }
+  .reply .code-head button {
+    flex: none; background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 8px;
+    color: var(--text-secondary); font: inherit; cursor: pointer;
+  }
+  .reply .code-head button:hover, .reply .code-head button:focus-visible { color: var(--text-primary); border-color: var(--border); }
+  .reply pre { margin: 0; padding: 8px 10px; overflow-x: auto; white-space: pre; word-break: normal; tab-size: 4; }
   .msg.err { border-left: 3px solid var(--accent-red); padding-left: 10px; }
   .msg.err .who { color: var(--accent-red); }
   .msg.err .body { font-family: var(--sans); font-size: var(--fs-body, 13px); }
@@ -448,6 +469,11 @@
     cursor: pointer;
   }
   #send:disabled { opacity: .4; cursor: default; }
+  #stopReply {
+    background: none; color: var(--accent-red); border: 1px solid var(--accent-red); border-radius: 8px;
+    padding: 8px 14px; font-family: var(--mono); font-size: var(--fs-small); font-weight: 700; cursor: pointer;
+  }
+  #stopReply[hidden] { display: none; }
   /* The native file input is hidden: its "No file chosen" text pushed the
      page 91px past a 390px viewport. This button opens it. */
   #attachBtn {
@@ -741,11 +767,12 @@ dialog p { margin-bottom:12px; }
         <textarea id="input" rows="1" autocomplete="off" spellcheck="false" aria-describedby="inputLimit"
                   title="Enter sends. Shift+Enter adds a line. Up and Down at the edges recall your last 50 prompts and restore your draft."
                   placeholder="Message or /help · Shift+Enter adds a line"></textarea>
-        <input id="attach" type="file" multiple accept=".txt,.md,.json,.csv,.log,.docx,.pdf" hidden
-               title="attach up to 3 text, DOCX or PDF files (15 MB each) for local chat only; PDF text layer only, no OCR" />
-        <button id="attachBtn" type="button" aria-label="Attach files" title="Attach up to 3 text, DOCX or PDF files (15 MB each) for local chat only; PDF text layer only, no OCR">
+        <input id="attach" type="file" multiple accept=".txt,.md,.json,.csv,.log,.yaml,.yml,.docx,.pdf" hidden
+               title="attach up to 3 text, YAML, DOCX or PDF files (15 MB each) for local chat only; PDF text layer only, no OCR" />
+        <button id="attachBtn" type="button" aria-label="Attach files" title="Attach up to 3 text, YAML, DOCX or PDF files (15 MB each) for local chat only; PDF text layer only, no OCR">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg><span id="attachCount"></span>
         </button>
+        <button id="stopReply" type="button" hidden title="Stop the current reply, search or loop. Same as /loop stop.">STOP</button>
         <button id="send">SEND</button>
       </div>
       <div id="inputLimit" role="status"></div>
@@ -1256,13 +1283,22 @@ function abortInflightSearch() {
    owns it, so a search that started during a loop cooldown cannot re-open
    the gate under a model turn that began afterwards (or vice versa). */
 function releaseSendGate() {
+  paintStop();
   if (inflightChat || inflightSearch) return;
   busyNoticeTurn = undefined;
   sendBtn.disabled = false;
   input.focus();
 }
 
+/* STOP shows only while something it can stop is running; a manual loop that
+   waits for the next /loop runs nothing. */
+function paintStop() {
+  const looping = loopState && (loopState.running || loopState.runId);
+  $('stopReply').hidden = !(inflightChat || inflightSearch || looping || autoLoopStart);
+}
+
 function paintGoalLoop() {
+  paintStop();
   const g = $('sGoal');
   if (g) {
     g.textContent = sessionGoal ? sessionGoal : 'none';
@@ -1290,7 +1326,24 @@ function paintGoalLoop() {
 /* Restored history is built in a detached aria-live="off" wrapper (see
    /session use), so the polite log announces only messages added after it. */
 let msgTarget = null;
+/* New output keeps the newest line in view until the reader scrolls up, and
+   again once they return to the end. A gap that opens by itself (a resized
+   window, a taller composer, a late addition) is not scrolling up. */
+let following = true, followedTop = 0;
+const streamAtEnd = () => stream.scrollHeight - stream.scrollTop - stream.clientHeight < 40;
+function followsStream() {
+  if (streamAtEnd()) following = true;
+  else if (stream.scrollTop < followedTop - 1) following = false;
+  followedTop = stream.scrollTop;
+  return following;
+}
+function followStream() {
+  stream.scrollTop = stream.scrollHeight;
+  following = true; followedTop = stream.scrollTop;
+}
+new ResizeObserver(() => { if (followsStream()) followStream(); }).observe(stream);
 function addMsg(kind, who, body, meta) {
+  const follow = !msgTarget && followsStream();
   const div = document.createElement('div');
   div.className = 'msg ' + kind;
   const w = document.createElement('div'); w.className = 'who'; w.textContent = who;
@@ -1299,7 +1352,7 @@ function addMsg(kind, who, body, meta) {
   div.appendChild(w); div.appendChild(b);
   if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; div.appendChild(m); }
   (msgTarget || stream).appendChild(div);
-  stream.scrollTop = stream.scrollHeight;
+  if (follow) followStream();
   return div;
 }
 const sys   = (t, m) => addMsg('sys',   'harness', t, m);
@@ -1367,9 +1420,173 @@ function errorCopy(e, raw) {
   if (code === 'CLOUD_CHAT_BUDGET') return { title: 'The cloud chat budget is used up', action: 'Switch to a local model with /model use <tag>, or raise the budget in config.yaml.' };
   return { title: "That didn't work", action: '' };
 }
+/* ── finished replies ── */
+/* The grammar is small on purpose: paragraphs, lists, `code` and closed fences.
+   Anything else, all that follows a fence left open, and a reply past the
+   bounds stay the text the model wrote. Every node is built here from text, so
+   a reply cannot bring markup, a link or a request with it. The server keeps
+   the source for history, search and export. */
+const REPLY_MAX_CHARS = 200000, REPLY_MAX_DEPTH = 6;
+/* The lookaheads keep a failed match linear: no shorter run is tried. */
+const REPLY_FENCE = /^([ \t]*)(`{3,}(?!`)|~{3,}(?!~))([^`]*)$/;
+const REPLY_FENCE_END = /^[ \t]*(`{3,}|~{3,})\s*$/;
+const REPLY_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(?=\S)/;
+const lineIndent = line => line.length - line.trimStart().length;
+const dedent = (line, width) => line.slice(Math.min(width, lineIndent(line)));
+const indentColumns = line => line.slice(0, lineIndent(line)).replace(/\t/g, '    ').length;
+
+/* A block is {text}, {raw}, {code, label} or {ordered, items:[{marker, blocks}]}. */
+function replyBlocks(lines, depth = 0) {
+  const blocks = [], ends = [], failed = [];
+  lines.forEach((line, at) => {
+    const end = REPLY_FENCE_END.exec(line);
+    if (end) ends.push({at, mark: end[1][0], size: end[1].length, indent: indentColumns(line)});
+  });
+  /* The line after `start` that closes `open`, or -1. One indented four columns
+     past the fence is code that shows a fence. Starts only grow, so `ends`
+     sheds what is behind, and a failed search holds for every later fence no
+     easier to close: the scan stays near linear. */
+  let passed = 0;
+  const fenceEnd = (start, open, indent) => {
+    const mark = open[2][0], size = open[2].length;
+    if (failed.some(f => f.mark === mark && size >= f.size && indent <= f.indent)) return -1;
+    while (passed < ends.length && ends[passed].at <= start) passed++;
+    for (let i = passed; i < ends.length; i++) {
+      const end = ends[i];
+      if (end.mark === mark && end.size >= size && end.indent < indent + 4) return end.at;
+    }
+    failed.push({mark, size, indent});
+    return -1;
+  };
+  const fenceAt = i => REPLY_FENCE.exec(lines[i]);
+  const itemAt = i => depth < REPLY_MAX_DEPTH ? REPLY_ITEM.exec(lines[i]) : null;
+  let i = 0;
+  while (i < lines.length) {
+    if (!lines[i].trim()) { i++; continue; }
+    const open = fenceAt(i);
+    if (open) {
+      const end = fenceEnd(i, open, indentColumns(lines[i]));
+      if (end < 0) { blocks.push({raw: lines.slice(i).join('\n')}); break; }
+      const code = lines.slice(i + 1, end).map(line => dedent(line, open[1].length)).join('\n');
+      blocks.push({code, label: open[3].trim()});
+      i = end + 1;
+      continue;
+    }
+    const item = itemAt(i);
+    if (item) {
+      const [lead, margin, marker] = item;
+      const inner = [lines[i++].slice(lead.length)];
+      const take = last => { while (i <= last) inner.push(dedent(lines[i++], lead.length)); };
+      /* A fence may start on the marker's own line. */
+      const first = REPLY_FENCE.exec(inner[0]);
+      if (first) take(fenceEnd(i - 1, first, lead.length));
+      /* Lines indented past the marker belong to the item, blank ones between
+         them included, and so does a whole fence that starts there. */
+      for (;;) {
+        let next = i;
+        while (next < lines.length && !lines[next].trim()) next++;
+        if (next === lines.length || lineIndent(lines[next]) <= margin.length) break;
+        const inside = fenceAt(next);
+        take(Math.max(next, inside ? fenceEnd(next, inside, indentColumns(lines[next])) : -1));
+      }
+      const ordered = marker.length > 1, list = blocks[blocks.length - 1];
+      const entry = {marker, blocks: replyBlocks(inner, depth + 1)};
+      if (list && list.items && list.ordered === ordered) list.items.push(entry);
+      else blocks.push({ordered, items: [entry]});
+      continue;
+    }
+    const start = i++;
+    while (i < lines.length && lines[i].trim() && !fenceAt(i) && !itemAt(i)) i++;
+    blocks.push({text: lines.slice(start, i).join('\n')});
+  }
+  return blocks;
+}
+
+function appendInline(parent, text) {
+  const parts = text.split(/(`+)/); /* odd entries are the backtick runs */
+  let plain = '';
+  const flush = () => { if (plain) parent.append(plain); plain = ''; };
+  for (let i = 0; i < parts.length; i++) {
+    let end = i + 2;
+    if (i % 2) while (end < parts.length && parts[end].length !== parts[i].length) end += 2;
+    if (i % 2 === 0 || end >= parts.length) { plain += parts[i]; continue; }
+    flush();
+    const code = document.createElement('code');
+    const span = parts.slice(i + 1, end).join('');
+    code.textContent = span.startsWith(' ') && span.endsWith(' ') && span.trim() ? span.slice(1, -1) : span;
+    parent.append(code);
+    i = end;
+  }
+  flush();
+}
+
+function codeBlock(source, label) {
+  const box = document.createElement('div'), head = document.createElement('div');
+  const name = document.createElement('span'), copy = document.createElement('button');
+  const pre = document.createElement('pre'), code = document.createElement('code');
+  box.className = 'code'; head.className = 'code-head';
+  name.textContent = label || 'code';
+  copy.type = 'button'; copy.textContent = 'Copy';
+  copy.addEventListener('click', async () => {
+    copy.textContent = await copyNodeText(code) ? 'Copied' : 'Selected: press ⌘C';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 2500);
+  });
+  code.textContent = source;
+  pre.append(code); head.append(name, copy); box.append(head, pre);
+  return box;
+}
+
+function appendBlocks(parent, blocks) {
+  for (const block of blocks) {
+    if (block.items) {
+      const list = document.createElement(block.ordered ? 'ol' : 'ul');
+      list.setAttribute('role', 'list'); /* Safari drops it with list-style: none */
+      for (const item of block.items) {
+        const row = document.createElement('li'), mark = document.createElement('span');
+        /* As written: renumbering would close a gap the model reported. */
+        mark.className = 'mark'; mark.textContent = item.marker + ' ';
+        appendBlocks(row, item.blocks);
+        const first = row.firstElementChild;
+        (first.tagName === 'P' ? first : row).prepend(mark);
+        list.append(row);
+      }
+      parent.append(list);
+    } else if (block.code !== undefined) {
+      parent.append(codeBlock(block.code, block.label));
+    } else {
+      const paragraph = document.createElement('p');
+      if (block.raw !== undefined) paragraph.textContent = block.raw;
+      else appendInline(paragraph, block.text);
+      parent.append(paragraph);
+    }
+  }
+}
+
+function renderReply(source) {
+  if (!source || source.length > REPLY_MAX_CHARS) return source;
+  const reply = document.createElement('div');
+  reply.className = 'reply';
+  appendBlocks(reply, replyBlocks(source.split(/\r?\n/)));
+  return reply;
+}
+
+/* Where the page may not write the clipboard, select the text so ⌘C copies it
+   and return false. */
+async function copyNodeText(node) {
+  try {
+    await navigator.clipboard.writeText(node.textContent);
+    return true;
+  } catch (e) {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    return false;
+  }
+}
 const user  = t      => addMsg('user',  'you', t);
 const agent = (text, meta, historicalNote) => {
-  const row = addMsg('agent', 'CG Agent Harness', text, meta);
+  const row = addMsg('agent', 'CG Agent Harness', renderReply(text), meta);
   if (typeof historicalNote === 'string' && historicalNote) {
     const note = document.createElement('aside');
     note.className = 'historical-source-note';
@@ -1381,6 +1598,7 @@ const agent = (text, meta, historicalNote) => {
     excerpt.textContent = historicalNote;
     note.append(label, origin, excerpt);
     row.appendChild(note);
+    if (!msgTarget && followsStream()) followStream();
   }
   return row;
 };
@@ -3678,7 +3896,7 @@ async function runSlash(line, webCommand) {
               });
             } finally { msgTarget = null; }
             stream.appendChild(history);
-            stream.scrollTop = stream.scrollHeight;
+            followStream();
             /* Not awaited: the stream lives as long as the run, and the send gate must reopen. */
             if (typeof reattachServerLoop === 'function') reattachServerLoop(s.session_id, revision);
             resumeBrowseJob(false);
@@ -5410,7 +5628,6 @@ function onServerLoopEvent(event, activeLoop) {
       agent(event.reply || '', (event.model || 'model') + ' · +' + (usage.prompt_tokens || 0) + '/' + (usage.completion_tokens || 0) +
             ' tok · session total ' + (tally.total || 0), event.historical_source_note);
       paintSessionTokens(tally);
-      stream.scrollTop = stream.scrollHeight;
     }
     return;
   }
@@ -5607,6 +5824,7 @@ async function sendChat(text, asLoop, extra) {
   user(text);
   const controller = new AbortController();
   inflightChat = controller;
+  paintStop();
   if (asLoop && typeof asLoop === 'object') {
     extra = asLoop;
     asLoop = false;
@@ -5617,8 +5835,18 @@ async function sendChat(text, asLoop, extra) {
     /* The stream is a polite live log; hold announcements while tokens arrive
        so a screen reader reads the finished reply once, not every delta. */
     if (!preview) { stream.setAttribute('aria-busy', 'true'); preview = agent('', 'Generating · partial reply not saved'); }
+    const follow = followsStream();
     preview.querySelector('.body').appendChild(document.createTextNode(delta));
-    stream.scrollTop = stream.scrollHeight;
+    if (follow) followStream();
+  };
+  /* Swap the preview for the finished reply, which finishChat renders before
+     its first wait, without moving a reader who scrolled away from the end. */
+  const settle = r => {
+    const top = followsStream() ? null : stream.scrollTop;
+    if (preview) { preview.remove(); preview = null; }
+    const done = finishChat(r, asLoop);
+    if (top !== null) stream.scrollTop = top;
+    return done;
   };
   const body = { message: text, session_id: targetSession };
   if (asLoop) body.loop = true;
@@ -5632,8 +5860,7 @@ async function sendChat(text, asLoop, extra) {
   try {
     const r = await api('/api/chat', 'POST', body, undefined, onDelta);
     if (revision !== sessionRevision) return null;
-    if (preview) { preview.remove(); preview = null; }
-    return finishChat(r, asLoop);
+    return settle(r);
   } catch (e) {
     if (revision !== sessionRevision) return null;
     if (e && e.name === 'AbortError') return null;
@@ -5673,8 +5900,7 @@ async function sendChat(text, asLoop, extra) {
       try {
         const retry = await api('/api/chat', 'POST', body, undefined, onDelta);
         if (revision !== sessionRevision) return null;
-        if (preview) { preview.remove(); preview = null; }
-        return finishChat(retry, asLoop);
+        return settle(retry);
       } catch (e2) {
         if (revision !== sessionRevision) return null;
         if (e2 && e2.name === 'AbortError') return null;
@@ -5695,6 +5921,7 @@ async function sendChat(text, asLoop, extra) {
     if (preview) preview.remove();
     stream.removeAttribute('aria-busy');
     if (inflightChat === controller) inflightChat = null;
+    paintStop();
     if (revision === sessionRevision) releaseSendGate();
   }
 }
@@ -5769,6 +5996,21 @@ async function previewChatPrompt(extra) {
   }
 }
 
+/* STOP and a typed /loop stop. A routed natural-language search may hold the
+   gate: abort that request first (sendMaybeNlSearch reports "search cancelled"
+   and releases the gate). requestLoopStop is still needed whenever a model
+   turn or an automatic loop is active (a search can start during the loop's
+   cooldown, so both can be live at once); it is skipped only when the search
+   was the sole thing running, so a search cancel never posts /api/chat/cancel
+   for a model turn that does not exist. */
+function stopActiveWork() {
+  const hadSearch = !!inflightSearch;
+  abortInflightSearch();
+  if (inflightChat || loopState || !hadSearch) {
+    requestLoopStop('loop stop requested — aborting the in-flight turn');
+  }
+}
+
 function isLoopStopCommand(text) {
   /* Check the original separators before trimming whitespace for matching. */
   return !SLASH_REFUSED_CHARS.test(text) && /^\/loop\s+stop$/i.test(text.trim());
@@ -5784,6 +6026,7 @@ async function onSend() {
      in flight so the operator can halt auto-continue. */
   const text = input.value;
   if (!checkMessageLength() || !text.trim()) return;
+  followStream();
   const slash = startsSlashCommand(text);
   if (slash && SLASH_REFUSED_CHARS.test(text)) {
     sys('slash commands require one line without control or invisible characters; nothing was dispatched');
@@ -5793,18 +6036,7 @@ async function onSend() {
     if (isLoopStopCommand(text)) {
       rememberPrompt(text);
       setComposer('');
-      /* A routed natural-language search may hold the gate: abort that
-         request first (sendMaybeNlSearch reports "search cancelled" and
-         releases the gate). requestLoopStop is still needed whenever a model
-         turn or an automatic loop is active (a search can start during the
-         loop's cooldown, so both can be live at once); it is skipped only
-         when the search was the sole thing running, so a search cancel never
-         posts /api/chat/cancel for a model turn that does not exist. */
-      const hadSearch = !!inflightSearch;
-      abortInflightSearch();
-      if (inflightChat || loopState || !hadSearch) {
-        requestLoopStop('loop stop requested — aborting the in-flight turn');
-      }
+      stopActiveWork();
     } else if (/^\/loop\s+auto$/i.test(text.trim())) {
       /* Only flips page flags: let this turn finish, then stop or continue. */
       rememberPrompt(text); setComposer('');
@@ -6002,6 +6234,7 @@ async function sendMaybeNlSearch(text) {
      (the settings "Test search" button) keep their own timeout path. */
   const controller = new AbortController();
   inflightSearch = controller;
+  paintStop();
   let fallbackToChat = false;
   try {
     const found = await api('/api/web/search', 'POST', { query, engine: 'google' }, 190000, null, controller.signal);
@@ -6041,6 +6274,7 @@ async function sendMaybeNlSearch(text) {
     fallbackToChat = true;
   } finally {
     if (inflightSearch === controller) inflightSearch = null;
+    paintStop();
     /* Release the gate only while this request still owns the session. After
        a revision change the flow that moved it (session navigation, logout)
        owns the gate and releases it itself once its own request settles. */
@@ -6133,6 +6367,7 @@ function setComposer(text, recalling = false) {
 }
 
 sendBtn.addEventListener('click', onSend);
+$('stopReply').addEventListener('click', () => { stopActiveWork(); input.focus(); });
 /* Footer items insert their command; like every suggestion, nothing runs until Send. */
 // A footer shortcut fills only an empty composer: a typed draft is never replaced.
 document.querySelectorAll('.statusbar [data-insert]').forEach(b => b.addEventListener('click', () => { if (!input.value.trim()) setComposer(b.dataset.insert); input.focus(); }));
@@ -7135,18 +7370,8 @@ function setupCodeFromText(text) {
   const symbols = text.replace(/[\s.,-]/g, '').toLowerCase();
   return SETUP_CODE_SYMBOLS.test(symbols) ? symbols.match(/.{4}/g).join('-') : null;
 }
-/* Where the page may not write the clipboard, select the text so ⌘C copies it. */
 async function setupCodeCopy(node, done) {
-  try {
-    await navigator.clipboard.writeText(node.textContent);
-    $('setupCodeFeedback').textContent = done;
-  } catch (e) {
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-    $('setupCodeFeedback').textContent = 'This browser blocked Copy. The text is selected: press ⌘C.';
-  }
+  $('setupCodeFeedback').textContent = await copyNodeText(node) ? done : 'This browser blocked Copy. The text is selected: press ⌘C.';
 }
 $('passwordFindCode').addEventListener('click', () => {
   $('setupCodeReveal').hidden = true;
