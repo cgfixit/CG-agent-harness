@@ -177,6 +177,7 @@ fn chat_completions_output(usage: &Value) -> Option<u64> {
 }
 
 /// xAI Responses (`input_tokens`) and Chat Completions (`prompt_tokens`).
+/// `output_tokens` includes reasoning for either shape.
 pub fn parse_grok_usage(usage: Option<&Value>) -> UsageTokens {
     let Some(usage) = usage else {
         return UsageTokens::default();
