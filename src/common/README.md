@@ -40,3 +40,4 @@ Contracts: [INVARIANTS.md](../../INVARIANTS.md); process rules:
 - [`repo_paths.rs`](repo_paths.rs): `canonical_repo_relative_path`: rejects absolute, `..`, leading `-`, `:`, trailing dot or space.
 - [`sandbox_wrap.rs`](sandbox_wrap.rs): Seatbelt profile and bubblewrap argv wrapping; refuses binding the host root.
 - [`tool_broker.rs`](tool_broker.rs): tool-name allowlist `decide`/`assert_allowed`; empty allowlist denies.
+- [`typed_urls.rs`](typed_urls.rs): `typed_urls`: the http(s) URLs a person wrote in prose or markdown, for chat and `/browse`.

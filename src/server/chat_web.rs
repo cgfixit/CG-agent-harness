@@ -11,6 +11,7 @@ use super::{
 };
 use crate::common::errors::Result;
 use crate::common::tool_broker::assert_allowed;
+use crate::common::typed_urls::typed_urls;
 use crate::llm::openai_chat::{parse_chat_response, ChatMessage, ChatResult};
 use crate::server::tool_inventory::names_from_definitions;
 
@@ -265,6 +266,71 @@ fn effective_refresh(sent: Option<bool>, loop_turn: bool, delivered: bool, refre
     }
 }
 
+/// Some models append the whole completed read plan to a final answer.
+/// A single follow-up may deliberately advance a listing, even with the
+/// same query. Only consider a batch replaying the entire sequence on one
+/// page. A new focus, explicit refresh or incomplete result always runs.
+async fn repeats_plan(web: &WebTool, calls: &[Value], events: &[Value]) -> bool {
+    if calls.len() < 2 || web.limits.run_limits.reads != 0 {
+        return false;
+    }
+    let reads: Vec<_> = events.iter().filter(|e| e["tool"] != "web_evidence").collect();
+    if reads.is_empty() || !calls.len().is_multiple_of(reads.len()) {
+        return false;
+    }
+    let first = reads[0];
+    let Some(url) = first["target"].as_str() else {
+        return false;
+    };
+    let Some(hash) = first["result"]["content_hash"].as_str() else {
+        return false;
+    };
+    for (call, read) in calls.iter().zip(reads.into_iter().cycle()) {
+        let f = &call["function"];
+        let Some(args) = f["arguments"].as_str() else {
+            return false;
+        };
+        let result = &read["result"];
+        if f["name"] != "web_fetch"
+            || read["tool"] != "web_fetch"
+            || read["ok"] != true
+            || result["url"] != url
+            || result["content_hash"] != hash
+            || read["target"] != url
+            || result.get("redirected_from").is_some()
+            || result["receipts"].as_array().is_none_or(Vec::is_empty)
+            || !fetch_args(args).is_ok_and(|a| a.url == url && a.refresh != Some(true))
+            || tool_args_record("web_fetch", args) != read["args"]
+        {
+            return false;
+        }
+    }
+    let (url, hash) = (url.to_owned(), hash.to_owned());
+    web.off_worker(move |web, _| {
+        let page = web.read_page(&web.cache_path(&url), None)?;
+        Ok(page.url == url && page.content_hash == hash && evidence::fresh(page.fetched_at, web.limits.stale_seconds))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// A loop can repeat several earlier calls together. Compare only with
+/// completed batches in this turn, never other calls in the current batch.
+fn repeated_read(read: &Value, prior: &[Value]) -> bool {
+    let result = &read["result"];
+    read["tool"] == "web_fetch"
+        && read["ok"] == true
+        && result["cache_reused"] == true
+        && result["receipts"].as_array().is_some_and(|ids| !ids.is_empty())
+        && prior.iter().any(|old| {
+            old["tool"] == "web_fetch"
+                && old["ok"] == true
+                && old["target"] == read["target"]
+                && old["args"] == read["args"]
+                && old["result"]["receipts"] == result["receipts"]
+        })
+}
+
 /// Estimated tokens of a model call: UTF-8 bytes / 4 of what is sent, calibrated.
 pub(crate) fn prompt_estimate(bytes: usize, token_ratio: f64) -> u64 {
     super::compaction::calibrated_tokens((bytes as u64).div_ceil(4), token_ratio)
@@ -443,6 +509,10 @@ const GRANTED_SEARCH_NOTICE: &str =
 /// session.
 pub(crate) const ANSWER_NOW: &str = "Harness note, not a new user turn: no web tools are available for the rest of this turn. Answer now in plain text. Respect the user's source limits and fallback. Cite only URLs in successful results. If required evidence is missing, say so instead of filling the gap from memory.";
 
+/// A forced stop after successive reads can otherwise end in a promise to read more.
+/// Preserve exact-output requests, including a user's literal fallback.
+const FINISH_WEB_ANSWER: &str = "Harness note, not a new user turn: web tools are closed for this turn. Give the final answer now from permitted evidence. If asked for an exact value or fallback, output it alone. A shorter list is fine. Include only supported items in the requested range. Copy any identifiers verbatim from results. State gaps if allowed.";
+
 /// On the no-tools retry, a second URL in the question can be permitted
 /// but still unread. Keep the usual note for any successes or prior evidence.
 fn web_retry_note(events: &[Value], has_evidence: bool) -> &'static str {
@@ -603,78 +673,10 @@ pub struct UsageSnapshot {
     pub(crate) known_completion_tokens: u64,
 }
 
-/// Canonical http(s) URLs the operator wrote in `text`, as typed and with
-/// trailing punctuation or markup trimmed. The scheme is found in any case
-/// (`HTTPS://`), as `canonical_url` reads it. A word can hold more than one
-/// URL (`[https://a/x](https://a/x)`, `https://a/x,https://b/y`,
-/// `http://a/go?to=https://b/y`): each scheme start is read, up to
-/// MAX_URLS_PER_WORD, both to the word's end and cut where the next starts.
+/// Canonical http(s) URLs the operator wrote in `text`.
 fn operator_urls(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split_whitespace().flat_map(|word| {
-        // ASCII lowercasing keeps every byte offset.
-        let lower = word.to_ascii_lowercase();
-        let starts: Vec<usize> = lower
-            .match_indices("http")
-            .map(|(at, _)| at)
-            .filter(|&at| lower[at..].starts_with("https://") || lower[at..].starts_with("http://"))
-            .take(MAX_URLS_PER_WORD)
-            .collect();
-        let mut typed = Vec::with_capacity(starts.len() * 2);
-        for (i, &at) in starts.iter().enumerate() {
-            typed.push(&word[at..]);
-            if let Some(&next) = starts.get(i + 1) {
-                // What opens the next URL is not this one's: `](`, `,`, `=`.
-                typed.push(word[at..next].trim_end_matches(['(', '[', '<', '{', '=']));
-            }
-        }
-        typed
-            .into_iter()
-            .flat_map(trimmed_candidates)
-            .filter_map(|url| super::web_policy::canonical_url(url).ok().map(|url| url.to_string()))
-            .collect::<Vec<_>>()
-    })
+    typed_urls(text).filter_map(|url| super::web_policy::canonical_url(url).ok().map(|url| url.to_string()))
 }
-
-/// Both the URL as typed and without trailing punctuation are the operator's
-/// own text: `Function_(mathematics)` and `?q=hello!` keep their last
-/// character, and `(https://a/b).` still yields `https://a/b`. A URL pasted
-/// from markdown or prose ends in a backtick, emphasis marks or a typographic
-/// quote (`web_command::with_https` strips the same wrappers from a command's
-/// argument). A wrapper can end in the URL's own last character
-/// (`` `…/Function_(mathematics)` ``, `[x](…/Set_(mathematics))`,
-/// `**…/snake_case_**`), so each prefix with one more trailing mark stripped
-/// is a candidate too, up to MAX_TRAILING_STRIPS, then the fully trimmed one.
-/// Every candidate is a prefix of what the operator typed.
-fn trimmed_candidates(url: &str) -> Vec<&str> {
-    let full = url.trim_end_matches(TRAILING_MARKS);
-    let mut prefixes = vec![url];
-    let mut rest = url;
-    while prefixes.len() <= MAX_TRAILING_STRIPS {
-        let Some(next) = rest.strip_suffix(TRAILING_MARKS) else {
-            break;
-        };
-        prefixes.push(next);
-        rest = next;
-    }
-    if prefixes.last() != Some(&full) {
-        prefixes.push(full);
-    }
-    prefixes
-}
-
-/// Scheme starts read per word: a word of thousands of `https://` still parses
-/// a bounded number of candidates.
-const MAX_URLS_PER_WORD: usize = 8;
-
-/// Marks a URL pasted from markdown or prose can end in that are not its own.
-const TRAILING_MARKS: [char; 19] = [
-    '.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'', '`', '*', '_', '~', '”', '’', '»',
-];
-
-/// One-at-a-time strips per word; a longer run of marks still yields the
-/// fully trimmed URL, so a word of thousands of `)` parses a bounded number
-/// of candidates.
-const MAX_TRAILING_STRIPS: usize = 8;
 
 /// Canonical URLs of a delivered search listing's rows, as `planned_grants`
 /// reads them. A row `canonical_url` refuses is skipped.
@@ -1213,11 +1215,14 @@ async fn run_inner(
     };
     let extra_system_tokens = super::compaction::estimate_tokens(system).saturating_sub(base_system_tokens);
     let mut evidence_changed = false;
+    let mut complete_selections = true;
     let mut peak_extra = 0u64;
     let mut tools_withheld = !web_mode.enabled();
     let mut initial_prompt_tools = false;
     let mut initial_extra = 0u64;
     let mut answer_now_sent = false;
+    let mut passage_rounds = 0usize;
+    let mut overflow_notice_sent = false;
     // One round past the tool-call ceiling: the single ANSWER_NOW retry, which
     // offers no tools and so cannot spend a call.
     for turn in 0..=web.limits.chat_tool_calls + 1 {
@@ -1378,11 +1383,23 @@ async fn run_inner(
                 .saturating_add(reservation)
                 <= web.limits.total_tokens;
         // Charge what is sent: the tool definitions only when tools are offered.
-        let (available, estimate) = if round_fits {
+        let (available, mut estimate) = if round_fits {
             (offered.as_slice(), with_tools)
         } else {
             (&[][..], prompt_estimate(sent, token_ratio))
         };
+        // Keep the tool result last after a single batch, even if it contains
+        // many calls or a later batch fails. Count the note and its separator.
+        let mut closing_note = false;
+        if !round_fits && passage_rounds >= 2 && !overflow_notice_sent && !answer_now_sent {
+            let note = json!({"role":"user","content":FINISH_WEB_ANSWER});
+            let proposed = prompt_estimate(sent + 1 + serde_json::to_vec(&note)?.len(), token_ratio);
+            if proposed.saturating_add(reservation) <= web.limits.total_tokens {
+                messages.push(note);
+                estimate = proposed;
+                closing_note = true;
+            }
+        }
         if estimate.saturating_add(reservation) > web.limits.total_tokens {
             return Err(error("WEB_TOKEN_BUDGET", "chat web token budget exhausted"));
         }
@@ -1472,6 +1489,10 @@ async fn run_inner(
                 )
                 .await
         };
+        if closing_note {
+            // The empty-answer retry must see the original transcript and budget.
+            messages.pop();
+        }
         let call = ModelCall {
             path: "web",
             model,
@@ -1585,6 +1606,14 @@ async fn run_inner(
                     },
                     |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
                 );
+            }
+            // A completed list can omit IDs that the model actually received.
+            // Keep its completion decision and render only verified positions.
+            if loop_turn && comparison.is_none() && super::routes::core::reply_has_goal_done(&reply.body_text) {
+                if let Some(mut list) = evidence::ordered_id_answer(question, &passages) {
+                    list.push_str("\nGOAL_DONE");
+                    reply.body_text = list;
+                }
             }
             // No text on a call that offered no tools, after web activity this
             // turn. Before, only a turn whose every web call failed kept a
@@ -1761,13 +1790,37 @@ async fn run_inner(
                 "message":format!("web.total_tokens has no room for a minimal result from each call in this {}-call batch; none ran, and web tools were withdrawn", calls.len())}));
             continue;
         }
+        let marked = loop_turn
+            && message["content"]
+                .as_str()
+                .is_some_and(super::routes::core::reply_has_goal_done);
+        if marked
+            && complete_selections
+            && comparison.is_none()
+            && affordable == calls.len()
+            && repeats_plan(web, calls, &events).await
+        {
+            check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+            // Discard the entire mixed message. The next model call gets only
+            // the prior conversation and evidence, with no tools available.
+            tools_withheld = true;
+            state
+                .audit
+                .log(json!({"event":"web_loop_finish","withheld":calls.len()}));
+            events.push(json!({"tool":"web","ok":true,"code":"WEB_TOOLS_WITHHELD",
+                "message":"The model reported completion and repeated its read plan. Asking for a final answer without rerunning it."}));
+            continue;
+        }
         used_calls += affordable;
         messages.push(batch);
         if affordable < calls.len() {
             state.audit.log(json!({"event":"web_tool_overflow","ran":affordable,
                 "refused":calls.len() - affordable,"loop_turn":loop_turn}));
         }
+        let batch_start = events.len();
+        let mut new_ranges = 0usize;
         let mut batch_ok = 0usize;
+        let mut delivered_in_batch = false;
         let mut review_listing = None;
         for (index, call) in calls.iter().enumerate() {
             let id = call["id"]
@@ -1788,6 +1841,8 @@ async fn run_inner(
                 .ok_or_else(|| error("WEB_TOOL_ARGUMENTS", "invalid tool arguments"))?;
             if index >= affordable {
                 // Past the allowance: nothing is resolved, charged or sent.
+                // This tool result already tells the model that tools are closed.
+                overflow_notice_sent = true;
                 let message = "this turn's web call allowance (web.chat_tool_calls) is spent; this call did not run";
                 events.push(json!({"tool":name,"ok":false,"target":tool_argv(name, args).first(),
                     "args":tool_args_record(name, args),"code":"WEB_TOOL_LIMIT","message":message}));
@@ -1998,6 +2053,8 @@ async fn run_inner(
                                 let query = evidence::Query {
                                     focus: &focus,
                                     comparison,
+                                    // A model's shorter focus can omit the requested range.
+                                    listing: comparison.is_none().then_some((question, passages.as_slice())),
                                 };
                                 // Readable only because one of this turn's searches
                                 // listed it: marked on the result and audited.
@@ -2099,12 +2156,14 @@ async fn run_inner(
             let result = match result {
                 Ok(mut result) => {
                     if name == "web_fetch" {
+                        let selected_count = selected.len();
                         let bounded_revision = comparison.is_some_and(evidence::Comparison::uses_verbatim_answer);
                         let delivered = if bounded_revision {
                             run_evidence.revision_passages.deliver(&mut result, selected)
                         } else {
                             evidence::delivered(&mut result, selected)
                         };
+                        delivered_in_batch |= !delivered.is_empty();
                         evidence_changed |= delivered.iter().any(|p| !passages.iter().any(|old| old.id == p.id));
                         if let (Some(url), Some(hash)) = (result["url"].as_str(), result["content_hash"].as_str()) {
                             if passages.iter().any(|old| old.url == url && old.content_hash != hash) {
@@ -2119,6 +2178,9 @@ async fn run_inner(
                                 }
                             }
                         }
+                        // A partial selection cannot establish that the requested
+                        // evidence was already delivered, even on a matching page.
+                        complete_selections &= selected_count == delivered.len() && selected_count != 0;
                         run_evidence.remember(&delivered, comparison);
                         if let Some(id) = run_id {
                             // A failed inference can retry the turn after its read allowance was spent.
@@ -2126,6 +2188,9 @@ async fn run_inner(
                         }
                         for passage in delivered {
                             if !passages.iter().any(|p| p.id == passage.id) {
+                                // Only whole fitted passages enter this set. IDs
+                                // bind the URL, content hash and source range.
+                                new_ranges += 1;
                                 passages.push(passage);
                             }
                         }
@@ -2224,11 +2289,33 @@ async fn run_inner(
             }
             messages.push(tool);
         }
+        passage_rounds += usize::from(delivered_in_batch);
         if insufficient_signal || affordable < calls.len() {
             // #772: a legitimate stop, not a failure: no further round is
             // offered, and the model answers with what it has. A spent call
             // allowance ends the rounds the same way.
             tools_withheld = true;
+        }
+        if loop_turn {
+            let (prior, current) = events.split_at(batch_start);
+            let finish = marked
+                && complete_selections
+                && comparison.is_none()
+                && new_ranges == 0
+                && calls.iter().all(|call| call["function"]["name"] == "web_fetch")
+                && current.len() == calls.len()
+                && current.iter().all(|read| repeated_read(read, prior));
+            state.audit.log(
+                json!({"event":"web_loop_batch","calls":calls.len(),"new_ranges":new_ranges,
+                "marked":marked,"finish":finish}),
+            );
+            // Ask for a normal final reply. Text accompanying calls is never
+            // promoted to an answer or trusted as permission to skip a read.
+            if finish {
+                events.push(json!({"tool":"web","ok":true,"code":"WEB_TOOLS_WITHHELD",
+                    "message":"The completed batch repeated earlier passages. Answering without further tools."}));
+                tools_withheld = true;
+            }
         }
         if batch_ok == 0 && !fetch_retries.as_ref().is_some_and(|r| r.offered_in(turn)) {
             // Every call in this batch failed and no shortened retry was offered. Each failure is already that
@@ -2249,6 +2336,7 @@ async fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::typed_urls::{MAX_TRAILING_STRIPS, MAX_URLS_PER_WORD};
 
     #[test]
     fn failed_page_retry_distinguishes_unread_urls_from_evidence() {

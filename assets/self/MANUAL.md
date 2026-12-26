@@ -20,12 +20,10 @@ This manual is static text bundled with the build and indexed at startup. It is 
 ## agents: process and home map
 
 - `cgagentharness serve` is the loopback console (`src/server`); `account`,
- `web`, `tls` and `mcp-key` are its CLI faces. `agentic <action>`
- (`src/agentic`) runs only as a child the shim spawns, never in-process.
- `netconnect diag` alone dials, through the budgeted `Dialer`.
-- Exit codes: the troubleshooting table.
+ `web`, `tls`, `mcp-key` are its CLI. `agentic` (`src/agentic`) runs only as
+ the shim's child. In netconnect only `diag` dials (budgeted `Dialer`).
 - State: `~/.CGagentHarness` (`CGAGENTHARNESS_HOME`); coding writes stay in
- clones under `data/agentic/workspaces`. Defaults seed new homes only; an
+ its `data/agentic/workspaces` clones. Defaults seed new homes only; an
  existing `config.yaml` is never rewritten.
 
 ## invariant: I6 — process isolation between the console and the agentic pipeline
@@ -137,12 +135,12 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/goal [--web off|fetch|all] [text]`, `/goal clear`: Inspect, set or clear the saved goal and web mode
 - `/goal stage <branch>`, `/goal task`: Stage the goal for coding, or read task status
 - `/harness`: Retained optimizer runs; starts nothing
-- `/help [topic|search words|all]`: Searchable help; footer items insert their command into an empty composer
+- `/help [topic|search words|all]`: Searchable help
+- `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Chat continuation
+- `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes
 
 ## console: slash-command quick reference (part 2)
 
-- `/loop [auto] [--web off|fetch|all] [n] [goal text]`, `/loop stop`: Chat continuation; exact `stop` also cancels a streaming turn
-- `/memory`, `status`, `on`, `off`, `add <note>`, `forget <id>`, `clear`: Shared pinned notes
 - `/memory <gate> on|off`: Administrator sub-gate override
 - `/memory save|remember <text> :: <reason>`, `consolidate <episode-id...>`, `proposals`, `facts`, `search|retrieve <query>`: Structured facts: memory guide
 - `/model [status]`, `profile`, `list`, `use <name>`: Inspect or select the chat model; `use` refuses Ollama cloud tags
@@ -154,11 +152,11 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `/skill check:<profile>`: Fixed check for a staged coding request
 - `/skills [all|help|<name>]`: List or inspect skills
 - `/soul`, `status`, `on`, `off`, `edit`, `history`, `propose`: Inspect, toggle, edit or propose persona
+- `/soul apply <id> <reason>`, `reject <id> <reason>`, `review <id>`: Review, apply or reject a proposal's exact revision
+- `/status`: Runtime status, unlimited-loop warning (details need sign-in; auditors see less)
 
 ## console: slash-command quick reference (part 3)
 
-- `/soul apply <id> <reason>`, `reject <id> <reason>`, `review <id>`: Review, apply or reject a proposal's exact revision
-- `/status`: Runtime status, unlimited-loop warning (details need sign-in; auditors see less)
 - `/style`, `/style <name>`, `/style off`: Inspect, select or clear the session style
 - `/tokens`: Current session token tally
 - `/tools [all|help|mcp|<name>]`: Tool and capability metadata

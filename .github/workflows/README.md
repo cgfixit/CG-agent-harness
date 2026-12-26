@@ -28,7 +28,7 @@ the model. The worker receives a bounded diff and guides and can commit to the e
 | File | Purpose and trigger |
 |---|---|
 | [`bundle.yml`](bundle.yml) | CLI archives and universal macOS app artifacts on main pushes; does not publish releases. |
-| [`macbook-e2e.yml`](macbook-e2e.yml) | Hand-run on main or open PRs, only with `Mac` online. Fixtures, then a live run. |
+| [`macbook-e2e.yml`](macbook-e2e.yml) | Manual on main or open PRs with `Mac` online. Requires frame re-navigation and late-write results (#1247). Live optional. |
 | [`desktop.yml`](desktop.yml) | Universal macOS build, policy and bundle verification; Bundle, release or manual. |
 | [`desktop-check.yml`](desktop-check.yml) | Advisory desktop fmt, Clippy, tests and policy; desktop, TLS, handshake, launcher, packaging or workflow changes; manual. |
 | [`release.yml`](release.yml) | Plan, probe release permission, verify, package and publish; stable tags, each green Bundle on main, or manual preview/publish. Only `publish` uses the `release` environment (wait timer). |
@@ -38,7 +38,7 @@ the model. The worker receives a bounded diff and guides and can commit to the e
 | File | Purpose and trigger |
 |---|---|
 | [`workflow-lint.yml`](workflow-lint.yml) | actionlint, zizmor and release/review fixtures; pushes/PRs touching workflow or lint config, or manual. |
-| [`diff-lint.yml`](diff-lint.yml) | [`lint-diff.py`](../../scripts/lint-diff.py) is advisory. Checks DevSkim annotations, self-manual drift, docs caps, config prose and assertion patterns; PR or manual. |
+| [`diff-lint.yml`](diff-lint.yml) | [`lint-diff.py`](../../scripts/lint-diff.py) is advisory. Checks DevSkim annotations, self-manual drift, docs caps, config prose, headings, ports and assertions; [`lint-actions.py`](../../scripts/lint-actions.py) checks apt use and path filters; PR or manual. |
 | [`telemetry-contract.yml`](telemetry-contract.yml) | [`check_otel.py`](../../.claude/skills/cgagentharness-otel-hardening/check_otel.py) and its mutation self-test: child-environment opt-outs, telemetry-free lock graphs, classified dependencies and spawn files; every PR, merge queue, main push, weekly (dated inventory review) or manual; a required check in the importable ruleset. |
 | [`script-lint.yml`](script-lint.yml) | ShellCheck, Python compilation, Node syntax, and disposable-repository Git-hook and `doc-sync` trim-report checks; filtered pushes/PRs or manual. |
 | [`clippy-sarif.yml`](clippy-sarif.yml) | Clippy findings in Security; separate from CI's Clippy gate; main push, PR, weekly or manual. |

@@ -49,9 +49,10 @@ For each file in the diff, extract the semantic change, not just the text:
   telemetry-SDK bans in both; desktop evaluates Apple targets only, ignores empty)
 - `browser/package.json` + `package-lock.json` — the sidecar's exact Playwright
   pin, also named in `docs/Browser-Use.md` and `NPM_VERIFIED_PINS` in
-  `check_otel.py`; move all together and refresh the sidecar row's `reviewed`
-  after re-reading the changelog. Oracle check T6 warns on disagreement and
-  fails `telemetry-contract.yml`; `rg` the old version for any other copy.
+  `check_otel.py`. `python3 scripts/playwright-pin-bump.py` diffs both releases
+  for new network code; `--apply` then moves both copies (exit 2: read the
+  flagged lines first). Then refresh the sidecar row's `reviewed`. Until they
+  agree, T6 fails `telemetry-contract.yml`: never merge a bump with it red.
   Chrome is not a repo dependency: the sidecar drives the runner's
   installed Google Chrome (`channel: "chrome"`; `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`
   is contractual). Never add `playwright install` or a browser download; Chrome

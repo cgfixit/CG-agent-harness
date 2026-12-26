@@ -27,8 +27,9 @@ New Mac: run `init.sh` ([one command](../docs/INSTALL.md#one-command-initsh)) or
 ## Verification and CI
 
 - [`verify-local.sh`](verify-local.sh): broad opt-in lint/test/build/live-smoke runner; skips cargo-deny or Node checks when missing; `SKIP_LIVE=1` skips smoke.
-- [`lint-diff.py`](lint-diff.py): fast lint of a branch's changes (`--staged` for the index): unannotated `http://` Rust or Python literals, stale self-manual, docs caps and unexplained cap raises fail; short wall-clock test bounds warn. Runs in `diff-lint.yml` (with [`test-lint-diff.py`](test-lint-diff.py)) and at commit.
-- [`lint-workflows.sh`](lint-workflows.sh): `workflow-lint.yml`'s actionlint and zizmor at the same pins, from PATH or a rootless fallback; zizmor's online audits stay CI-only.
+- [`lint-diff.py`](lint-diff.py): fast lint of a branch (`--staged`: the index): unannotated `http://` Rust or Python literals, stale self-manual, docs caps, dead heading links fail; short time bounds, freed ports warn. Runs in `diff-lint.yml` (with [`test-lint-diff.py`](test-lint-diff.py)) and at commit.
+- [`lint-workflows.sh`](lint-workflows.sh): CI's actionlint and zizmor pins plus [`lint-actions.py`](lint-actions.py) (apt, filters; [tests](test-lint-actions.py)); zizmor's online audits stay CI-only.
+- [`ci-apt-install.sh`](ci-apt-install.sh): retried package install for workflows.
 - [`playwright-pin-bump.py`](playwright-pin-bump.py): flags network code a Playwright bump adds; `--apply` moves `check_otel`'s pin.
 - [`check-pr-template.sh`](check-pr-template.sh): local PR-body gate mirroring `pr-template-check.yml`, footer strips included, Dependabot exemption excluded.
 - [`ci-docs-only.sh`](ci-docs-only.sh): classifies changed paths so qualifying PRs skip selected compile/test jobs; other events run everything.
