@@ -4427,6 +4427,101 @@ async fn listing_server(
 
 const LISTED_PAGE: &str = r#"{"url":"http://docs.example/page"}"#; // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
 
+#[tokio::test]
+async fn an_empty_reply_after_two_web_reads_retries_once_and_keeps_only_delivered_positions() {
+    use cgagentharness::common::{now_ts, sha256_hex};
+
+    let model = common::start_mock_model().await;
+    // Even a cache miss can reach only the loopback fixture.
+    let (address, _, task) = listing_fixture().await;
+    let s = common::spawn_server(
+        &model.base_url(),
+        common::ServerOptions {
+            web_resolve: Some(("arxiv.org".into(), address)),
+            ..common::ServerOptions::default().with("web.chat_tool_calls", "2")
+        },
+    )
+    .await;
+    let url = "https://arxiv.org/list/cs.AI/new";
+    assert_eq!(s.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+
+    // The cache has all five entries. Only the first and fifth reach the model.
+    let text: String = (1..=5)
+        .map(|i| format!("[{i}] arXiv:2501.0000{i}\nTitle: Paper {i}\nAuthors: Example\n\n"))
+        .collect();
+    let page = json!({
+        "url":url, "title":"Listing", "text":text, "links":[], "status":200, "content_type":"text/plain",
+        "bytes":text.len(), "transfer_bytes":text.len(), "chars":text.len(), "fetched_at":now_ts(),
+        "content_hash":sha256_hex(&text), "extraction_version":1, "policy_revision":s.state.web.policy().unwrap().revision
+    });
+    let cache = s.home.join("tools/web_cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join(format!("{}.json", sha256_hex(url))), page.to_string()).unwrap();
+
+    let fetch = |ordinal: &str| {
+        let args = json!({"url":url,"query":format!("{ordinal} paper arXiv ID"),"refresh":false});
+        tool_call_reply("web_fetch", &args.to_string(), ordinal)
+    };
+    model.set_reply(json!([
+        fetch("first"),
+        fetch("fifth"),
+        common::ok_reply("", 20, 63),
+        common::ok_reply("4. arXiv:2501.00009 — Guess", 30, 9)
+    ]));
+    let question = format!("Read {url}. Report positions 1 through 5 in order with the arXiv ID and title for each.");
+    let (status, reply) = s.post_json("/api/chat", json!({"message":question})).await;
+    assert_eq!(status, 200, "{reply}");
+    let calls = reply["web_tools"].as_array().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call["result"]["cache_reused"] == true));
+
+    {
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[2..].iter().all(|r| r.get("tools").is_none()));
+        let (closing, transcript) = requests[2]["messages"].as_array().unwrap().split_last().unwrap();
+        let (retry, repeated) = requests[3]["messages"].as_array().unwrap().split_last().unwrap();
+        let delivered: Vec<_> = transcript.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(delivered.len(), 2);
+        for (message, header) in delivered.iter().zip(["[1] arXiv:2501.00001", "[5] arXiv:2501.00005"]) {
+            let payload: Value = serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+            let text = payload["text"].as_str().unwrap();
+            assert!(
+                text.starts_with(header) && text.matches("arXiv:").count() == 1,
+                "{text}"
+            );
+        }
+        assert!(closing["content"].as_str().unwrap().contains("web tools are closed"));
+        assert!(retry["content"]
+            .as_str()
+            .unwrap()
+            .contains("no web tools are available"));
+        assert_eq!(
+            transcript, repeated,
+            "replace the closing note and preserve the tool messages"
+        );
+    }
+    assert_eq!(reply["usage"]["prompt_tokens"], 10 + 10 + 20 + 30);
+    assert_eq!(reply["usage"]["completion_tokens"], 2 + 2 + 63 + 9);
+    let answer = reply["reply"].as_str().unwrap();
+    let lines: Vec<_> = answer.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0], "1. arXiv:2501.00001 — Paper 1");
+    for i in 2..=4 {
+        assert!(lines[i - 1].starts_with(&format!("{i}. Gap")), "{answer}");
+    }
+    assert_eq!(lines[4], "5. arXiv:2501.00005 — Paper 5");
+    assert!(!answer.contains("2501.00009"));
+
+    let sid = reply["session_id"].as_str().unwrap();
+    let (_, session) = s.get_json(&format!("/api/sessions/{sid}")).await;
+    let saved = session["messages"].as_array().unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0]["content"], question);
+    assert_eq!(saved[1]["content"], answer);
+    task.abort();
+}
+
 /// The measured failure (issue #772): a search succeeds, the read of its
 /// result is refused, tools are withdrawn, and the model returns no text on
 /// the call that offers none. Before, that was 502 EMPTY_MODEL_RESPONSE and
