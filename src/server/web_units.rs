@@ -17,7 +17,8 @@
 //!
 //! Days are UTC days. The ceilings are restart-only config keys, shipped at
 //! the operator's approved values (#772 D10/O1: Tavily 30 credits, SerpAPI 8
-//! searches, Firecrawl 30 credits). They count only this home's requests; they
+//! searches; Firecrawl 220 credits, which is 20 reads at the 11 each one
+//! reserves). They count only this home's requests; they
 //! do not know a provider dashboard's balance, reset date or other clients
 //! sharing the key.
 
@@ -107,7 +108,7 @@ impl Ceilings {
             // Literal keys: the invariant guard checks every numeric read by name.
             tavily: cfg.u64_in("web.search.tavily_units_per_day", 30, CEILING_RANGE)?,
             serpapi: cfg.u64_in("web.search.serpapi_units_per_day", 8, CEILING_RANGE)?,
-            firecrawl: cfg.u64_in("web.firecrawl.units_per_day", 30, CEILING_RANGE)?,
+            firecrawl: cfg.u64_in("web.firecrawl.units_per_day", 220, CEILING_RANGE)?,
         };
         // Every Firecrawl read reserves the base scrape plus the PDF cap, so a smaller ceiling admits
         // none. Refused only while enabled (operator decision, 2026-11-25).
@@ -695,7 +696,7 @@ pub(in crate::server) mod tests {
             Ceilings {
                 tavily: 30,
                 serpapi: 8,
-                firecrawl: 30
+                firecrawl: 220
             },
             "a home without the keys gets the shipped ceilings"
         );
