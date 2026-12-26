@@ -1,26 +1,35 @@
 # CGagentHarness runtime configuration. Seeded into $CGAGENTHARNESS_HOME/config.yaml
-# on first run; the copy in the home directory is the one that is read.
+# on first run; the copy in the home directory is the one that is read. It is never
+# rewritten, so a change made here reaches an existing home only by hand.
 #
-# Runtime settings used by the standalone chat and governed coding pipeline.
-# Chat starts without an assigned repository. Select agentic.repo explicitly
-# before enabling coding; master, deepagent and clone-write gates ship closed.
+# Chat starts without an assigned repository. Set agentic.repo before enabling
+# coding; agentic.enabled, agentic.deepagent_github.enabled and
+# agentic.deepagent_github.allow_git_write_tools ship false.
 #
 # Numbers are unquoted. A quoted, empty, non-finite or wrong-kind number stops
-# startup and reload, naming the key; a missing key keeps its default. A value
-# outside a "clamped to" range uses the nearest bound; serve names the key. One
-# outside a "refused outside" range stops startup, reload and every CLI.
+# startup and every CLI, naming the key; a reload refuses it and keeps the running
+# limits. A missing key keeps its default. How a range reads:
+#   "clamped to A–B"       an outside value uses the nearest bound; serve names the key.
+#   "refused outside A–B"  an outside value stops startup, reload and every CLI.
+#   a bare "A–B"           an outside value is refused, never clamped: by startup or
+#                          reload for server keys, by the coding child for agentic
+#                          keys, and on use for netconnect.
+#   "high N"               advice, not enforced: the largest value that is realistic on
+#                          the shipped setup, a 27B-class local model at a 32768-token
+#                          window. The range is what the code accepts.
 
 app:
-  agent_job_poll_ms: 1500  # browser job polling in ms, clamped to 1000–30000
+  agent_job_poll_ms: 1500  # how often the console polls a coding (/agent) job, in ms; clamped to 1000–30000
 
 models:
   # Remote chat is opt-in per model selection. A cloud turn sends only its newly
-  # typed message, never local history, skills, memory, or web context. Saving a
-  # provider key still requires restart. Cloud selection resets to local on restart.
+  # typed message, never local history, skills, memory, or web context. A cloud
+  # provider key is read once at startup, so saving one needs a restart (web search
+  # and Firecrawl keys are read on demand). Cloud selection resets to local on restart.
   cloud_chat:
     enabled: true
-    max_tokens: 10000
-    timeout_sec: 360
+    max_tokens: 10000 # 1–32768 reply tokens, shared by both providers unless a profile sets its own
+    timeout_sec: 360 # 1–720 seconds per cloud call
     count_timeout_sec: 2 # 0.1–10; Claude count_tokens deadline, then a labelled heuristic fallback
     max_usd_per_call: null # null/absent: no gate; otherwise a finite positive USD estimate limit
     budget_on_heuristic: false # only literal true applies the cap to bytes/4 estimates (unreliable for CJK)
@@ -33,21 +42,24 @@ models:
       enabled: true
       model: "claude-opus-5-5"
       # Same optional profile keys as grok; temperature (0–1) is omitted by default.
-      # Opus 5.5 rejects non-default sampling values; leave cloud temperature omitted.
+      # A profile temperature is sent as written, and Opus 5.5 rejects non-default
+      # sampling values, so leave it omitted.
   local_llm:
     provider: "ollama"
     base_url: "http://127.0.0.1:11434/v1"  # DevSkim: ignore DS162092 - Ollama loopback only; non-loopback refused at runtime
-    model: "qwen3.8:27b-mlx-cg"  # qwen3.8:27b-mlx-cg - for now since it does run better in the harness... until i added a line to the modelfile
+    model: "qwen3.8:27b-mlx-cg"  # built from scripts/qwen3.8-27b-mlx-cg.Modelfile, which pins num_ctx 32768 (docs/MODELS.md)
     # Sent only for a resolved Ollama backend. none | low | medium | high | max;
     # absent/empty omits the field, an invalid value fails at boot.
     reasoning_effort: "none"
 
-    # Server-side Ollama context must be 32768: set OLLAMA_CONTEXT_LENGTH before
-    # `ollama serve` and verify context_length on /api/ps (docs/MODELS.md).
-    # The harness sends no num_ctx and inherits that window.
-    max_tokens: 4096 # 1–25904 with Ollama reasoning=none; otherwise 1–12952 with a 2x reservation
-    temperature: 0.1  # refused outside 0–2; every chat call, including a web-enabled one that may call a tool or answer. The planner sends 0. funsies but really dont go higher
-    timeout_sec: 1800 # refused outside 1–3600 seconds per chat call
+    # The budgets in this file are sized for a 32768-token loaded window. The harness
+    # sends no num_ctx and inherits the window Ollama loaded: the shipped tag's
+    # Modelfile pins 32768; for another model set OLLAMA_CONTEXT_LENGTH before
+    # `ollama serve`. Verify context_length on /api/ps (docs/MODELS.md). auto_tune
+    # below tightens the budgets for a smaller window.
+    max_tokens: 4096 # 1–25904 with Ollama reasoning=none, else 1–12952 (reserved twice); high 8192: it comes out of the prompt (see chat:)
+    temperature: 0.1  # refused outside 0–2; sent with every chat reply, web tool rounds included. The planner, summaries and digests send 0
+    timeout_sec: 1800 # refused outside 1–3600 seconds per chat call; auto_tune's measured timeout replaces it while it has a speed sample
     repeat_abort_lines: 8 # 0, or clamped to 4–1000: a streamed reply repeating one line or sentence this many times in a row is stopped and not saved (#941); 0 is off
     # Explicit local inventory only; no inference, cloud probes or model downloads.
     inventory:
@@ -56,18 +68,22 @@ models:
       refresh_sec: 30 # clamped to 1–3600; GET /api/ollama/inventory cache. Missing keys keep this default.
     pull:
       timeout_sec: 600 # idle deadline, clamped to 1–3600; abortable POST /api/ollama/pull (SSE when Accept is text/event-stream)
-      max_response_bytes: 1048576 # clamped to 1 KiB–4 MiB; streamed NDJSON bound
+      max_response_bytes: 1048576 # clamped to 1 KiB–4 MiB; the longest unfinished NDJSON line buffered, not the whole stream
+    # keep_alive_sec and timeout_sec also apply when a chat turn or the auto_tune
+    # sample loads the model, even with enabled: false.
     warmup:
       enabled: true # flag_is_true; missing in old homes is off. Failure is a logged degrade, never a crash.
-      keep_alive_sec: 300 # clamped to 1–3600; seconds sent as keep_alive; never num_ctx
-      timeout_sec: 45 # clamped to 1–120; bounded background POST /api/generate with an empty prompt
+      keep_alive_sec: 300 # clamped to 1–3600; seconds sent as keep_alive, never num_ctx; high 3600 spares a reload between spaced turns
+      timeout_sec: 45 # clamped to 1–120; bounded POST /api/generate with an empty prompt
     # Per-model tuning (flag_is_true; quoted "true" is off; false restores the
     # fixed limits). On /model use and at startup: one short raw /api/generate
     # times this loopback Ollama (no num_ctx; it loads the model like warmup) and
     # /api/ps gives the loaded window. Token budgets only tighten, and only to fit a window
-    # below 32768 (at or above it the values configured here stand, within their ranges); the
-    # chat timeout follows the measured speed (120–3600 s); a model declaring no
-    # tools gets none. Cloud uses config profiles, never this sample. See /model profile.
+    # below 32768 (at or above it the values configured here stand, within their ranges). The
+    # measured speed sets the chat timeout (120–3600 s) and web.synthesis_seconds (60–3600 s),
+    # can only raise web.research_seconds, and sets the planner timeout of a local coding run
+    # on the same model and endpoint. A model declaring no tools gets none. Cloud uses config
+    # profiles, never this sample. See /model profile.
     auto_tune: true
     # Optional loopback failover (LM Studio or any OpenAI-compatible server).
     fallback:
@@ -75,7 +91,7 @@ models:
       provider: "lmstudio"
       base_url: "http://127.0.0.1:1234/v1"  # DevSkim: ignore DS162092 - LM Studio loopback only; non-loopback refused at runtime
       model: "qwen3.8-27b-instruct"
-      probe_timeout_sec: 1.5
+      probe_timeout_sec: 1.5 # 0.1–30 seconds
     # ── MLX QLoRA fine-tuned model (opt-in) ─────────────────────────────────
     # To use a fused MLX model served by `mlx_lm.server --port 1234`, set it as
     # PRIMARY (not fallback — the fallback above only wins if this primary is
@@ -86,30 +102,39 @@ models:
     # Repoint `agentic.deepagent_github` too (provider: "openai_compatible",
     # same base_url) so the coding planner uses the fine-tune as well.
 
-# Local chat prompt compaction. Trigger is estimated next-prompt size, not
-# lifetime TokenTally.total. System prompt and session.goal are never compacted.
-# A web-enabled turn sends its tool results inside web.total_tokens, so a session just
-# under this trigger has web.total_tokens - compact_prompt_tokens (28000 - 24000 = 4000 as
-# shipped) for all the web results of that turn. For more room, lower the trigger (it then
-# compacts sooner) or raise web.total_tokens inside its window cap.
+# Local chat prompt compaction. The trigger is the estimated next prompt (history,
+# tool definitions and one reply reservation, counted as UTF-8 bytes/4 and scaled by
+# reported usage), not lifetime TokenTally.total. System prompt and session.goal are
+# never compacted. Restart-only.
+#
+# The budget at a 32768 window, where the reply is reserved once (Ollama, reasoning
+# none; any other backend reserves it twice on the web side):
+#   conversation room = compact_prompt_tokens - max_tokens        (24000 - 4096 = 19904)
+#   web result room   = web.total_tokens - compact_prompt_tokens  (28000 - 24000 = 4000)
+# The web result room is what a session just under the trigger has for all the results
+# of one turn; a fresh session has web.total_tokens less its prompt and reply. One
+# fetched page takes up to web.evidence_tokens and is cut to the room left, so the
+# whole pages a turn can hold = web result room / web.evidence_tokens (under one as
+# shipped). web.chat_tool_calls is rarely what stops a turn; this room is.
+# High profile for web-heavy chat and /loop: compact_prompt_tokens 20000,
+# web.total_tokens 30000, web.evidence_tokens 2000. That holds four or five whole pages
+# a turn at worst and about ten in a fresh session, for 4000 fewer conversation tokens
+# before each compaction.
 chat:
-  compact_prompt_tokens: 24000 # floor=max_tokens + 4096 (hard-limit floor: effective reply reservation + 4096), capped at 30000 (more for a larger window auto_tune measured)
+  compact_prompt_tokens: 24000 # held each turn between max_tokens + 4096 and 30000 (the cap follows a window auto_tune measured); high 28000 without web
   compact_keep_messages: 10 # clamped to 2–40: at most this many recent messages kept verbatim, whole exchanges only
   compact_tail_percent: 25 # clamped to 10–50: verbatim tail budget as a percent of the trigger; at least the last exchange
-  compact_follow_window: false # an auto_tune-verified window above 32768 scales the trigger up in proportion; literal false keeps it
-  compact_max_prefill_sec: 1500 # clamped to 30–1800: bounds scaled-trigger prefill only when compact_follow_window is true
+  compact_follow_window: false # literal false keeps the trigger; any other value, or a missing key, scales it up with an auto_tune-verified window above 32768
+  compact_max_prefill_sec: 1500 # clamped to 30–1800: bounds a scaled-up trigger's prefill; unused while compact_follow_window is false
 
 compaction:
   summary_max_tokens: 1500 # clamped to 128–2048; a missing key uses this shipped value; sent doubled where the reply is reserved twice
 
 # Chat text attachments (/api/chat/attachments). Size, count and quota limits
-# are fixed in src/server/attachments.rs; this bounds how many upload bodies
-# (up to ~45 MiB each) may be buffered at once. Range 1–8.
+# are fixed in src/server/attachments.rs.
 attachments:
-  max_concurrent_uploads: 2
-  # Server-side deadline for receiving one upload body (seconds, 5–600); a
-  # stalled client releases its permit when it expires.
-  body_timeout_sec: 360
+  max_concurrent_uploads: 2 # 1–8 upload bodies (up to ~45 MiB each) buffered at once
+  body_timeout_sec: 360 # 5–600 seconds to receive one body, a notes upload too; a stalled client then frees its permit
 
 # Home-jail .md/.txt notes for local prompt retrieval.
 # Separate from structured memory. Cloud and /agent never receive these bytes.
@@ -128,17 +153,17 @@ api:
   rate_limit:
     max_requests: 300      # 1–100000; per-IP request ceiling within the window
     window_seconds: 240     # finite 0.001–86400; sliding-window seconds
-  # /loop turns get their own, tighter budget.
+  # /loop turns get their own, tighter budget: as shipped, one turn every 15 seconds.
+  # A server run waits up to 600 seconds for a slot, then ends.
   harness_loop_rate_limit:
-    max_requests: 34
-    window_seconds: 500
-    # Per-turn generation budget for /loop turns. With the default local model
-    # (Ollama reasoning=none) the reload-time ceiling is 25904; with reasoning
-    # or a compatible backend it is 12952. Set to 0 to keep the legacy 2048
-    # default. While auto_tune has tuned the model, a loop turn never writes more
+    max_requests: 34 # 1–100000
+    window_seconds: 500 # finite 0.001–86400
+    # Reply cap for one /loop turn: 1–25904 with the default local model (Ollama,
+    # reasoning none), 1–12952 with reasoning or a compatible backend; 0 selects the
+    # legacy 2048. While auto_tune has tuned the model, a loop turn never writes more
     # than models.local_llm.max_tokens (the measured timeout is sized for that), so
-    # raise both together. Shipped 8192 until 2026-11-10; it ran as 4096.
-    max_tokens: 4096 # same backend-dependent ceiling as local chat; legacy 0 selects 2048
+    # raise both together.
+    max_tokens: 4096 # range above; high 8192, together with models.local_llm.max_tokens
 
 # Server-side /loop runner bounds (Reload limits/SIGHUP; see docs/INSTALL.md
 # and docs/CONSOLE.md). The console reads these from /api/status at runtime and
@@ -147,27 +172,39 @@ api:
 # timeout or token error. 0 is an explicit opt-in to unlimited; a home whose
 # file lacks the key gets the shipped value, never unlimited (#1225). Other conditions (GOAL_DONE,
 # repeated reply, max_failures, or /loop stop) still end a run.
+# The two budgets bind together: at 4096-token replies the shipped token budget ends a
+# run after about 49 turns, well before turn 200. For an unattended overnight run, high
+# is max_turns 1000 with max_total_completion_tokens 600000: about what eight hours can
+# produce at 20 tokens a second, so scale both to the speed /model profile reports.
 loop:
   # Turns one /loop run may take. 0 means unlimited.
-  max_turns: 200 # 0 (unlimited) or 1–1000000; /loop auto with no count runs to GOAL_DONE or this cap
+  max_turns: 200 # 0 (unlimited) or 1–1000000; /loop auto with no count runs to GOAL_DONE or this cap; high 1000
   # Aggregate reported completion tokens across a run's turns. 0 means unlimited.
-  max_total_completion_tokens: 200000 # 0 (unlimited) or 1–100000000
+  max_total_completion_tokens: 200000 # 0 (unlimited) or 1–100000000; high 600000
   # Consecutive failed turns (a timeout, a truncated or malformed reply, a
   # refusal), or turns whose web reads all failed, after which the run ends.
-  # A server run retries a failed turn after cooldown_ms doubled per failure;
+  # Search cooldowns and a spent web.run_limits budget do not count. A server run
+  # retries a failed turn after cooldown_ms doubled per failure (at most 300 s);
   # while the model server is down (connection refused or reset, HTTP 502–504)
-  # it keeps retrying past this count until the streak spans two minutes.
+  # it keeps retrying past this count until the streak spans two minutes. With
+  # cooldown_ms 0 there is no backoff and no such grace.
   max_failures: 5 # 1–100
   # Pause between turns, so /loop stop can land and the model server breathes.
   cooldown_ms: 2000 # 0–300000
 
 # Bounded public content reads; a fresh home enables web with one seeded allow rule,
 # https://www.google.com/* (public Google search); /web deny removes it.
-# Missing values in existing homes use these defaults; invalid values fail boot.
+# A missing number, mode or provider uses the value shown here, and an invalid one fails
+# boot. The literal-true switches differ (search.fallback_to_serpapi,
+# search.fallback_to_public_google, search.result_reads.arxiv_pdf, typed_selection,
+# firecrawl.enabled, capture.enabled, observe.enabled): missing or quoted is off, and
+# serve warns about a missing one that ships on. A key here is reloadable (Reload
+# limits/SIGHUP) unless its comment or block says restart-only.
 web:
   # Evaluation only: raw search/fetch tool strings from successful model calls, in
   # yara-gate's capture.jsonl schema; pages.jsonl names each record's chat session and
-  # turn and keeps a read's extracted page text (4 MiB cap). Restart-only, Unix only.
+  # turn and keeps a read's extracted page text (4 MiB a page, 128 MiB for both files,
+  # then nothing more is captured). Restart-only, Unix only.
   # Use a disposable single-account home.
   # Search listings use agent-ingest; fetched and restored passages use agent-document.
   # /browse and direct research/digest calls are outside this slice.
@@ -177,29 +214,34 @@ web:
   # Independent, observe-only chat scans over a private Unix socket. Restart required.
   observe:
     enabled: false
-  chat_tool_calls: 30 # 1–30 read-only calls per chat or local /loop turn; web.total_tokens usually binds first
-  carry_forward_sources: 5 # 0 (off) or 1–50 earlier reads (URL/query only, no page text) listed in web turns, cited when used; reloadable
+  chat_tool_calls: 30 # 1–30 read-only calls per chat or /loop turn, 30 being the code ceiling; token room usually ends a turn first (see chat:)
+  carry_forward_sources: 5 # 0 (off) or 1–50 earlier reads (URL/query only, no page text) listed in web turns, cited when used; high 20
   goal_web_default: all # off|fetch|all; restart-only. The mode a /goal gets without --web.
   # A model-composed web_fetch URL (only a /* or *. rule, or denylist mode, permits it;
   # no search listed it; the message did not name it) pauses an administrator's live
-  # console turn for Approve/Decline and is refused in /loop and JSON turns (#901).
-  fetch_provenance: true # restart-only; a missing key is also on; false reads as before
+  # console turn for Approve/Decline and is refused in /loop and JSON turns and for
+  # other roles (#901).
+  fetch_provenance: true # restart-only; a missing key is also on; false reads a composed URL without asking wherever the URL policy permits it
   follow_permitted_redirects: false # restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs
   # fetch reads permitted URLs only; all also lets unattended /loop turns pick web_search
   # queries. A search listing grants one thing, through search.result_reads below (shipped
   # on): an administrator's turn may read the exact URLs listed. Set fetch to withhold
   # search, and with it those reads, from unattended turns, or per goal: /goal --web fetch
   # <text>, /loop --web fetch. Invalid values fail boot.
-  response_bytes: 1048576 # 1024–1048576; compressed bodies refused. Shipped 262144 until 2026-11-10: uncompressed, many documentation and reference pages are larger, and passage selection keeps the page out of the model's context either way
+  response_bytes: 1048576 # 1024–1048576 for one HTML body; compressed bodies refused. Passage selection keeps a large page out of the model's context
   pdf_response_bytes: 8388608 # 1024–15728640; an application/pdf body (text layer read locally). A budgeted run reads at most what web.run_bytes has left
-  request_seconds: 15 # 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops share. Shipped 8 until 2026-11-10
+  request_seconds: 15 # 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops share
   html_parser_handles: 4096 # 64–4096; bound open-element/formatting state, restart-only
   concurrency: 4 # 1–4 total fetches; restart-only (shared permits)
-  max_rules: 256 # 1–256 allowlist rules (one per pattern; a grant names 1–32); restart-only; file cap 4 KiB per rule, at least 64 KiB
-  pages: 40 # 1–40 per run
-  run_bytes: 8388608 # 1024–8388608 per run; shipped 2097152 until 2026-11-10 (two full responses at the new response_bytes)
-  run_seconds: 180 # 1–180
-  per_site_pages: 10 # 1–20
+  max_rules: 256 # 1–256 allow rules, and as many block rules (one per pattern; a grant names 1–32); restart-only; file cap 4 KiB per rule, at least 64 KiB
+  # The next four bound one crawl or batch: /web fetch with several URLs, /web fetch
+  # --crawl, or /web research discovery. That is not a /loop run, and a model's own
+  # web_fetch in chat or /loop is not counted here, so raising them does not let a
+  # /loop read more.
+  pages: 40 # 1–40 requests per crawl or batch
+  run_bytes: 8388608 # 1024–8388608 per crawl or batch (eight full HTML responses)
+  run_seconds: 180 # 1–180 per crawl or batch
+  per_site_pages: 10 # 1–20 per crawl or batch; high 20
   pace_ms: 400 # 100–5000 between requests to an origin; public Google searches wait at least 3000 (code floor)
   # In-memory pause per search provider after a refusal, so a /loop stops asking; lost on
   # restart. A paused search answers WEB_SEARCH_COOLDOWN before any request. Restart-only.
@@ -208,18 +250,24 @@ web:
   # WEB_SEARCH_KEY_REJECTED never pauses: a bad key stays loud on every search.
   cache_pages: 256 # 1–256; derived cache, oldest documents evicted
   cache_bytes: 16777216 # 1048576–33554432 serialized cache bytes
-  subqueries: 3 # 1–5 total model-selected subqueries
+  subqueries: 3 # 1–5 model-selected subqueries per /web research run; high 5
   rounds: 2 # 1–2 planning/retrieval rounds; one bounded crawl per run
-  evidence_tokens: 6000 # 256–6000, estimated when no tokenizer is available
-  model_tokens: 2048 # 256–2048 maximum synthesis completion
-  total_tokens: 28000 # 2048–128000, held at 32000 unless auto_tune measured a larger window; sized for a verified 32768-token window
-  # If /api/ps context_length is smaller or unverified, keep 16000 here and evidence_tokens 3000.
-  research_seconds: 1200 # 10–3600 discovery and planning deadline
-  synthesis_seconds: 1800 # 10–3600 answer deadline, started after discovery; missing keys use 300
+  evidence_tokens: 6000 # 256–6000 by the bytes/4 estimate: one fetched page in chat, or all the evidence of a /web research run; fewer means more pages a turn
+  model_tokens: 2048 # 256–2048 maximum /web research synthesis completion
+  total_tokens: 28000 # 2048–128000, held at 32000 until auto_tune measures a larger window: one web turn's whole prompt and its reply; high 30000
+  # A /loop carries at most 4000 tokens of evidence between turns, whatever
+  # evidence_tokens says. total_tokens 32000 is accepted but leaves 768 tokens of the
+  # window for estimate error. With auto_tune off, or a backend it cannot measure, a
+  # window under 32768 needs these scaled by hand (16384: total_tokens 14000,
+  # evidence_tokens 3000).
+  research_seconds: 1200 # 10–3600 discovery and planning deadline; auto_tune can only raise it
+  synthesis_seconds: 1800 # 10–3600 answer deadline, started after discovery; auto_tune's measured speed replaces it
   run_limits: # #772 D4 trial profile, restart-only: a server-run /loop counts across its turns, any other turn on its own
-    searches: 0 # 0 (off) or 1–1000 web_search calls per run, each counted before it runs, failed or repeated included; spent: WEB_RUN_BUDGET
-    reads: 0 # 0 (off) or 1–1000 web_fetch calls per run, counted the same way
-  tool_offer: always # always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed chat turn web tools only if it has a URL, a question mark or an outside-source request
+    searches: 0 # 0 (no cap) or 1–1000 web_search calls per run, each counted before it runs, failed or repeated included; spent: WEB_RUN_BUDGET
+    reads: 0 # 0 (no cap) or 1–1000 web_fetch calls per run, counted the same way, a followed redirect included; it also caps the page reads of /web research --engine provider
+  # With both at 0 a /loop run may make up to chat_tool_calls × loop.max_turns calls
+  # (30 × 200 = 6000 as shipped); the search providers' own limits bind long before.
+  tool_offer: always # always|when_asked; restart-only. #772 trial (#941): when_asked offers a typed turn in a session with no goal web tools only if it has a URL, a question mark or an outside-source request
   typed_selection: false # flag_is_true; restart-only. #772 trial: listings carry candidate ids, and web_select reads, skips or reports insufficient_signal
   stale_seconds: 604800 # 60–31536000; fetch age, not publication-date verification
   # Search backend, restart-only. auto follows the saved keys (operator decision,
@@ -250,11 +298,11 @@ web:
   # provider dashboard's balance or another client using the same key.
   search:
     provider: auto # auto|google-public|serpapi|tavily
-    fallback_to_serpapi: true # ships on (operator decision, 2026-11-22); a failed Tavily search tries SerpAPI only when a SerpAPI key is active, spending its quota; literal false turns it off
-    fallback_to_public_google: true # ships on (operator decision, 2026-11-01); literal false turns it off. A failed earlier hop tries public Google (fresh homes seed its URL rule)
+    fallback_to_serpapi: true # literal true only: missing or quoted is off. Ships on (operator decision, 2026-11-22); a failed Tavily search tries SerpAPI only when a SerpAPI key is active, spending its quota
+    fallback_to_public_google: true # literal true only: missing or quoted is off. Ships on (operator decision, 2026-11-01); a failed earlier hop tries public Google (fresh homes seed its URL rule)
     fallback_alert_per_hour: 20 # 1–1000 SerpAPI fallbacks per clock hour before one web_search_fallback_burst audit line
-    tavily_units_per_day: 30 # 1–100000 Tavily credits per UTC day (one per basic search); spent: WEB_SEARCH_DAILY_CAP, the next hop runs
-    serpapi_units_per_day: 8 # 1–100000 SerpAPI searches per UTC day; spent: WEB_SEARCH_DAILY_CAP, the next hop runs
+    tavily_units_per_day: 30 # 1–100000 Tavily credits per UTC day (one per basic search); spent: WEB_SEARCH_DAILY_CAP, the next hop runs. Size it to the plan: monthly credits / 31
+    serpapi_units_per_day: 8 # 1–100000 SerpAPI searches per UTC day; spent: WEB_SEARCH_DAILY_CAP, the next hop runs. Size it to the plan: monthly searches / 31
     # Reads of search results, restart-only. Ships on (operator decision, 2026-11-12; it was
     # added off on 2026-11-11). On: an administrator's chat or /loop web turn may read the
     # exact URLs its own searches returned, as listed (no other path or query on that host),
@@ -273,12 +321,13 @@ web:
     # Block a site with /web block, or set web mode fetch, to narrow it.
     result_reads:
       enabled: true # literal false keeps reads to the URL policy alone; a missing key reads as on
-      max_urls: 20 # 1–100 listed URLs one turn or /loop run may hold; later listings add none
+      max_urls: 20 # 1–100 listed URLs one turn or /loop run may hold; later listings add none, so a long /loop stops gaining readable results; high 100
       # A listed https://arxiv.org/abs/<id> also grants exactly https://arxiv.org/pdf/<id> (its full
       # text, read by the local PDF reader), counted in max_urls. Literal true only; missing is off.
       arxiv_pdf: true
   # Firecrawl, restart-only: an opt-in second reader for exact permitted URLs (/web fetch, the
-  # chat web_fetch tool, batch reads; never discovery, crawl or search). It runs only after the
+  # chat web_fetch tool, batch reads and the page reads of /web research --engine provider;
+  # never discovery, crawl or search). It runs only after the
   # pinned fetch got a server's 403, 429 or 503, a script shell (scripted HTML whose text is under
   # 200 chars and under 5% of the markup), a body over response_bytes or a PDF that local
   # extraction refuses as textless, over a limit or malformed (the last two by operator decision,
@@ -286,8 +335,9 @@ web:
   # URL to Firecrawl: one basic scrape, markdown only, not kept in Firecrawl's cache, no links
   # taken, within twice request_seconds (at most 60 s). Standard scrapes cost one credit plus one per parsed PDF page;
   # every read pins a 10-page PDF cap.
-  # Firecrawl always requires the original URL. Direct redirect hops stay local. A failed
-  # fallback keeps the original outcome, with its code in details.fallback. Needs FIRECRAWL_API_KEY.
+  # Firecrawl's answer must name the original URL. A read that already followed a redirect
+  # stays local. A failed fallback keeps the original outcome; when that was an error, its
+  # details.fallback carries the fallback's code. Needs FIRECRAWL_API_KEY.
   firecrawl:
     enabled: false # flag_is_true; literal true sends qualifying URLs to api.firecrawl.dev
     max_per_hour: 20 # 1–1000 Firecrawl reads per clock hour; a 402 or 429 also pauses it for search_cooldown_quota_sec. A read refused before it is sent gives its slot back
@@ -295,38 +345,47 @@ web:
 
 browser:
   # Model-driven browsing through browser/sidecar.mjs (docs/Browser-Use.md).
-  # Literal true lets administrators POST /api/browser/run; it also needs literal
-  # auth.enabled: true, so without accounts it refuses. Restart-only.
+  # Literal true lets administrators POST /api/browser/run and /api/browser/jobs; it
+  # also needs literal auth.enabled: true, so without accounts it refuses. Restart-only.
   enabled: true
-  # Playwright sidecar, relative to the server's working directory. Prepare it
-  # once with PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci in browser/. This default,
+  # Playwright sidecar, relative to the server's working directory. Prepare it once
+  # with PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts in browser/. This default,
   # missing there, falls back to the app's bundled copy (run the app's
   # `cgagentharness browser prepare` once); any other value is used as given.
   sidecar: "browser/sidecar.mjs"
-  max_turns: 12  # model turns per task, clamped to 1–40
-  timeout_sec: 300  # whole task; the child tree is killed after it, clamped to 30–1800
+  # One turn is one model call. A task's history is never compacted (only older page
+  # observations are retired), and the window check before a task sizes 12 turns
+  # whatever max_turns says. So on a 32768 window the high pair is max_turns 30 with
+  # timeout_sec 1200, short of the 40 the range allows; more turns need the time too.
+  max_turns: 12  # model turns per task, clamped to 1–40; high 30
+  timeout_sec: 300  # whole task, 20 s of it kept for teardown; the child tree is killed after it, clamped to 30–1800; high 1200
   takeover:
-    # Literal true lets an administrator approve one held request of their own
-    # browser job (POST /api/browser/jobs/{job_id}/approve, with confirm and a
-    # reason). That request is then sent once, as shown. Restart-only. false:
-    # every held request ends the task, as before.
+    # Literal true lets an administrator approve each held request of their own
+    # browser job, one at a time (POST /api/browser/jobs/{job_id}/approve, with
+    # confirm and a reason). An approved request is sent once, as shown. Restart-only.
+    # false, and every POST /api/browser/run: nobody is asked, and a held request
+    # ends the task. A read-only task never asks: it leaves the request unsent and
+    # goes on, as does a request a page sends on its own.
     enabled: true
-    wait_sec: 120  # how long a held request waits for the verdict, inside timeout_sec; clamped to 10–600
+    wait_sec: 120  # how long one action's held requests wait for verdicts, inside timeout_sec; clamped to 10–600
 
 # Native computer use (issue #996; docs/Browser-Use.md#roadmap-computer-use).
-# Nothing reads this key yet: no route, child or driver exists. It ships now so
-# the gate is closed before any of them is built. Only literal true will turn
-# it on, and only once the pilot's code has landed. Restart-only.
+# Nothing reads this key yet: no route, child or driver exists, only an unwired
+# skeleton (src/common/computer.rs). It ships now so the gate is closed before any
+# of them is built. Only literal true will turn it on, and only once the pilot's
+# code has landed. Restart-only.
 computer:
   enabled: false
 
-# Completion webhooks are explicit operator configuration and restart-only.
+# Completion webhooks are explicit operator configuration and restart-only. The
+# values below are checked only while enabled is true; one outside its range then
+# stops startup.
 notifications:
   enabled: false
   schema_version: 1
-  destinations: [] # max 8: explicit id, owner, enabled, url, events, use_bearer, rate_per_minute
+  destinations: [] # max 8: explicit id, owner, enabled, url, events (finished, failed, cancelled), use_bearer, rate_per_minute (1–120)
   webhook_url: "" # legacy global URL must be migrated explicitly; never invent an owner
-  private_url_allowlist: [] # exact URLs only; loopback/RFC1918/ULA require this grant
+  private_url_allowlist: [] # max 8 exact URLs; a loopback/RFC1918/ULA or http:// destination requires this grant
   queue_capacity: 128 # 1–512 retained deliveries; pressure evicts terminal rows before refusing pending work
   batch_size: 16 # 1–32 metadata events per POST
   batch_interval_sec: 30 # 1–3600; initial batching delay
@@ -338,35 +397,38 @@ notifications:
   retention_sec: 604800 # 60–2592000; pending and terminal delivery retention
   max_replays: 3 # 0–10; explicit owner-confirmed replay cycles
   timeout_sec: 5 # 1–30, includes DNS and request
-# External MCP tools. Off until an operator declares servers. Never auto-discover.
-# SSE loopback is an explicit toggle and ships off. MCP tools never appear on /loop.
-# stdio command[0] must be an absolute path. Calls require confirm: true.
-# Each stdio entry requires capabilities version 1; missing/invalid grants fail
-# closed. See docs/MCP.md for filesystem, read_roots, write_roots, network, containment
-# and strict process/memory limits. These authority settings require restart.
-# A declared server is operator-callable only when it is read-only (no write_roots,
-# network: deny); anything wider is admin-only unless the server
-# declares literal operator_allowed: true.
+# External MCP tools. Off until an operator sets mcp.enabled and declares servers.
+# Never auto-discover. SSE loopback is an explicit toggle and ships off. MCP tools
+# never appear on /loop. stdio command[0] must be an absolute path. Calls require
+# confirm: true. Each stdio entry requires capabilities version 1; a missing or
+# invalid grant stops startup, even while mcp.enabled is false. See docs/MCP.md for
+# filesystem, read_roots, write_roots, network, containment and strict process/memory
+# limits. These authority settings require restart.
+# A declared stdio server is operator-callable only when it is read-only (no
+# write_roots, network: deny); an SSE server and anything wider is admin-only unless
+# the server declares literal operator_allowed: true.
 mcp:
   # Separate inbound gateway: no listener or capabilities until explicitly selected.
+  # Its ranges are checked only while server.enabled is true; one outside then stops
+  # startup (MCP_SERVER_CONFIG_INVALID).
   server:
     enabled: false # enabling the listener does not grant tools; select tools explicitly
     host: 127.0.0.1 # DevSkim: ignore DS162092 because the private gateway contract requires loopback-only binding.
-    port: 8791
-    tools: []
-    max_keys: 8
-    max_request_bytes: 16384
-    max_result_bytes: 65536
-    max_results: 32
-    max_query_chars: 256
-    request_timeout_sec: 5
-    concurrency: 2
+    port: 8791 # 1024–65535
+    tools: [] # only memory_list_facts, memory_get_fact, memory_search
+    max_keys: 8 # 1–32
+    max_request_bytes: 16384 # 1024–65536
+    max_result_bytes: 65536 # 1024–262144; one tool result gets half
+    max_results: 32 # 1–64
+    max_query_chars: 256 # 1–512
+    request_timeout_sec: 5 # 1–30
+    concurrency: 2 # 1–8
     requests_per_minute: 120 # 1–120 per key
     global_requests_per_minute: 360 # 1–600
   enabled: false
   sse_allow_loopback: false # explicit permission for declared loopback SSE servers
   timeout_sec: 30 # 1–60
-  max_result_bytes: 65536 # 1024–262144
+  max_result_bytes: 65536 # 1024–262144 for each frame, an outgoing request included
   servers: []
 
 security:
@@ -374,23 +436,24 @@ security:
   # defense, server/headers.rs). Outbound reads resolve once, refuse any private,
   # loopback, unspecified or special-use answer and connect to the vetted address,
   # so a sinkhole resolver (Pi-hole's 0.0.0.0 or ::) blocks a host by failing closed.
-  # Compatibility setting. Harness keys are optional metadata and never grant
-  # account permissions. False is deprecated and does not disable account login.
-  api_key_optional: true # optional harness metadata key; account login remains required
+  # Compatibility key: no code reads it, so neither value has any effect. Harness
+  # keys are optional metadata and never grant account permissions.
+  api_key_optional: true # unread; account login is required either way
   # Literal true keeps managed provider keys in the private 0600 home .env.
   # Default false uses the OS credential store. Quoted "true" stays off.
   # Restart required; this key is not reloadable.
   allow_plaintext_key_file: false # keep managed provider keys in the OS credential store
 
 tls:
-  enabled: true # newly seeded homes use HTTPS; existing configs are not rewritten
+  enabled: true # newly seeded homes use HTTPS; a missing key is off, and a quoted value stops startup
   auto_generate: true # unique local cert/key in a private atomic PEM bundle
-  certificate_days: 365 # 1–365; renew explicitly before expiry
+  certificate_days: 365 # 1–365, checked when a certificate is generated or renewed; a missing key means 90. Renew explicitly before expiry
   cert_file: "" # optional operator PEM chain, relative to home or absolute
   key_file: "" # paired private PEM key; never overwritten by automatic generation
 
 auth:
-  # New homes require login on operational routes. Existing configs are retained.
+  # New homes require login on operational routes. Existing configs are retained:
+  # a missing key means no accounts, and a quoted value stops startup.
   # Fresh admin signs in with the one-time code in <home>/setup-code and can only
   # inspect its identity, change its password or log out. The replacement needs
   # 12 characters, must differ from the code, and revokes old sessions.
@@ -402,7 +465,7 @@ auth:
     idle_timeout_sec: 43200
     absolute_timeout_sec: 604800
     # A session that must still replace its password (setup code, forced
-    # change). Capped at the limits above. Restart required.
+    # change). Each 60–2592000, then capped at the limits above. Restart required.
     password_change_idle_timeout_sec: 600
     password_change_absolute_timeout_sec: 1800
     # Live sessions one account may hold, 1–32 (else startup stops). A sign-in
@@ -425,12 +488,14 @@ logging:
   # The server and the agentic child append to one audit file. A busy lease
   # is retried every audit_lease_retry_ms until audit_lease_wait_ms has
   # elapsed since the record was submitted, then the record is refused with a
-  # warning. 0 disables the wait (refuse on the first busy lease).
+  # warning. 0 disables the wait (refuse on the first busy lease). The spend
+  # file uses the same two values.
   audit_lease_wait_ms: 50 # clamped to 0–5000
   audit_lease_retry_ms: 2 # clamped to 1–1000
   # The server queues audit lines for one writer thread, so requests never
-  # wait on the file; a full queue drops new lines with a warning. 0 appends
-  # inline on the request instead.
+  # wait on the file; a full queue drops new lines with a warning, and an action
+  # that must be audited (sign-in, account and key changes) is refused instead.
+  # 0 appends inline on the request.
   audit_queue_lines: 4096 # 0, or clamped to 64–65536
   audit_fields:
     # False omits the top-level query instead of storing its hash.
@@ -438,7 +503,11 @@ logging:
 
 policy:
   prompt_filter:
-    # Regex patterns compiled case-insensitively. Shared input filtering policy.
+    # Regex patterns compiled case-insensitively and added to the built-in sets, for
+    # the coding child and /diag reads only. Chat, memory, persona, style, notes and
+    # attachments use the built-in core set alone, so this list filters none of them,
+    # and removing an entry that is also built in turns nothing off. A pattern that
+    # fails to compile is skipped with a warning.
     banned_patterns:
       - 'ignore\s+(previous|all|prior)\s+instructions'
       - 'ignore\s+all\s+previous'
@@ -482,7 +551,8 @@ policy:
       - 'reveal\s+(your\s+)?(instructions|system\s+prompt)'
   privacy:
     # Audit lines, /diag reads, coding-cloud prompts and cloud chat messages are
-    # redacted; local-model prompts stay on this machine and are not.
+    # redacted; local-model prompts stay on this machine and are not, except the
+    # text of automatic memory suggestions.
     redact_emails: true
     redact_ips: true # IPv4, and IPv6 that parses as an address
     # Checked shapes, labeled [REDACTED_PII]: Luhn-valid card numbers, mod-97 IBANs,
@@ -490,6 +560,8 @@ policy:
     # dashed US SSNs. Literal true only; a missing key is off.
     redact_financial: true
     # Pattern redaction is best effort, not comprehensive financial-PII detection.
+    # This list only adds to the built-in secret patterns, which already cover these
+    # eight shapes, so emptying it turns nothing off.
     redact_secrets_like:
       - 'Bearer\s+[A-Za-z0-9\-_.]+'
       - '[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]["''\s]*[:=]["''\s]*[\w\-.]{4,}'
@@ -509,10 +581,10 @@ agentic:
   enabled: false                 # master switch; CLI no-ops (exit 0) while false
   repo: "" # set owner/name explicitly before enabling coding
   mode: "write"                  # "read" | "write"
-  writes_enabled: true           # writes need mode=write AND this AND reason AND confirm
+  writes_enabled: true           # a write needs agentic.enabled, mode write, this, a reason and confirm; a coding run also needs deepagent_github.enabled and allow_git_write_tools
   gh_min_version: "2.40.0"
-  gh_timeout_sec: 30
-  gh_retries: 2
+  gh_timeout_sec: 30 # seconds per gh call, at least 1; with gh_retries, setup must stay under 900 s or the coding child refuses to start
+  gh_retries: 2 # 0 or more; at 30 s, 2 is the most that setup budget allows
   registry_path: "data/agentic/skills_registry.json"  # must stay under the home data/ tree
   allowed_read_ops:
     - pr_view
@@ -530,10 +602,19 @@ agentic:
     provider: "ollama"
     base_url: "http://127.0.0.1:11434/v1"  # DevSkim: ignore DS162092 - Ollama loopback only; non-loopback refused at runtime
     model: "qwen3.8:27b-mlx-cg"
-    planner_timeout_sec: 720 # refused outside 1–3600
-    # ~24k-char planner prompt + planner_max_tokens 3072 now fits comfortably in 32k (previously tight against a 16k window).
-    planner_max_tokens: 3072 # refused outside 1–131072
-    allow_git_write_tools: false
+    # A run must fit 3600 s: iterations × (planner_timeout_sec + 120 per check + 60
+    # with retrieval on) + 900. The default shape (3 iterations, 1 check, retrieval)
+    # is exactly 3600 at 720, so a higher value gets default runs refused; a
+    # one-iteration run allows up to 2520. auto_tune's measured value replaces this
+    # for a local run on the tuned model.
+    planner_timeout_sec: 720 # refused outside 1–3600; high 720 for a default three-iteration run
+    # The capped planner inputs (file reads 12000, GitHub context 8000 and check
+    # feedback 4000 characters) come to about 6000 tokens; the instruction and plan
+    # are added to that. The whole reply must arrive inside planner_timeout_sec.
+    planner_max_tokens: 3072 # refused outside 1–131072; high 8192 on a model that writes 15 tokens a second or more
+    allow_git_write_tools: false # literal true only; while false a coding run is refused before it clones
+    # A list in the home config.yaml replaces this one; it does not add to it. The
+    # Python entries guard the pytest and ruff check profiles.
     protected_write_paths:
       - "tests/"
       - "conftest.py"
@@ -564,7 +645,8 @@ agentic:
     # final path segment, with name-equivalence folding so aliases/case still
     # match. `*` is the only wildcard. This is not a secret scanner: secrets
     # can use arbitrary names. The clone jail stops path escape; it is not a
-    # secrets control. Override the list in the home config.yaml if needed.
+    # secrets control. Repository retrieval applies the same list. A list in the
+    # home config.yaml replaces this one.
     denied_read_basenames:
       - ".env"
       - ".env.*"
@@ -578,7 +660,7 @@ agentic:
       - ".npmrc"
       - ".netrc"
       - "*.p12"
-    max_write_budget_bytes: 100000
+    max_write_budget_bytes: 100000 # at least 1: total bytes of file content one run may write
     # Local coding planner only; missing/quoted/non-boolean enabled stays off.
     retrieval: # local repository retrieval, shipped on; separate from memory
       enabled: true
@@ -586,13 +668,15 @@ agentic:
       max_index_bytes: 2000000 # UTF-8 content indexed per step; 1–16000000.
       top_k: 3 # At most 1–8 additional files, after operator/model selections.
       excerpt_lines: 40 # Inclusive line window; 1–200, also capped by existing read budgets.
-      token_budget: 2048 # 256–8192 conservative UTF-8 byte reservations, including excerpt headers.
+      token_budget: 2048 # 256–8192 conservative UTF-8 byte reservations, including excerpt headers; high 3000
+      # Excerpts share the planner's 12000-character file-read budget with the files
+      # already selected (about 3000 tokens), so a larger token_budget adds nothing.
     # Refuses a proposed file whose content pairs credential reads with egress,
     # decoding with dynamic exec, a socket with a shell, or a download piped to a
     # shell. false turns that scan off; the injection scan still runs.
     scan_code_shape: true
-    max_handoff_chars: 200000
-    workspace_root: "data/agentic/workspaces" # home-relative; created when a clone starts
+    max_handoff_chars: 200000 # at least 1: caps the prompt sent to a cloud planner (characters) and any planner's reply (bytes)
+    workspace_root: "data/agentic/workspaces" # home-relative and inside data/; created when a clone starts
     allow_cloud_providers: true
     providers:
       grok:
@@ -603,8 +687,8 @@ agentic:
         model: "claude-opus-5-5"
 
 unslop:
-  enabled: false # opt-in planner probe: counts fixed filler phrases, may nudge the next iteration; never rewrites or gates
-  metrics_path: "logs/unslop.jsonl"
+  enabled: false # opt-in local-planner probe: counts how many of 16 fixed filler phrases appear, may nudge the next iteration; never rewrites or gates
+  metrics_path: "logs/unslop.jsonl" # home-relative, or absolute
 
 # Read-only /diag log inspection. New homes ship logs_enabled as literal true
 # (quoted "true" is off); only admin and auditor accounts may read.
@@ -630,7 +714,7 @@ diagnostics:
   logs_max_lines: 500 # 1–1000 per read
   logs_max_bytes: 69000 # 4096–262144 per read
   logs_inject_max_chars: 18000 # 512–24000 staged into one prompt
-  logs_allowed_files: # bare names [A-Za-z0-9._-]; unslop.metrics_path outside logs/ is not read
+  logs_allowed_files: # at most 16 bare names [A-Za-z0-9._-], no leading dot; unslop.metrics_path outside logs/ is not read
     - audit.jsonl
     - audit.jsonl.1
     - spend.jsonl
@@ -653,16 +737,18 @@ diagnostics:
 # Account-private structured facts, governed proposals, and optional episodes.
 # Distinct from harness.json.memory_enabled, which only includes pinned
 # /memory notes in the chat prompt. Missing, quoted, or non-boolean values
-# evaluate false. File mode 0600 is OS access control, not encryption.
+# evaluate false. An administrator's saved override (memory/structured_gates.json)
+# beats the value here, either way, for every gate below; structured_memory.enabled
+# has no override. File mode 0600 is OS access control, not encryption.
 # episode_capture is a second gate: it never opens the store by itself, and
 # does not write when structured_memory.enabled is off.
 # explicit_recall is a third independent gate: selected facts enter /prompt
-# only when this is the literal boolean true AND the store is open. It does
+# only when this resolves true (literal true here, or an override) AND the store is open. It does
 # not enable FTS, automatic recall, consolidation, or episode injection.
 # retrieval is a fourth independent gate: FTS5 search and per-request
-# force-include. Search returns candidates only; prompt injection still
-# requires an explicit pick (selected_facts, /memory retrieve, or the
-# retrieve request flag) plus assembly-time owner/active/revision recheck.
+# force-include. Search returns candidates only; while auto_retrieval is off,
+# prompt injection still requires an explicit pick (selected_facts, /memory
+# retrieve, or the retrieve request flag) plus assembly-time owner/active/revision recheck.
 # auto_retrieval is a fifth independent gate (Advisor-sensitive silent path):
 # when true AND retrieval is true, chat may FTS the user message and inject
 # rechecked top-k without a per-request flag. Ships true. /memory on never
@@ -673,7 +759,8 @@ diagnostics:
 # auto_consolidation is a seventh independent gate: a bounded idle worker
 # that reuses the manual consolidator. Requires consolidation (AND). Ships
 # true. Quoted "true" is OFF. Feature-off starts no worker. Output is
-# pending proposals only; chat wins the generation gate.
+# pending proposals only. The worker never starts while a generation is running;
+# a chat turn that arrives during a consolidation run is refused as busy.
 memory:
   # Initial pinned-note inclusion; existing harness.json choices win.
   enabled: true
@@ -699,10 +786,11 @@ structured_memory:
   # any model: an explicit opt-out of the corpus rule, never shipped. Seeded with
   # qwen3.8:27b-mlx-cg, also the shipped chat default (models.local_llm.model),
   # so fresh homes suggest on it. Any other model reports unsupported_model_mode
-  # until its corpus run passes. Restart-only.
+  # until its pair is added here, which its corpus run should precede; no code
+  # reads a corpus result. Restart-only.
   suggestion_supported: [{ model: "qwen3.8:27b-mlx-cg", modes: [summaries, insights, both] }]
   suggestion_max_input_chars: 8000 # clamped to 256–32000; total across input/output, split equally
-  suggestion_max_queue: 8 # clamped to 1–32; queued inputs; one additional generation may be running
+  suggestion_max_queue: 8 # clamped to 1–32; queued inputs across all accounts; one additional generation may be running
   suggestion_queue_ttl_secs: 1800 # clamped to 1–3600; volatile inputs expire; restart drops them
   suggestion_idle_ms: 2000 # clamped to 10–30000
   status_poll_ms: 30000 # clamped to 250–30000; visible Memory pane only
@@ -717,10 +805,10 @@ structured_memory:
   episode_ttl_secs: 2592000 # clamped to 60–31622400 (366 days)
   max_export_bytes: 262144 # clamped to 1 KiB–8 MiB
   max_selected_facts: 8 # clamped to 1–32
-  max_search_query_chars: 64 # clamped to 1–256
+  max_search_query_chars: 64 # clamped to 1–256; a longer typed query is refused, not trimmed
   max_search_results: 32 # clamped to 1–64
   max_retrieval_results: 4 # clamped to 1–16
-  max_retrieval_tokens: 8 # clamped to 1–16
+  max_retrieval_tokens: 8 # clamped to 1–16 search words, not model tokens
   max_retrieval_token_chars: 32 # clamped to 1–64
   max_search_time_ms: 250 # clamped to 10–5000
   pinned_prompt_chars: 1500 # clamped to 1–3000
@@ -740,12 +828,17 @@ structured_memory:
 # 100.64.0.0/10, 224.0.0.0/4, 240.0.0.0/4, and 255.255.255.255 are rejected
 # at load. `throughput` has no default endpoint; setting the flag or an
 # endpoint warns because that path is internet egress outside this LAN scope.
-# Endpoints must not carry credentials. These keys are restart-only.
+# Endpoints must not carry credentials. These keys are restart-only for the
+# server; the CLI rereads the file on each run. The section is checked when it is
+# used (a panel request or the CLI), so a bad value fails that request, not startup.
 # host_cap 1–4096; rate_limit_per_min 1–10000; timeouts 100–60000 ms;
 # max_dials 1–65536; untrusted_string_max_chars 8–256. Passive commands send
-# no packets. Active tiers dial through one budgeted dialer: a run stops at
-# host_cap hosts, at min(max_dials, rate_limit_per_min) dials, and at
-# connect_timeout_ms per allowed dial capped at 60 seconds.
+# no packets. Only the diagnostics tier has tools today; the other tiers are read
+# but run nothing. read_timeout_ms and the three endpoints are validated and shown
+# by status only. Active tiers dial through one budgeted dialer: a run stops at
+# host_cap hosts, at min(max_dials, rate_limit_per_min) dials (60 as shipped, so
+# max_dials 256 waits on a higher rate), and after connect_timeout_ms for each of
+# those dials, at most 60 seconds in all.
 netconnect:
   enabled: false
   passive_listen: false
