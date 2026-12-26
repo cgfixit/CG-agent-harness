@@ -11,7 +11,7 @@
 use super::{state::AppState, web_search::Page};
 use crate::common::{random_hex, sha256_hex};
 use serde_json::json;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// yara-gate's capture schema; `capture.jsonl` never carries another.
@@ -65,63 +65,56 @@ fn page_record(page: &Page) -> serde_json::Value {
 }
 
 /// Called only after the model call succeeds, with the exact tool strings it received.
-/// A capture failure changes no admission or model response; its audit row names no text.
-pub(super) async fn delivered(state: &AppState, run: &Run, pending: Vec<Pending>) {
+/// A capture failure changes no admission or model response; its audit row names no text
+/// and is written with the capture: Stop or a closed tab drops the turn, not the files.
+pub(super) async fn delivered(state: &Arc<AppState>, run: &Run, pending: Vec<Pending>) {
     if pending.is_empty() {
         return;
     }
-    let run = run.clone();
+    let (run, recorder) = (run.clone(), state.clone());
     let directory = state.home.data_dir().join("web-capture");
-    let rows = tokio::task::spawn_blocking(move || {
-        pending
-            .into_iter()
-            .map(|item| {
-                let source_id = random_hex(16);
-                let digest = sha256_hex(&item.text);
-                let (policy, name, extractor) = match item.channel {
-                    "search-listing" => ("agent-ingest", "tool-result.json", "harness-tool-json"),
-                    "restored-passages" => ("agent-document", "passage.json", "harness-restored-passage"),
-                    _ => ("agent-document", "tool-result.json", "harness-tool-json"),
-                };
-                let mut record = json!({
-                    "schema_version": SCHEMA_VERSION, "source_id": source_id, "channel": item.channel,
-                    "name": name, "policy": policy, "text": item.text,
-                    "text_sha256": digest, "extractor": extractor,
-                    "extractor_version": env!("CARGO_PKG_VERSION"), "actual_decision": "admitted"
-                });
-                if let Some(original) = item.original_sha256 {
-                    record["original_sha256"] = json!(original);
-                }
-                let mut sidecar = json!({
-                    "schema_version": PAGES_SCHEMA_VERSION, "source_id": source_id,
-                    "run": {"session_id": run.session_id, "turn_id": run.turn_id},
-                });
-                if let Some(page) = &item.page {
-                    sidecar["page"] = page_record(page);
-                }
-                let line = |value: &serde_json::Value| {
-                    serde_json::to_vec(value)
-                        .ok()
-                        .filter(|line| line.len() < MAX_LINE_BYTES)
-                };
-                let written = line(&record)
-                    .zip(line(&sidecar))
-                    .is_some_and(|(line, sidecar)| append(&directory, &line, &sidecar).is_ok());
+    let captured = tokio::task::spawn_blocking(move || {
+        for item in pending {
+            let source_id = random_hex(16);
+            let digest = sha256_hex(&item.text);
+            let (policy, name, extractor) = match item.channel {
+                "search-listing" => ("agent-ingest", "tool-result.json", "harness-tool-json"),
+                "restored-passages" => ("agent-document", "passage.json", "harness-restored-passage"),
+                _ => ("agent-document", "tool-result.json", "harness-tool-json"),
+            };
+            let mut record = json!({
+                "schema_version": SCHEMA_VERSION, "source_id": source_id, "channel": item.channel,
+                "name": name, "policy": policy, "text": item.text,
+                "text_sha256": digest, "extractor": extractor,
+                "extractor_version": env!("CARGO_PKG_VERSION"), "actual_decision": "admitted"
+            });
+            if let Some(original) = item.original_sha256 {
+                record["original_sha256"] = json!(original);
+            }
+            let mut sidecar = json!({
+                "schema_version": PAGES_SCHEMA_VERSION, "source_id": source_id,
+                "run": {"session_id": run.session_id, "turn_id": run.turn_id},
+            });
+            if let Some(page) = &item.page {
+                sidecar["page"] = page_record(page);
+            }
+            let line = |value: &serde_json::Value| {
+                serde_json::to_vec(value)
+                    .ok()
+                    .filter(|line| line.len() < MAX_LINE_BYTES)
+            };
+            let written = line(&record)
+                .zip(line(&sidecar))
+                .is_some_and(|(line, sidecar)| append(&directory, &line, &sidecar).is_ok());
+            recorder.audit.log(
                 json!({"event":"web_capture", "source_id":source_id, "channel":item.channel,
-                    "text_sha256":digest, "written":written})
-            })
-            .collect::<Vec<_>>()
+                    "text_sha256":digest, "written":written}),
+            );
+        }
     })
     .await;
-    match rows {
-        Ok(rows) => {
-            for row in rows {
-                state.audit.log(row);
-            }
-        }
-        Err(_) => {
-            state.audit.log(json!({"event":"web_capture", "written":false}));
-        }
+    if captured.is_err() {
+        state.audit.log(json!({"event":"web_capture", "written":false}));
     }
 }
 
@@ -282,6 +275,48 @@ mod tests {
         let linked_directory = home.path().join("linked-directory");
         symlink(&directory, &linked_directory).unwrap();
         assert!(append(&linked_directory, line, sidecar).is_err());
+    }
+
+    /// Stop, a deadline or a closed tab drops the turn, but not a capture it
+    /// already handed to the blocking pool. Page text kept on disk is on record.
+    #[test]
+    fn a_capture_stored_after_its_turn_was_dropped_is_audited() {
+        use std::future::Future;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = crate::common::home::Home::at(tmp.path().to_path_buf());
+            let (_, state) = crate::server::build_app(crate::server::AppOptions::new(home))
+                .await
+                .unwrap();
+            let run = Run::new("session");
+            let pending = vec![Pending {
+                channel: "tool-result",
+                text: "captured".into(),
+                original_sha256: None,
+                page: None,
+            }];
+            // The pool's one thread is busy, so the turn is dropped while its capture waits.
+            let (held, released) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || released.recv());
+            let mut turn = Box::pin(delivered(&state, &run, pending));
+            let waiting = std::future::poll_fn(|cx| std::task::Poll::Ready(turn.as_mut().poll(cx).is_pending()));
+            assert!(waiting.await);
+            drop(turn);
+            drop(held);
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+
+            let stored = std::fs::read_to_string(state.home.data_dir().join("web-capture/capture.jsonl")).unwrap();
+            assert_eq!(stored.lines().count(), 1);
+            state.audit.flush_async().await;
+            let audit = std::fs::read_to_string(state.audit.path()).unwrap();
+            assert_eq!(audit.matches("\"web_capture\"").count(), 1);
+            assert!(!audit.contains("captured"), "the audit names no text");
+        });
     }
 
     #[test]

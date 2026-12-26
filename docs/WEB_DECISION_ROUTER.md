@@ -15,8 +15,8 @@ is separate.
 Google; `tavily`, `serpapi` or `google-public` forces one. Fallback keeps
 that order (SerpAPI if keyed); both switches ship true. Hops share one
 search slot and `web.request_seconds` deadline; cooling hops take none (a
-keyed one may be skipped); the public hop gets its pacing wait plus
-a second if possible. Transport/DNS failure (0.0.0.0/:: blocks count),
+cooling keyed hop may be skipped); the public hop gets its pacing wait plus
+1s if possible. Transport/DNS failure (0.0.0.0/:: blocks count),
 timeout, non-200, paid quota or unavailable units can fall back; clean zero
 results, valid rows, other private answers and missing or rejected keys end
 the search. Public Google paces ≥3 seconds; challenge, block and quota refusals
@@ -25,8 +25,8 @@ pause providers 600 seconds (paid quota: until the next clock hour);
 
 Public Google refusals show capped providers and UTC resets; a URL-policy
 refusal of the fallback returns the keyed failure. Blocks override allow
-rules; refusals and `/web status` (which shows Google's permission) offer
-`/web unblock` for a fully blocked Google. Forced `google-public` offers
+rules; refusals and `/web status` (showing Google's permission) offer
+`/web unblock` for fully blocked Google. Forced `google-public` offers
 no key. An unreadable or [pending](INSTALL.md#supported-managed-keys) key
 refuses searches and leaves `search_selection.primary` null, including
 forced `tavily` and `serpapi`.
