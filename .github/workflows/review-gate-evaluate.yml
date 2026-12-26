@@ -189,11 +189,20 @@ jobs:
               if (!m) return null;
               try { return JSON.parse(m[1]); } catch { return null; }
             }
+            function failedStatus(status) {
+              return status === "failed" || status === "error" || status === "cancelled";
+            }
             function failedOnHead(body) {
               if (/\*\*Running\*\*/.test(body || "")) return false;
-              const cr = (reviewState(body) || {}).code_review || {};
-              if (cr.commit_sha && cr.commit_sha !== pr.head.sha) return false;
-              if (cr.status === "failed" || cr.status === "error" || cr.status === "cancelled") return true;
+              const st = reviewState(body) || {};
+              const cr = st.code_review || {};
+              const sr = st.security_review || {};
+              // Each review type has its own commit SHA. A stale code review
+              // must not hide a failed security review on this head.
+              if (failedStatus(cr.status) && (!cr.commit_sha || cr.commit_sha === pr.head.sha)) return true;
+              if (failedStatus(sr.status) && (!sr.commit_sha || sr.commit_sha === pr.head.sha)) return true;
+              const shas = [cr.commit_sha, sr.commit_sha].filter(Boolean);
+              if (shas.length && shas.every(s => s !== pr.head.sha)) return false;
               return /❌\s*Failed/.test(body || "");
             }
             async function reviewComments() {

@@ -159,6 +159,20 @@ await check(evaluate, { comments: [{ user: { login: bot }, body: failedSummary.r
   assert.equal(f.outputs.conclusion, 'success');
   assert.equal(f.outputs.failed_count, '0');
 });
+const mixedShaFailed = `<!-- codex-pull-request-review-summary -->
+<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${'b'.repeat(40)}","has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},"security_review":{"commit_sha":"${sha}","has_any_findings":false,"has_unresolved_findings":false,"status":"failed"}} -->
+<details><summary><strong>Codex Review Summary</strong>: ❌ Failed</summary></details>`;
+await check(evaluate, { comments: [{ user: { login: bot }, body: mixedShaFailed }] }, f => {
+  assert.equal(f.outputs.conclusion, 'neutral');
+  assert.equal(f.outputs.failed_count, '1');
+});
+const securityFailedOnHead = `<!-- codex-pull-request-review-summary -->
+<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${sha}","has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},"security_review":{"commit_sha":"${sha}","has_any_findings":false,"has_unresolved_findings":false,"status":"failed"}} -->
+<details><summary><strong>Codex Review Summary</strong>: ❌ Failed</summary></details>`;
+await check(evaluate, { comments: [{ user: { login: bot }, body: securityFailedOnHead }] }, f => {
+  assert.equal(f.outputs.conclusion, 'neutral');
+  assert.equal(f.outputs.failed_count, '1');
+});
 await check(evaluate, { comments: [{ user: { login: 'human' }, body: failedSummary }] }, f => {
   assert.equal(f.outputs.conclusion, 'success');
 });
