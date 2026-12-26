@@ -74,6 +74,8 @@ tantivy = { version = "0.27.0", default-features = false, features = ["lz4-compr
 keyring-core = "=1.0.1"
 # Text-only PDF extraction, run in the `pdf-text-worker` child (src/common/pdf_text.rs).
 lopdf = { version = "0.47", default-features = false }
+# Legacy page encodings (src/server/web_charset.rs); already in the tree through lopdf.
+encoding_rs = "0.8.44"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }

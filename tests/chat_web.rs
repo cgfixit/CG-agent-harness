@@ -2037,8 +2037,9 @@ async fn chat_origin_grant_fetches_within_bound_and_refuses_n_plus_one() {
         get(move || {
             let reads = read_count.clone();
             async move {
-                reads.fetch_add(1, Ordering::SeqCst);
-                ([("content-type", "text/plain")], "PHASE2_FETCH_OK")
+                // New text each time: re-reading an unchanged page ends the turn earlier.
+                let read = reads.fetch_add(1, Ordering::SeqCst);
+                ([("content-type", "text/plain")], format!("PHASE2_FETCH_OK {read}"))
             }
         }),
     );
@@ -6017,4 +6018,138 @@ async fn each_local_model_call_records_tool_offer_and_finish_reason_without_text
         (&all[1]["completion_tokens"], &all[1]["error"]),
         (&json!(2), &Value::Null)
     );
+}
+
+/// Serves two pages and a model that plays `script` while it is offered tools,
+/// then repeats its last two entries until they are withdrawn. `refresh` is
+/// sent as given, or omitted. Returns the finished reply (or loop run) and the
+/// tool calls that ran.
+async fn replaying_model(
+    script: &'static [(&'static str, &'static str)],
+    refresh: Option<bool>,
+    loop_turn: bool,
+) -> (Value, usize, String) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let fixture = common::ollama_router()
+        .route(
+            "/docs/{page}",
+            get(|axum::extract::Path(page): axum::extract::Path<String>| async move {
+                ([("content-type", "text/plain")], format!("PAGE_{page} evidence"))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let counted = counted.clone();
+                async move {
+                    if body["response_format"]["type"] == "json_object" {
+                        return Json(common::ok_reply("no digest", 20, 5));
+                    }
+                    if body.get("tools").is_none() {
+                        return Json(common::ok_reply("Answered from both pages.", 20, 5));
+                    }
+                    let index = counted.fetch_add(1, Ordering::SeqCst);
+                    let step = if index < script.len() {
+                        index
+                    } else {
+                        script.len() - 2 + (index - script.len()) % 2
+                    };
+                    let (page, focus) = script[step];
+                    let mut args = json!({"url":format!("http://docs.example/docs/{page}"),"query":focus}); // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+                    if let Some(refresh) = refresh {
+                        args["refresh"] = json!(refresh);
+                    }
+                    Json(tool_call_reply(
+                        "web_fetch",
+                        &args.to_string(),
+                        &format!("read_{index}"),
+                    ))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this is the loopback-only mock model.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..legacy_options()
+        },
+    )
+    .await;
+    let allowed = s
+        .post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+        .await;
+    assert_eq!(allowed.0, 200);
+    let result = if loop_turn {
+        let (_, session) = s.post_json("/api/sessions", json!({})).await;
+        let sid = session["session_id"].as_str().unwrap();
+        let goal = json!({"goal":"Compare both pages.","web_mode":"fetch"});
+        assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), goal).await.0, 200);
+        let (status, started) = s
+            .post_json(
+                "/api/loop/start",
+                json!({"session_id":sid,"max_turns":1,"cooldown_ms":0}),
+            )
+            .await;
+        assert_eq!(status, 200, "{started}");
+        let run_id = started["run"]["run_id"].as_str().unwrap().to_owned();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let run = s.loop_run(&run_id).await;
+                if matches!(run["state"].as_str(), Some("done" | "failed" | "stopped")) {
+                    break run.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap()
+    } else {
+        let (status, reply) = s.post_json("/api/chat", json!({"message":"compare a and b"})).await;
+        assert_eq!(status, 200, "{reply}");
+        reply
+    };
+    let audit = std::fs::read_to_string(s.home.join("logs/audit.jsonl")).unwrap();
+    task.abort();
+    (result, calls.load(Ordering::SeqCst), audit)
+}
+
+/// #1427: a model that keeps asking for pages it already holds, without
+/// `GOAL_DONE`, spent every call `web.chat_tool_calls` allows (30 as shipped).
+#[tokio::test]
+async fn a_replayed_read_plan_ends_web_use_after_one_verification_pass() {
+    // Omitted, a chat reads the origin each time and a loop reads its cache.
+    for (loop_turn, refresh) in [(false, None), (false, Some(false)), (true, None), (true, Some(false))] {
+        let (result, calls, audit) = replaying_model(&[("a", "evidence"), ("b", "evidence")], refresh, loop_turn).await;
+        assert_eq!(calls, 5, "a, b, one full verification pass, then the pass that ends it");
+        assert!(audit.contains(r#""event":"web_replay_stop""#));
+        if loop_turn {
+            assert_eq!(result["state"], "done", "{result}");
+            assert_eq!(result["stats"]["turns_completed"], 1, "{result}");
+        } else {
+            assert_eq!(result["reply"], "Answered from both pages.", "{result}");
+            let events = result["web_tools"].as_array().unwrap();
+            assert!(events.iter().any(|e| e["code"] == "WEB_TOOLS_WITHHELD"), "{result}");
+        }
+    }
+}
+
+/// A new focus on a page already read still runs, however often the page was
+/// asked for before: it can select passages no earlier focus reached.
+#[tokio::test]
+async fn a_new_focus_restarts_a_replayed_read_plan() {
+    let script = &[
+        ("a", "evidence"),
+        ("b", "evidence"),
+        ("a", "evidence"),
+        ("b", "evidence"),
+        ("a", "second focus"),
+        ("b", "second focus"),
+    ];
+    let (result, calls, _) = replaying_model(script, None, false).await;
+    assert_eq!(result["reply"], "Answered from both pages.", "{result}");
+    assert_eq!(calls, 9, "each focus gets its own first read and verification pass");
 }
