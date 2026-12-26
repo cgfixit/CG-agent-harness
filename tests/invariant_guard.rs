@@ -2541,20 +2541,7 @@ impl<'ast> syn::visit::Visit<'ast> for BlockingScan<'_> {
         }
     }
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        // A macro body is a token stream to syn. Long async fns run their main work inside
-        // `tokio::select!` (chat_inner's turn does), so its arms and `join!`'s are parsed and read.
-        let name = m.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
-        let arms = match name.as_str() {
-            "select" => m.parse_body_with(select_arms).ok(),
-            "join" | "try_join" => m
-                .parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
-                .ok()
-                .map(|exprs| exprs.into_iter().collect()),
-            _ => None,
-        };
-        for arm in arms.iter().flatten() {
-            self.visit_expr(arm);
-        }
+        macro_exprs(m).iter().for_each(|e| self.visit_expr(e));
     }
 }
 
@@ -2586,6 +2573,20 @@ fn select_arms(input: syn::parse::ParseStream) -> syn::Result<Vec<syn::Expr>> {
         }
     }
     Ok(out)
+}
+
+/// A macro body is a token stream to syn. Long async fns run their main work inside
+/// `tokio::select!` (chat_inner's turn does), so its arms and `join!`'s are parsed and read.
+fn macro_exprs(m: &syn::Macro) -> Vec<syn::Expr> {
+    let name = m.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+    match name.as_str() {
+        "select" => m.parse_body_with(select_arms).unwrap_or_default(),
+        "join" | "try_join" => m
+            .parse_body_with(syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated)
+            .map(|exprs| exprs.into_iter().collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 /// Whether a type or bound names `Fn`, `FnOnce` or `FnMut`.
@@ -2892,6 +2893,363 @@ fn the_async_blocking_scan_reads_what_it_claims_to() {
             "{inline} async fn a() {{ run_with(|| {{ std::fs::read(p); }}).await; }}"
         )),
         ["x.rs :: a"]
+    );
+}
+
+/// Whether an expression calls `log` or `log_required` on something named `audit`.
+fn writes_audit(c: &syn::ExprMethodCall) -> bool {
+    let on = match &*c.receiver {
+        syn::Expr::Field(f) => match &f.member {
+            syn::Member::Named(name) => name.to_string(),
+            syn::Member::Unnamed(_) => String::new(),
+        },
+        syn::Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default(),
+        _ => String::new(),
+    };
+    on == "audit" && (c.method == "log" || c.method == "log_required")
+}
+
+/// What a body calls, by last name, and whether it writes an audit line itself.
+#[derive(Default)]
+struct AuditCalls {
+    writes: bool,
+    callees: std::collections::BTreeSet<String>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for AuditCalls {
+    fn visit_item_fn(&mut self, _: &'ast syn::ItemFn) {}
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(p) = &*c.func {
+            self.callees.extend(p.path.segments.last().map(|s| s.ident.to_string()));
+        }
+        syn::visit::visit_expr_call(self, c);
+    }
+    fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+        self.writes |= writes_audit(c);
+        self.callees.insert(c.method.to_string());
+        syn::visit::visit_expr_method_call(self, c);
+    }
+}
+
+/// Every sync function, by name: `structured_memory::audit` and `browser::audit_approval` write
+/// the line for their caller.
+#[derive(Default)]
+struct SyncFns(Vec<(String, AuditCalls)>);
+
+impl SyncFns {
+    fn add(&mut self, sig: &syn::Signature, body: &syn::Block) {
+        use syn::visit::Visit;
+        if sig.asyncness.is_none() {
+            let mut calls = AuditCalls::default();
+            calls.visit_block(body);
+            self.0.push((sig.ident.to_string(), calls));
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for SyncFns {
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        if !is_test_item(&m.attrs) {
+            syn::visit::visit_item_mod(self, m);
+        }
+    }
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        self.add(&f.sig, &f.block);
+        syn::visit::visit_item_fn(self, f);
+    }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        self.add(&f.sig, &f.block);
+        syn::visit::visit_impl_item_fn(self, f);
+    }
+}
+
+/// Names whose every sync definition writes an audit line, itself or through another such name.
+fn audit_writers(files: &[syn::File]) -> std::collections::BTreeSet<String> {
+    use syn::visit::Visit;
+    let mut fns = SyncFns::default();
+    files.iter().for_each(|f| fns.visit_file(f));
+    let mut writers = std::collections::BTreeSet::<String>::new();
+    loop {
+        let writes = |c: &AuditCalls| c.writes || !c.callees.is_disjoint(&writers);
+        let silent: std::collections::BTreeSet<&String> =
+            fns.0.iter().filter(|(_, c)| !writes(c)).map(|(name, _)| name).collect();
+        let found: std::collections::BTreeSet<String> = fns
+            .0
+            .iter()
+            .filter(|(name, c)| writes(c) && !silent.contains(name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if found == writers {
+            return writers;
+        }
+        writers = found;
+    }
+}
+
+/// Reads one async fn in source order: `landed` once it has awaited work handed to the pool,
+/// `late` once it writes an audit line after that. Work handed over is not the fn's own.
+struct LateAuditScan<'a> {
+    file: String,
+    pool: &'a std::collections::BTreeSet<String>,
+    writers: &'a std::collections::BTreeSet<String>,
+    landed: bool,
+    late: bool,
+    out: Vec<String>,
+}
+
+impl LateAuditScan<'_> {
+    fn enter(&mut self, sig: &syn::Signature, walk: impl FnOnce(&mut Self)) {
+        let outer = (std::mem::take(&mut self.landed), std::mem::take(&mut self.late));
+        walk(self);
+        if sig.asyncness.is_some() && self.late {
+            self.out.push(format!("{} :: {}", self.file, sig.ident));
+        }
+        (self.landed, self.late) = outer;
+    }
+    fn hands_over(&self, e: &syn::Expr) -> bool {
+        use syn::visit::Visit;
+        let mut calls = AuditCalls::default();
+        calls.visit_expr(e);
+        !calls.callees.is_disjoint(self.pool)
+    }
+    /// Arms of one branch point each start from where it began; one that leaves the function
+    /// says nothing about the code after it.
+    fn branches<'ast>(&mut self, arms: impl IntoIterator<Item = &'ast syn::Expr>) {
+        use syn::visit::Visit;
+        let before = self.landed;
+        let mut after = false;
+        for arm in arms {
+            self.landed = before;
+            self.visit_expr(arm);
+            after |= self.landed && !leaves(arm);
+        }
+        self.landed = after;
+    }
+    fn audited(&mut self) {
+        self.late |= self.landed;
+    }
+    fn args<'ast>(&mut self, callee: &str, args: impl IntoIterator<Item = &'ast syn::Expr>) {
+        use syn::visit::Visit;
+        let pooled = self.pool.contains(callee);
+        for arg in args {
+            if !(pooled && matches!(arg, syn::Expr::Closure(_) | syn::Expr::Async(_) | syn::Expr::Block(_))) {
+                self.visit_expr(arg);
+            }
+        }
+    }
+}
+
+fn leaves(e: &syn::Expr) -> bool {
+    match e {
+        syn::Expr::Return(_) => true,
+        syn::Expr::Block(b) => leaves_block(&b.block),
+        _ => false,
+    }
+}
+
+fn leaves_block(b: &syn::Block) -> bool {
+    matches!(b.stmts.last(), Some(syn::Stmt::Expr(e, _)) if leaves(e))
+}
+
+impl<'ast> syn::visit::Visit<'ast> for LateAuditScan<'_> {
+    fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+        if !is_test_item(&m.attrs) {
+            syn::visit::visit_item_mod(self, m);
+        }
+    }
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        if !is_test_item(&f.attrs) {
+            self.enter(&f.sig, |s| syn::visit::visit_item_fn(s, f));
+        }
+    }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        if !is_test_item(&f.attrs) {
+            self.enter(&f.sig, |s| syn::visit::visit_impl_item_fn(s, f));
+        }
+    }
+    fn visit_expr_await(&mut self, a: &'ast syn::ExprAwait) {
+        syn::visit::visit_expr_await(self, a);
+        self.landed |= self.hands_over(&a.base);
+    }
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.visit_expr(&i.cond);
+        let before = self.landed;
+        self.visit_block(&i.then_branch);
+        let then = self.landed && !leaves_block(&i.then_branch);
+        self.landed = before;
+        if let Some((_, other)) = &i.else_branch {
+            self.branches([&**other]);
+        }
+        self.landed |= then;
+    }
+    fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+        self.visit_expr(&m.expr);
+        self.branches(m.arms.iter().map(|arm| &*arm.body));
+    }
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        self.visit_expr(&c.func);
+        let callee = match &*c.func {
+            syn::Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default(),
+            _ => String::new(),
+        };
+        self.args(&callee, &c.args);
+        if self.writers.contains(&callee) {
+            self.audited();
+        }
+    }
+    fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+        self.visit_expr(&c.receiver);
+        let callee = c.method.to_string();
+        self.args(&callee, &c.args);
+        if writes_audit(c) || self.writers.contains(&callee) {
+            self.audited();
+        }
+    }
+    fn visit_macro(&mut self, m: &'ast syn::Macro) {
+        macro_exprs(m).iter().for_each(|e| self.visit_expr(e));
+    }
+}
+
+/// `file :: fn` for every non-test `async fn` that awaits work on the blocking pool (or in its own
+/// task) and writes an audit line only afterwards.
+fn late_audit_violations(sources: &[(String, String)]) -> Vec<String> {
+    use syn::visit::Visit;
+    let files: Vec<syn::File> = sources
+        .iter()
+        .map(|(path, text)| syn::parse_file(text).unwrap_or_else(|e| panic!("{path} does not parse as Rust: {e}")))
+        .collect();
+    let (pool, writers) = (pool_wrappers(&files), audit_writers(&files));
+    let mut found = Vec::new();
+    for ((path, _), file) in sources.iter().zip(&files) {
+        let mut scan = LateAuditScan {
+            file: path.clone(),
+            pool: &pool,
+            writers: &writers,
+            landed: false,
+            late: false,
+            out: Vec::new(),
+        };
+        scan.visit_file(file);
+        found.extend(scan.out);
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn the_late_audit_scan_reads_what_it_claims_to() {
+    let flagged = |text: &str| late_audit_violations(&[("x.rs".to_string(), text.to_string())]);
+    let late = ["x.rs :: a"];
+    // The shape #1456 fixed: the save lands with nobody left to write its line.
+    assert_eq!(
+        flagged("async fn a() { off_worker(move || save()).await; s.audit.log(e); }"),
+        late
+    );
+    assert!(flagged("async fn a() { off_worker(move || { save(); s.audit.log(e); }).await; }").is_empty());
+    assert!(flagged("async fn a() { s.audit.log(e); off_worker(move || save()).await; }").is_empty());
+    // Other waits, and an audit line in a task of its own, are not this bug.
+    assert!(flagged("async fn a() { sleep(d).await; s.audit.log(e); }").is_empty());
+    assert!(
+        flagged("async fn a() { spawn(async move { off_worker(|| save()).await; s.audit.log(e); }).await; }")
+            .is_empty()
+    );
+    // Through a helper that writes the line, and one that hands its closure to the pool.
+    assert_eq!(
+        flagged(
+            "fn note(s: &S) { s.audit.log(e); } fn noted(s: &S) { note(s); } \
+             async fn commit(work: impl FnOnce()) { off_worker(move || work()).await; } \
+             async fn a() { commit(|| save()).await; noted(&s); }"
+        ),
+        late
+    );
+    // In a match on the result, a `select!` arm, or a closure that runs right here.
+    assert_eq!(
+        flagged(
+            "async fn a() { match web_blocking(|| save()).await { Ok(_) => s.audit.log(e), _ => {} } } \
+                 async fn web_blocking(w: impl FnOnce()) { spawn_blocking(w).await }"
+        ),
+        late
+    );
+    assert_eq!(
+        flagged("async fn a() { tokio::select! { r = off_worker(|| save()) => {} } off_worker(|| save()).await; s.audit.log(e); }"),
+        late
+    );
+    assert_eq!(
+        flagged("async fn a() { off_worker(|| save()).await.map(|_| s.audit.log(e)); }"),
+        late
+    );
+    // Only the path that waited counts: not the other arm, nor one that has returned.
+    assert!(flagged("async fn a() { if x { off_worker(|| save()).await; } else { s.audit.log(e); } }").is_empty());
+    assert!(flagged("async fn a() { if x { off_worker(|| save()).await; return; } s.audit.log(e); }").is_empty());
+    assert_eq!(
+        flagged("async fn a() { if x { off_worker(|| save()).await; } s.audit.log(e); }"),
+        late
+    );
+    // Test code is skipped.
+    assert!(flagged("#[cfg(test)] mod t { async fn a() { off_worker(|| save()).await; s.audit.log(e); } }").is_empty());
+}
+
+/// Async functions that wait for the blocking pool and then audit, each read and found to leave
+/// no saved change without its line. Add a row only for such a function; a save belongs in one
+/// closure with its audit line. The test fails on a row that no longer matches.
+const LATE_AUDIT_BASELINE: &[&str] = &[
+    // Waits for the URL policy; the lines record the question and its answer.
+    "src/server/chat_web.rs :: confirm_provenance",
+    // Refusals, in-memory grants and what a turn read.
+    "src/server/chat_web.rs :: run_inner",
+    // Read-only gateway: key checks and fact reads.
+    "src/server/mcp_server.rs :: call_tool",
+    "src/server/mcp_server.rs :: guard",
+    "src/server/mcp_server.rs :: list_tools",
+    // Waits for the URL policy; the verdict and its line follow with no wait between them.
+    "src/server/routes/browser.rs :: job_approve",
+    // A refusal: no task was started.
+    "src/server/routes/browser.rs :: prepare",
+    // Refusals, and what a turn put in its prompt.
+    "src/server/routes/core.rs :: chat_inner",
+    // Waits for a session read; staging and its line follow with no wait between them.
+    "src/server/routes/diag.rs :: inject",
+    // A log read.
+    "src/server/routes/diag.rs :: read",
+    // A background worker no request can drop.
+    "src/server/structured_memory_auto.rs :: worker_loop",
+    // Only when the capture panicked; each stored one is audited in its closure.
+    "src/server/web_capture.rs :: delivered",
+    // A provider pause and its line start together, with no wait between them.
+    "src/server/web_google.rs :: google_hop",
+];
+
+/// A client that disconnects drops its handler at an `.await`, while work already handed to the
+/// blocking pool still lands. An audit line written after the wait is then lost (#1456).
+#[test]
+fn a_saved_change_is_audited_where_it_is_saved() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources: Vec<_> = read_tree_raw(&root.join("src/server"))
+        .into_iter()
+        .map(|(path, text)| {
+            let relative = Path::new(&path).strip_prefix(root).unwrap().display().to_string();
+            (relative.replace('\\', "/"), text)
+        })
+        .collect();
+    let found = late_audit_violations(&sources);
+    let new: Vec<_> = found
+        .iter()
+        .filter(|f| !LATE_AUDIT_BASELINE.contains(&f.as_str()))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "these async fns await blocking-pool work and only then write an audit line: {new:#?}. A client that \
+         disconnects drops the line but not the save. Log inside the closure that saves, as \
+         `routes::panels::commit_setting` does."
+    );
+    let stale: Vec<_> = LATE_AUDIT_BASELINE
+        .iter()
+        .filter(|b| !found.iter().any(|f| f == *b))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "fixed or renamed, so delete them from LATE_AUDIT_BASELINE: {stale:#?}"
     );
 }
 

@@ -202,6 +202,23 @@ pub(crate) fn refuse_sensitive_read_paths(ctx: &AgenticCtx, read_paths: &[String
     Ok(())
 }
 
+/// `read_paths`, then every created path they do not already select. Declared
+/// and requested selectors keep their order, window and share of the budget.
+fn with_created_paths(read_paths: &[String], created: &[String]) -> Vec<String> {
+    let mut selectors = read_paths.to_vec();
+    selectors.extend(
+        created
+            .iter()
+            .filter(|path| {
+                !read_paths
+                    .iter()
+                    .any(|s| canonical_repo_path(selector_path_part(s)).as_deref() == Some(path.as_str()))
+            })
+            .cloned(),
+    );
+    selectors
+}
+
 /// Honor a planner READ selector for a **local** proposer only. Cloud
 /// proposers refuse every model-requested read (operator `--read-file`
 /// selectors are not passed through this function). A later request for the
@@ -639,6 +656,9 @@ pub fn run_real_repo_loop(
     let mut feedback = String::new();
     let mut rejection_history: Vec<String> = Vec::new();
     let mut read_paths: Vec<String> = p.read_paths.to_vec();
+    // Files this run created. A later iteration has to be shown them again to
+    // correct them; every other file it may edit was already shown to it.
+    let mut created_paths: Vec<String> = Vec::new();
     let mut iterations: Vec<RealRepoLoopIteration> = Vec::new();
     for step in 1..=p.max_iterations {
         // A later iteration follows a model call and checks: reload policy
@@ -650,7 +670,7 @@ pub fn run_real_repo_loop(
             .context
             .filter(|c| !c.is_empty())
             .map(|c| format!("{UNTRUSTED_OPEN}\n{}\n{UNTRUSTED_CLOSE}", defuse_fence(c)));
-        let mut read_context = super::edits::collect(tools, &read_paths);
+        let mut read_context = super::edits::collect(tools, &with_created_paths(&read_paths, &created_paths));
         let retrieval = if ctx.acfg.deepagent.retrieval.enabled && !client.is_cloud() {
             let trace = super::repo_retrieval::retrieve(ctx, tools, p.instruction, step, &mut read_context)?;
             ctx.audit
@@ -772,7 +792,16 @@ pub fn run_real_repo_loop(
 
         if !write_failed && !has_critical && out_of_scope.is_empty() && !write_budget_exceeded {
             match tools.apply_proposal(&proposal, p.protected_write_paths, p.reason, p.confirm) {
-                Ok(paths) => written = paths,
+                Ok(paths) => {
+                    // Planner-authored text only: no undeclared file reaches a cloud planner.
+                    for path in &paths {
+                        let created = proposal.originals.get(path).is_some_and(Option::is_none);
+                        if created && !denied_read_basename(path, denied_read_basenames) {
+                            created_paths.push(path.clone());
+                        }
+                    }
+                    written = paths;
+                }
                 Err(error) => {
                     if is_proposal_rollback_quarantine(&error) || is_policy_refusal(&error) {
                         return Err(error);

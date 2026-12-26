@@ -222,9 +222,11 @@ pub async fn web_status(
 /// toggles cannot save out of order or lose one another's change; the settings
 /// lock is held only to copy and to publish, never across the fsync'd write, so
 /// readers (`current_model`, the web switch) never wait for a save. The write
-/// runs off the async workers.
+/// runs off the async workers, and `event` is audited with it: a client that
+/// disconnects drops the handler, not the save.
 pub(crate) async fn commit_setting(
     state: &Arc<AppState>,
+    event: Value,
     change: impl FnOnce(&mut crate::common::home::HarnessSettings) + Send + 'static,
 ) -> ApiResult<crate::common::home::HarnessSettings> {
     let state = state.clone();
@@ -236,6 +238,7 @@ pub(crate) async fn commit_setting(
             .save(&state.home)
             .map_err(|e| ApiError::from_err(StatusCode::BAD_GATEWAY, &e))?;
         *state.settings.lock().unwrap_or_else(|p| p.into_inner()) = snapshot.clone();
+        state.audit.log(event);
         Ok(snapshot)
     })
     .await
@@ -247,10 +250,8 @@ pub async fn web_toggle(
     ValidJson(req): ValidJson<ToggleRequest>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
-    let snapshot = commit_setting(&state, move |s| s.web_enabled = req.enabled).await?;
-    state
-        .audit
-        .log(json!({"event": "web.enabled_set", "owner": owner, "enabled": snapshot.web_enabled}));
+    let event = json!({"event": "web.enabled_set", "owner": owner, "enabled": req.enabled});
+    let snapshot = commit_setting(&state, event, move |s| s.web_enabled = req.enabled).await?;
     let (web, enabled) = (state.web_snapshot(), snapshot.web_enabled);
     super::structured_memory::off_worker(move || web.status(enabled, &owner))
         .await
@@ -258,18 +259,34 @@ pub async fn web_toggle(
         .map_err(|e| web_err(&e))
 }
 
-/// Who changed the shared URL policy, how, and by how many rules. Counts only:
-/// the patterns stay in the policy file.
+/// Change the shared URL policy, audit `event` once the change is saved, and
+/// answer with the new policy. One closure does all three: a client that
+/// disconnects drops the handler, not the change.
 ///
 /// Counted, not fail-closed: a refused change must not add a policy line, and
 /// this handler cannot roll the policy file back in one step. A dropped line
 /// is in `audit_gap`.
-fn audit_web_rules(state: &AppState, owner: &str, action: &str, rules: usize, changed: bool) {
-    if changed {
-        state
-            .audit
-            .log(json!({"event": "web.policy_rules", "owner": owner, "action": action, "rules": rules}));
-    }
+async fn change_policy(
+    state: &Arc<AppState>,
+    owner: String,
+    event: Value,
+    change: impl FnOnce(&crate::server::web_search::WebTool, bool) -> crate::common::errors::Result<Value> + Send + 'static,
+) -> ApiResult<Json<Value>> {
+    let recorder = state.clone();
+    web_blocking(state, move |web, enabled| {
+        change(web, enabled)?;
+        recorder.audit.log(event);
+        web.status(enabled, &owner)
+    })
+    .await
+    .map(Json)
+    .map_err(|e| web_err(&e))
+}
+
+/// Who changed the shared URL rules, how, and how many. Counts only: the
+/// patterns stay in the policy file.
+fn rules_event(owner: &str, action: &str, rules: usize) -> Value {
+    json!({"event": "web.policy_rules", "owner": owner, "action": action, "rules": rules})
 }
 
 pub async fn web_allow(
@@ -279,17 +296,11 @@ pub async fn web_allow(
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
     let patterns = req.patterns();
-    let (rules, status_owner) = (patterns.len(), owner.clone());
-    let (changed, status) = web_blocking(&state, move |web, enabled| {
-        let changed = web.allow_rules(&patterns, &req.group, &req.seeds, enabled);
-        (
-            changed.is_ok(),
-            changed.and_then(|_| web.status(enabled, &status_owner)),
-        )
+    let event = rules_event(&owner, "allow", patterns.len());
+    change_policy(&state, owner, event, move |web, enabled| {
+        web.allow_rules(&patterns, &req.group, &req.seeds, enabled)
     })
-    .await;
-    audit_web_rules(&state, &owner, "allow", rules, changed);
-    status.map(Json).map_err(|e| web_err(&e))
+    .await
 }
 
 pub async fn web_deny(
@@ -298,17 +309,8 @@ pub async fn web_deny(
     ValidJson(req): ValidJson<WebUrlRequest>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
-    let status_owner = owner.clone();
-    let (changed, status) = web_blocking(&state, move |web, enabled| {
-        let changed = web.deny(&req.url, enabled);
-        (
-            changed.is_ok(),
-            changed.and_then(|_| web.status(enabled, &status_owner)),
-        )
-    })
-    .await;
-    audit_web_rules(&state, &owner, "deny", 1, changed);
-    status.map(Json).map_err(|e| web_err(&e))
+    let event = rules_event(&owner, "deny", 1);
+    change_policy(&state, owner, event, move |web, enabled| web.deny(&req.url, enabled)).await
 }
 
 pub async fn web_mode(
@@ -317,23 +319,11 @@ pub async fn web_mode(
     ValidJson(req): ValidJson<WebModeRequest>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
-    let status_owner = owner.clone();
-    let (mode, confirm) = (req.mode, req.confirm);
-    let result = web_blocking(&state, move |web, enabled| {
-        web.set_mode(mode, confirm, enabled)
-            .and_then(|_| web.status(enabled, &status_owner))
+    let event = json!({"event": "web.policy_mode", "owner": owner, "mode": req.mode, "confirmed": req.confirm});
+    change_policy(&state, owner, event, move |web, enabled| {
+        web.set_mode(req.mode, req.confirm, enabled)
     })
     .await
-    .map(Json)
-    .map_err(|e| web_err(&e));
-    if result.is_ok() {
-        // Counted for the same reason as `audit_web_rules`: the change is
-        // already saved, and a refused attempt must not grow this event.
-        state
-            .audit
-            .log(json!({"event": "web.policy_mode", "owner": owner, "mode": req.mode, "confirmed": req.confirm}));
-    }
-    result
 }
 
 pub async fn web_block(
@@ -342,17 +332,11 @@ pub async fn web_block(
     ValidJson(req): ValidJson<WebBlockRequest>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
-    let (rules, status_owner) = (req.urls.len(), owner.clone());
-    let (changed, status) = web_blocking(&state, move |web, enabled| {
-        let changed = web.block_rules(&req.urls, enabled);
-        (
-            changed.is_ok(),
-            changed.and_then(|_| web.status(enabled, &status_owner)),
-        )
+    let event = rules_event(&owner, "block", req.urls.len());
+    change_policy(&state, owner, event, move |web, enabled| {
+        web.block_rules(&req.urls, enabled)
     })
-    .await;
-    audit_web_rules(&state, &owner, "block", rules, changed);
-    status.map(Json).map_err(|e| web_err(&e))
+    .await
 }
 
 pub async fn web_unblock(
@@ -361,17 +345,8 @@ pub async fn web_unblock(
     ValidJson(req): ValidJson<WebUrlRequest>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
-    let status_owner = owner.clone();
-    let (changed, status) = web_blocking(&state, move |web, enabled| {
-        let changed = web.unblock(&req.url, enabled);
-        (
-            changed.is_ok(),
-            changed.and_then(|_| web.status(enabled, &status_owner)),
-        )
-    })
-    .await;
-    audit_web_rules(&state, &owner, "unblock", 1, changed);
-    status.map(Json).map_err(|e| web_err(&e))
+    let event = rules_event(&owner, "unblock", 1);
+    change_policy(&state, owner, event, move |web, enabled| web.unblock(&req.url, enabled)).await
 }
 
 pub async fn web_fetch(
@@ -668,10 +643,8 @@ pub async fn memory_toggle(
     ValidJson(req): ValidJson<ToggleRequest>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
-    let snapshot = commit_setting(&state, move |s| s.memory_enabled = req.enabled).await?;
-    state
-        .audit
-        .log(json!({"event": "memory.enabled_set", "owner": owner, "enabled": snapshot.memory_enabled}));
+    let event = json!({"event": "memory.enabled_set", "owner": owner, "enabled": req.enabled});
+    commit_setting(&state, event, move |s| s.memory_enabled = req.enabled).await?;
     super::structured_memory::off_worker(move || memory_payload(&state).map(Json)).await
 }
 
@@ -918,7 +891,7 @@ mod tests {
         let save = tokio::spawn({
             let state = state.clone();
             async move {
-                commit_setting(&state, move |s| {
+                commit_setting(&state, json!({"event": "fixture"}), move |s| {
                     entered.send(()).unwrap();
                     held.recv().unwrap();
                     s.web_enabled = !s.web_enabled;
@@ -962,7 +935,7 @@ mod tests {
             for field in 0..2 {
                 let state = state.clone();
                 writers.push(tokio::spawn(async move {
-                    commit_setting(&state, move |s| match field {
+                    commit_setting(&state, json!({"event": "fixture"}), move |s| match field {
                         0 => s.web_enabled = !s.web_enabled,
                         _ => s.memory_enabled = !s.memory_enabled,
                     })
