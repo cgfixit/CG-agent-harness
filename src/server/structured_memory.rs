@@ -37,6 +37,21 @@ pub const SUMMARIZER_VERSION: &str = "consolidator-v2";
 /// Every completion-suggestion `summarizer_version` starts with this.
 pub const SUGGESTION_VERSION_PREFIX: &str = "completion-suggestions-";
 
+/// SQL: episode `e` is in no failed or cancelled batch that still waits for its
+/// owner's retry. A later finished batch settles it. `?2` is the summarizer version.
+const NO_RETRY_DUE: &str = "NOT EXISTS (
+  SELECT 1 FROM consolidation_runs r
+  WHERE r.owner_id=e.owner_id AND r.summarizer_version=?2
+    AND r.state IN ('failed','cancelled')
+    AND COALESCE(r.error_class,'') <> 'owner_retired'
+    AND instr(r.episode_ids, e.public_id) > 0
+    AND NOT EXISTS (
+      SELECT 1 FROM consolidation_runs d
+      WHERE d.owner_id=r.owner_id AND d.summarizer_version=?2 AND d.state='done'
+        AND d.created_ts >= r.created_ts AND instr(d.episode_ids, e.public_id) > 0
+    )
+)";
+
 /// Completion-suggestion runs share the run table but never own an episode's
 /// `consolidation_state`: only consolidation runs move it (pending, done, none),
 /// and a changed human summary reopens a pending or done episode.
@@ -2069,7 +2084,7 @@ impl StructuredMemoryStore {
         let conn = self.lock();
         let now = crate::common::now_ts();
         let owners: Vec<String> = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT e.owner_id FROM episodes e
                  WHERE e.consolidation_state IN ('none','pending')
                    AND e.semantic_summary IS NOT NULL AND length(trim(e.semantic_summary)) >= 1
@@ -2078,16 +2093,10 @@ impl StructuredMemoryStore {
                      SELECT 1 FROM consolidation_runs r
                      WHERE r.owner_id=e.owner_id AND r.state='running'
                    )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM consolidation_runs r
-                     WHERE r.owner_id=e.owner_id AND r.summarizer_version=?2
-                       AND r.state IN ('failed','cancelled')
-                       AND COALESCE(r.error_class,'') <> 'owner_retired'
-                       AND instr(r.episode_ids, e.public_id) > 0
-                   )
+                   AND {NO_RETRY_DUE}
                  GROUP BY e.owner_id
-                 ORDER BY e.owner_id",
-            )
+                 ORDER BY e.owner_id"
+            ))
             .map_err(sql)?
             .query_map(params![now, SUMMARIZER_VERSION], |r| r.get(0))
             .map_err(sql)?
@@ -2097,29 +2106,23 @@ impl StructuredMemoryStore {
             return Ok(None);
         };
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT e.public_id FROM episodes e
-                 WHERE e.owner_id=?1 AND e.consolidation_state IN ('none','pending')
+                 WHERE e.owner_id=?3 AND e.consolidation_state IN ('none','pending')
                    AND e.semantic_summary IS NOT NULL AND length(trim(e.semantic_summary)) >= 1
-                   AND e.expires_ts > ?3
-                   AND NOT EXISTS (
-                     SELECT 1 FROM consolidation_runs r
-                     WHERE r.owner_id=e.owner_id AND r.summarizer_version=?4
-                       AND r.state IN ('failed','cancelled')
-                       AND COALESCE(r.error_class,'') <> 'owner_retired'
-                       AND instr(r.episode_ids, e.public_id) > 0
-                   )
+                   AND e.expires_ts > ?1
+                   AND {NO_RETRY_DUE}
                  ORDER BY e.created_ts ASC, e.public_id ASC
-                 LIMIT ?2",
-            )
+                 LIMIT ?4"
+            ))
             .map_err(sql)?;
         let ids = stmt
             .query_map(
                 params![
-                    owner,
-                    self.limits.max_consolidation_episodes as i64,
                     now,
-                    SUMMARIZER_VERSION
+                    SUMMARIZER_VERSION,
+                    owner,
+                    self.limits.max_consolidation_episodes as i64
                 ],
                 |r| r.get(0),
             )
@@ -5014,6 +5017,27 @@ mod tests {
         assert!(
             store.next_auto_consolidation_batch().unwrap().is_none(),
             "no replay loop"
+        );
+
+        // Changed while its batch runs, and that batch fails: a manual retry is
+        // due, and once it is done a later change is picked up again.
+        summarize(&episode.id, "Prefers metric spoons.");
+        let failed = store
+            .begin_consolidation_run("user_alice", ids, SUMMARIZER_VERSION)
+            .unwrap();
+        summarize(&episode.id, "Prefers metric cups.");
+        store
+            .fail_consolidation_run("user_alice", &failed.id, "timeout")
+            .unwrap();
+        assert!(
+            store.next_auto_consolidation_batch().unwrap().is_none(),
+            "a failure waits for its owner"
+        );
+        finish(ids, SUMMARIZER_VERSION);
+        summarize(&episode.id, "Prefers metric scales.");
+        assert_eq!(
+            store.next_auto_consolidation_batch().unwrap(),
+            Some(("user_alice".to_string(), vec![episode.id.clone()]))
         );
 
         // Every receipt is still listed, completion suggestions included.

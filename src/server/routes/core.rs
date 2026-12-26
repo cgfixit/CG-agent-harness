@@ -2288,7 +2288,7 @@ pub(crate) async fn chat_inner(
                 )
                 .map(|(updated, web_turn, owner_live)| {
                     if let Some(sha256) = &carried_diag {
-                        state.diag.consume(&owner, sha256);
+                        state.diag.consume(&owner, &session_id, sha256);
                     }
                     if let Some(reason) = compaction_skipped {
                         state.audit.log(json!({"event": "chat_compaction_skipped", "session_id": session_id, "reason": reason}));

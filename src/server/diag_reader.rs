@@ -862,10 +862,13 @@ impl DiagState {
     }
 
     /// Remove the staged excerpt a stored local turn carried. An excerpt staged
-    /// while that turn ran stays for the next one.
-    pub fn consume(&self, owner: &str, sha256: &str) {
+    /// while that turn ran, or for another session, stays for its own turn.
+    pub fn consume(&self, owner: &str, session_id: &str, sha256: &str) {
         let mut staged = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-        if staged.get(owner).is_some_and(|s| s.sha256 == sha256) {
+        if staged
+            .get(owner)
+            .is_some_and(|s| s.session_id == session_id && s.sha256 == sha256)
+        {
             staged.remove(owner);
         }
     }
@@ -932,10 +935,11 @@ mod tests {
         let sent = state.for_turn("owner", "s1", Surface::LocalChat).unwrap().unwrap();
         let retry = state.for_turn("owner", "s1", Surface::LocalChat).unwrap().unwrap();
         assert_eq!(sent.sha256, retry.sha256, "a turn that was not stored leaves it staged");
-        state.consume("other", &sent.sha256);
-        state.consume("owner", "the digest of an excerpt staged earlier");
+        state.consume("other", "s1", &sent.sha256);
+        state.consume("owner", "s1", "the digest of an excerpt staged earlier");
+        state.consume("owner", "s2", &sent.sha256);
         assert!(state.staged("owner").is_some());
-        state.consume("owner", &sent.sha256);
+        state.consume("owner", "s1", &sent.sha256);
         assert!(
             state.for_turn("owner", "s1", Surface::LocalChat).unwrap().is_none(),
             "consumed"
