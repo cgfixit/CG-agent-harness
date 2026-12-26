@@ -1019,8 +1019,9 @@ try {
  const arrived={id:'proposal_polled',revision:'revision_polled',action:'add',category:'insight',content:'New proposal arrived after generation.',source_episode_ids:['episode_polled'],status:'pending'};
  memoryProposals.push(arrived);
  automaticSuggestions={...automaticSuggestions,queued:0};
- suggestionRun={id:'run_polled',created_ts:1,episode_ids:['episode_polled'],model_id:'fixture-local-b',summarizer_version:'completion-suggestions-v1',state:'done',proposal_ids:['proposal_polled'],proposal_count:1,candidate_count:1,rejected_count:0};
+ suggestionRun={id:'run_polled',created_ts:1,episode_ids:['episode_polled'],model_id:'fixture-local-b',summarizer_version:'completion-suggestions-v2',state:'done',proposal_ids:['proposal_polled'],proposal_count:1,candidate_count:1,rejected_count:0};
  await until('document.querySelectorAll("#pane-memory form").length === 3 && document.getElementById("pane-memory").textContent.includes("fixture-local-b")');
+ assert.ok(await evaluate('document.querySelector("#pane-memory .memory-outcomes").textContent.includes("Completion suggestion")'),'the current completion version stays distinct from summary consolidation');
  assert.equal(await evaluate('document.querySelector("#pane-memory form input")===keptMemoryInput && keptMemoryInput.value==="Review still being written" && document.activeElement===keptMemoryInput'),true,'automatic arrival preserves the actual input, typed reason and focus');
  assert.equal(await evaluate('document.querySelector("#pane-memory form details").open && keptFactDetail.isConnected && keptFactDetail.open'),true,'unchanged proposal and saved-fact details stay expanded across polling');
  await evaluate('clearTimeout(memoryRefreshTimer)');await until('!memoryRefreshBusy');await evaluate('clearTimeout(memoryRefreshTimer)');
@@ -1064,6 +1065,7 @@ try {
  suggestionRun={id:'run_empty',created_ts:1,episode_ids:['episode_labeled_latest'],model_id:'fixture-local-b',proposal_ids:[],summarizer_version:'completion-suggestions-v1',state:'done',proposal_count:0,candidate_count:0,rejected_count:0};
  await evaluate('refreshMemoryProposals()');
  assert.equal(await evaluate('document.querySelectorAll("#pane-memory form").length'),0,'one refresh removes every adjacent decided proposal');
+ assert.ok(await evaluate('document.querySelector("#pane-memory .memory-outcomes").textContent.includes("Completion suggestion")'),'earlier completion receipts remain readable');
  assert.ok(await evaluate('document.getElementById("pane-memory").textContent.includes("No lasting details found")'));
  suggestionRun={...suggestionRun,state:'failed',error_class:'STRUCTURED_MEMORY_SCHEMA'};
  await evaluate('refreshMemoryProposals()');
