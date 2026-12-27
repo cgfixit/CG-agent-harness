@@ -520,9 +520,9 @@ pub async fn preview(
     let chat_web_mode = if !chat_policy.web {
         crate::server::sessions::GoalWebMode::Off
     } else {
-        session
-            .as_ref()
-            .map_or(settings.web_enabled.into(), |s| s.chat_web_mode(settings.web_enabled))
+        // As chat decides it: a model that takes no tools gets no web prompt.
+        let web = settings.web_enabled && !state.chat_tools_unsupported(&state.current_model());
+        session.as_ref().map_or(web.into(), |s| s.chat_web_mode(web))
     };
     // A restricted policy gets the manual but not live state (home path, soul
     // state).

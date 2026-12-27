@@ -258,7 +258,6 @@ pub async fn upload_attachments(
     user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     req: axum::extract::Request,
 ) -> ApiResult<Json<Value>> {
-    let account = user.as_ref().map(|u| u.0.clone());
     let owner = super::auth::context_owner(user);
     // Take the buffering permit before a single body byte is read: with the
     // route rate limit alone, one client could hold dozens of maximum-size
@@ -323,14 +322,11 @@ pub async fn upload_attachments(
     let blobs = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let files = attachments::parse_multipart(&bytes, &boundary)?;
-        // Re-check the account under the store lock: a deletion that
-        // completed while this body was in flight must not gain an orphaned
-        // blob.
-        let owner_live = || match (state.auth.as_ref(), account.as_ref()) {
-            (Some(manager), Some(account)) => manager
-                .get_user(&account.username)
-                .is_some_and(|current| current.user_id == account.user_id && !current.disabled),
-            _ => true,
+        // Re-check the account under the store lock: one deleted, disabled or
+        // demoted while this body was in flight must not gain a blob.
+        let owner_live = || match state.auth.as_ref() {
+            Some(manager) => manager.owner_permits(&owner, crate::common::authz::Capability::ChatAttachments),
+            None => owner == "local",
         };
         let stored = state.attachments.store_guarded(&owner, &files, &owner_live);
         if let Ok(blobs) = &stored {
@@ -1374,19 +1370,18 @@ pub(crate) async fn chat_inner(
     let spend_source = if req.loop_turn { "loop" } else { "chat" };
     // Cancellation can drop inference or post-response work; retain completed usage.
     let local_usage = std::sync::Mutex::new(crate::server::chat_web::UsageSnapshot::default());
+    // Awaited after the select below; a dropped request leaves it running.
+    let failed_row = std::sync::Mutex::new(None);
     let record_local_failure = |tokens, billed_model: &str| {
-        crate::llm::spend::record(
-            &state.audit,
-            &state.spend_file,
-            crate::llm::spend::SpendEvent {
-                provider: "local",
-                model: billed_model,
-                served_model: None,
-                source: spend_source,
-                tokens,
-                outcome: Some("failed_after_billing"),
-            },
-        );
+        let event = crate::llm::spend::SpendEvent {
+            provider: "local",
+            model: billed_model,
+            served_model: None,
+            source: spend_source,
+            tokens,
+            outcome: Some("failed_after_billing"),
+        };
+        *failed_row.lock().unwrap() = Some(spawn_spend_row(&state, event));
     };
     let _pending_spend = PendingLocalSpend {
         usage: &local_usage,
@@ -2175,24 +2170,22 @@ pub(crate) async fn chat_inner(
     };
     // The cancellable window read finished. Consume only the pending row:
     // later cancellation still needs the known subtotal for loop budgets.
-    // The sink waits on the ledger's file lease, so it runs on the blocking
-    // pool. It is started here but awaited only after the exchange write: an
+    // It is started here but awaited only after the exchange write: an
     // await between them would let a dropped request record its spend and
     // release the gate without ever storing the exchange. Both are handed to
     // the blocking pool in this one poll, and the row is still written before
     // the reply returns.
     let spend = (!cloud_selected).then(|| {
         let tokens = local_usage.lock().unwrap().pending.take().expect("completed local usage");
-        let row = crate::llm::spend::row_from_event(&crate::llm::spend::SpendEvent {
+        let event = crate::llm::spend::SpendEvent {
             provider: "local",
             model: &reply.model,
             served_model: None,
             source: spend_source,
             tokens,
             outcome: None,
-        });
-        let ledger = state.clone();
-        tokio::task::spawn_blocking(move || ledger.audit.append_spend(&ledger.spend_file, &row))
+        };
+        spawn_spend_row(&state, event)
     });
     // Counts only, never bodies: the audit and the response say what this
     // turn's compaction kept, summarized and repaired.
@@ -2438,6 +2431,11 @@ pub(crate) async fn chat_inner(
     })))
         } => result,
     };
+    // A failed turn's row is on disk before its error is answered.
+    let failed_write = failed_row.lock().unwrap().take();
+    if let Some(write) = failed_write {
+        let _ = write.await;
+    }
     result.map_err(|mut error: ApiError| {
         // Loop limits use known subtotals even when the complete usage is unknown.
         error.details["known_completion_tokens"] =
@@ -2494,6 +2492,14 @@ async fn loaded_window(state: &AppState, model: &str) -> Option<u64> {
         .live_window(model)
         .await
         .or_else(|| state.tuning_for(model).map(|tuning| tuning.window))
+}
+
+/// Append one spend row on the blocking pool: the sink waits on the ledger's
+/// file lease.
+fn spawn_spend_row(state: &Arc<AppState>, event: crate::llm::spend::SpendEvent<'_>) -> tokio::task::JoinHandle<()> {
+    let row = crate::llm::spend::row_from_event(&event);
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || state.audit.append_spend(&state.spend_file, &row))
 }
 
 /// A reset can drop the entire handler, bypassing its cancellation select.

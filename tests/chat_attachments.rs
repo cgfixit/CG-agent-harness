@@ -895,3 +895,36 @@ fn an_upload_stored_after_its_client_left_is_audited() {
         assert_eq!(s.audit_log().matches("chat_attachments_stored").count(), 1);
     });
 }
+
+/// The account is re-read after the body arrives: a role that lost attachments
+/// meanwhile stores nothing, as an uploaded note already behaves.
+#[tokio::test]
+async fn an_account_demoted_during_its_upload_stores_no_file() {
+    use axum::{body::Body, extract::State, http::Request, Extension};
+    use cgagentharness::server::routes::core::upload_attachments;
+
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default().with("auth.enabled", "true")).await;
+    let auth = s.state.auth.as_ref().unwrap();
+    auth.create_user("alice", &cgagentharness::common::random_hex(24), "operator")
+        .unwrap();
+    // The row the request was admitted with; the account changes after that.
+    let admitted = auth.get_user("alice").unwrap();
+    let upload = || {
+        let (content_type, body) = multipart(&[("a.md", b"one-alpha")]);
+        let request = Request::builder()
+            .header("content-type", content_type)
+            .body(Body::from(body))
+            .unwrap();
+        upload_attachments(State(s.state.clone()), Some(Extension(admitted.clone())), request)
+    };
+    auth.set_role("alice", "auditor").unwrap();
+    let refused = upload().await.expect_err("a demoted account is refused");
+    assert_eq!(
+        (refused.status.as_u16(), refused.code.as_str()),
+        (403, "ATTACHMENT_OWNER_GONE")
+    );
+    assert!(blob_files(&s.home).is_empty(), "nothing was stored");
+    auth.set_role("alice", "operator").unwrap();
+    assert!(upload().await.is_ok(), "the restored role uploads");
+}

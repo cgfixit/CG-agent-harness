@@ -123,7 +123,8 @@ impl AttachmentStore {
     /// runs its blob cleanup under the same lock after the account row is
     /// gone, so an upload that passed authentication before the deletion
     /// either commits first (and is then cleaned up) or is refused here;
-    /// it can never land an unreachable blob against the quota.
+    /// it can never land an unreachable blob against the quota. An account
+    /// disabled or demoted meanwhile is refused the same way.
     pub fn store_guarded(
         &self,
         owner: &str,
@@ -146,7 +147,7 @@ impl AttachmentStore {
         if !owner_live() {
             return Err(HarnessError::new(
                 "ATTACHMENT_OWNER_GONE",
-                "the uploading account no longer exists",
+                "the account no longer permits this upload",
             ));
         }
         let mut manifest = self.load_manifest()?;
