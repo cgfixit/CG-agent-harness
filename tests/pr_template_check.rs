@@ -522,10 +522,11 @@ fn workflow_strips_the_footer_before_the_stamp_check() {
     assert!(yml.contains(r"/^https:\/\/claude\.ai\/code\/session_[A-Za-z0-9_-]+$/"));
     assert!(shell.contains(r"^🤖 Generated with \\[Claude Code\\]\\(https://claude\\.com/claude-code\\)$"));
     assert!(shell.contains(r"^https://claude\\.ai/code/session_[A-Za-z0-9_-]+$"));
-    // The Dependabot exemption keys on the app's numeric id and GitHub-signed commits.
-    assert!(yml.contains("const DEPENDABOT_ID = 49699333;"));
-    assert!(yml.contains("c.commit?.verification?.verified === true"));
-    assert!(yml.contains("pr.head.ref.startsWith(\"dependabot/\")"));
+    // scripts/test-docs-impact.py exercises the verifier. The body check
+    // must use its result only for the exact base and head that it proved.
+    assert!(yml.contains("git show \"$BASE_SHA:scripts/verify-dependabot.py\" | python3 -I -"));
+    assert!(yml.contains("VERIFIED_DEPENDABOT_RANGE: ${{ steps.dependabot.outputs.verified_range }}"));
+    assert!(yml.contains("process.env.VERIFIED_DEPENDABOT_RANGE === `${pr.base.sha}..${pr.head.sha}`"));
     assert!(yml.contains("stay in lock-step with scripts/check-pr-template.sh"));
     assert!(yml.contains("script and this workflow enforce the same rules"));
     assert!(shell.contains("enforce the same rules, in"));
