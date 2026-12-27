@@ -1370,23 +1370,17 @@ pub(crate) async fn chat_inner(
     let spend_source = if req.loop_turn { "loop" } else { "chat" };
     // Cancellation can drop inference or post-response work; retain completed usage.
     let local_usage = std::sync::Mutex::new(crate::server::chat_web::UsageSnapshot::default());
-    // Awaited after the select below; a dropped request leaves it running.
+    // Awaited after the select below.
     let failed_row = std::sync::Mutex::new(None);
     let record_local_failure = |tokens, billed_model: &str| {
-        let event = crate::llm::spend::SpendEvent {
-            provider: "local",
-            model: billed_model,
-            served_model: None,
-            source: spend_source,
-            tokens,
-            outcome: Some("failed_after_billing"),
-        };
+        let event = failed_local_spend(spend_source, tokens, billed_model);
         *failed_row.lock().unwrap() = Some(spawn_spend_row(&state, event));
     };
     let _pending_spend = PendingLocalSpend {
+        state: &state,
         usage: &local_usage,
         model: &model,
-        record: &record_local_failure,
+        source: spend_source,
     };
     let result = tokio::select! {
         biased;
@@ -2502,19 +2496,42 @@ fn spawn_spend_row(state: &Arc<AppState>, event: crate::llm::spend::SpendEvent<'
     tokio::task::spawn_blocking(move || state.audit.append_spend(&state.spend_file, &row))
 }
 
+/// A local turn the model answered, and so billed, that then failed.
+fn failed_local_spend<'a>(
+    source: &'a str,
+    tokens: crate::llm::spend::UsageTokens,
+    model: &'a str,
+) -> crate::llm::spend::SpendEvent<'a> {
+    crate::llm::spend::SpendEvent {
+        provider: "local",
+        model,
+        served_model: None,
+        source,
+        tokens,
+        outcome: Some("failed_after_billing"),
+    }
+}
+
 /// A reset can drop the entire handler, bypassing its cancellation select.
 /// Only usage not already consumed by success/failure accounting is recorded.
+/// A drop cannot await, so it writes the row itself: nothing would wait for a
+/// queued one, and an exit could lose it.
 struct PendingLocalSpend<'a> {
+    state: &'a AppState,
     usage: &'a std::sync::Mutex<crate::server::chat_web::UsageSnapshot>,
     model: &'a str,
-    record: &'a (dyn Fn(crate::llm::spend::UsageTokens, &str) + Sync),
+    source: &'a str,
 }
 
 impl Drop for PendingLocalSpend<'_> {
     fn drop(&mut self) {
         let pending = self.usage.lock().unwrap_or_else(|p| p.into_inner()).pending.take();
         if let Some(tokens) = pending {
-            (self.record)(tokens, self.model);
+            crate::llm::spend::record(
+                &self.state.audit,
+                &self.state.spend_file,
+                failed_local_spend(self.source, tokens, self.model),
+            );
         }
     }
 }
