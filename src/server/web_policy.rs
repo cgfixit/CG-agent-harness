@@ -675,9 +675,16 @@ impl Policy {
         if self.blocks(target) {
             return false;
         }
-        if group.is_none() && self.granted.contains(target.as_str()) {
-            return true;
-        }
+        (group.is_none() && self.granted.contains(target.as_str())) || self.rules_permit(target, group)
+    }
+
+    /// Mark a listed URL only when this read needed its grant. Check the
+    /// same snapshot that admitted the read, including its blocked rules.
+    pub(super) fn read_by_search_grant(&self, target: &Url) -> bool {
+        self.granted.contains(target.as_str()) && !self.blocks(target) && !self.rules_permit(target, None)
+    }
+
+    fn rules_permit(&self, target: &Url, group: Option<&str>) -> bool {
         if self.mode == Mode::Denylist && group.is_none() {
             return true;
         }

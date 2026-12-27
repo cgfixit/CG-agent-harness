@@ -11,18 +11,54 @@ use tokio::sync::mpsc::Sender;
 /// batches. `web.total_tokens` and the turn deadline still bind first.
 pub(crate) const MAX_TOOL_CALLS: u64 = 30;
 
+/// Plain and diagnostic streams check in-memory authority. Web streams may
+/// also have to wait for a fresh policy file before each delta.
+pub enum Validation<'a> {
+    Ready(Result<()>),
+    Pending(futures_util::future::BoxFuture<'a, Result<()>>),
+}
+
+pub trait Validator: Sync {
+    fn validate(&self) -> Validation<'_>;
+}
+
+impl<F: Fn() -> Result<()> + Sync> Validator for F {
+    fn validate(&self) -> Validation<'_> {
+        Validation::Ready(self())
+    }
+}
+
+pub(crate) struct AsyncValidator<F>(pub F);
+
+impl<F, Fut> Validator for AsyncValidator<F>
+where
+    F: Fn() -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<()>> + Send,
+{
+    fn validate(&self) -> Validation<'_> {
+        Validation::Pending(Box::pin(async { (self.0)().await }))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Output<'a> {
     pub sender: &'a Sender<Value>,
-    pub validate: &'a (dyn Fn() -> Result<()> + Sync),
+    pub validate: &'a dyn Validator,
 }
 impl Output<'_> {
     async fn text(self, text: &str) -> Result<()> {
-        (self.validate)()?;
-        self.sender
-            .send(json!({"type":"delta","text":text}))
-            .await
-            .map_err(|_| invalid("chat stream disconnected"))
+        // No wait for channel capacity may separate permission from delivery.
+        let disconnected = || invalid("chat stream disconnected");
+        let permit = self.sender.reserve().await.map_err(|_| disconnected())?;
+        match self.validate.validate() {
+            Validation::Ready(result) => result?,
+            Validation::Pending(future) => future.await?,
+        }
+        if self.sender.is_closed() {
+            return Err(disconnected());
+        }
+        permit.send(json!({"type":"delta","text":text}));
+        Ok(())
     }
 }
 fn invalid(message: &str) -> HarnessError {
@@ -277,6 +313,51 @@ pub async fn read(mut response: reqwest::Response, output: Output<'_>, repeat_li
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_validation_withholds_text_and_releases_capacity_on_refusal() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let release = tokio::sync::Notify::new();
+        let validate = AsyncValidator(|| async {
+            release.notified().await;
+            Err(invalid("revoked"))
+        });
+        let output = Output {
+            sender: &sender,
+            validate: &validate,
+        };
+        let mut pending = std::pin::pin!(output.text("withheld"));
+        assert!(futures_util::poll!(pending.as_mut()).is_pending());
+        assert!(receiver.try_recv().is_err());
+        release.notify_one();
+        assert_eq!(pending.await.unwrap_err().message, "revoked");
+        assert!(receiver.try_recv().is_err());
+        sender.try_send(json!("error")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_backpressured_delta_rechecks_permission_before_delivery() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        sender.try_send(json!("occupied")).unwrap();
+        let revoked = AtomicBool::new(false);
+        let output = Output {
+            sender: &sender,
+            validate: &|| {
+                if revoked.load(Ordering::SeqCst) {
+                    return Err(invalid("revoked"));
+                }
+                Ok(())
+            },
+        };
+        let mut pending = std::pin::pin!(output.text("withheld"));
+        assert!(futures_util::poll!(pending.as_mut()).is_pending());
+        revoked.store(true, Ordering::SeqCst);
+        receiver.recv().await.unwrap();
+        assert_eq!(pending.await.unwrap_err().message, "revoked");
+        assert!(receiver.try_recv().is_err());
+        sender.try_send(json!("error")).unwrap();
+    }
 
     fn fires(limit: usize, chunks: &[&str]) -> bool {
         let mut guard = RepeatGuard::new(limit);

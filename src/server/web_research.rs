@@ -625,18 +625,19 @@ pub(super) fn authorize_owner(state: &AppState, owner: &str) -> Result<()> {
     Ok(())
 }
 
-fn authorize_evidence(state: &AppState, evidence: &[Passage], group: Option<&str>, owner: &str) -> Result<()> {
-    authorize_urls(state, evidence.iter().map(|p| p.url.as_str()), group, owner)
+async fn authorize_evidence(state: &AppState, evidence: &[Passage], group: Option<&str>, owner: &str) -> Result<()> {
+    authorize_urls(state, evidence.iter().map(|p| p.url.as_str()), group, owner).await
 }
 
-fn authorize_urls<'a>(
+async fn authorize_urls<'a>(
     state: &AppState,
     urls: impl IntoIterator<Item = &'a str>,
     group: Option<&str>,
     owner: &str,
 ) -> Result<()> {
     authorize_owner(state, owner)?;
-    let policy = state.web.policy()?;
+    let policy = state.web.policy_off_worker().await?;
+    authorize_owner(state, owner)?;
     for url in urls {
         policy.authorize(url, group)?;
     }
@@ -678,11 +679,13 @@ fn withhold_evidence(result: &mut Value) {
 /// the synchronous route does before it delivers. A revoked or unproven source
 /// withholds every passage and the answer; the stored record is unchanged, so
 /// a later grant makes it readable again.
-pub fn deliver_job(state: &AppState, owner: &str, job_id: &str) -> Option<Value> {
+pub async fn deliver_job(state: &AppState, owner: &str, job_id: &str) -> Option<Value> {
     let mut job = state.web.research_jobs.get(owner, job_id)?;
     if let Some(result) = job.get_mut("result") {
-        let permitted =
-            stored_evidence(result).is_some_and(|(urls, group)| authorize_urls(state, urls, group, owner).is_ok());
+        let permitted = match stored_evidence(result) {
+            Some((urls, group)) => authorize_urls(state, urls, group, owner).await.is_ok(),
+            None => false,
+        };
         if !permitted {
             withhold_evidence(result);
         }
@@ -825,7 +828,8 @@ async fn run_with(
         .lock()
         .map_err(|_| error("WEB_DISABLED", "settings unavailable"))?
         .web_enabled;
-    let policy = web.require_enabled(enabled)?;
+    let policy = web.require_enabled_off_worker(enabled).await?;
+    authorize_owner(&state, owner)?;
     if starts.len() > super::web_policy::MAX_BATCH_URLS {
         return Err(error("WEB_BAD_URL", "too many starting URLs"));
     }
@@ -912,7 +916,7 @@ async fn run_with(
             for _round in 0..web.limits.rounds {
                 let remaining = web.limits.subqueries + 1 - queries.len();
                 if remaining > 0 {
-                    authorize_evidence(&state, &evidence, group, owner)?;
+                    authorize_evidence(&state, &evidence, group, owner).await?;
                     let prompt = json!({"question":question, "remaining_queries":remaining,
                         "existing_queries":queries, "evidence": evidence.iter().take(3).map(|p| json!({"id":p.id,"text":crate::common::clip_chars(&p.text, 160)})).collect::<Vec<_>>()});
                     match model_call(
@@ -985,7 +989,7 @@ async fn run_with(
     let synthesized = match gathered {
         Ok(Ok(())) => {
             let synthesize = async {
-                authorize_evidence(&state, &evidence, group, owner)?;
+                authorize_evidence(&state, &evidence, group, owner).await?;
                 if evidence.is_empty() {
                     answer
                         .missing
@@ -1080,8 +1084,7 @@ async fn run_with(
     }
     // Reading, hashing and parsing the whole cache (16 MiB at the default cap)
     // blocks: off the async worker, as `lookup` and page search already are.
-    // It is the run's last wait, so it comes before the final authority check:
-    // a revocation while it runs still withholds everything below.
+    // Check authority after both the cache scan and the final policy read.
     let (tool, selected) = (web.clone(), group.map(str::to_string));
     let cache_errors = tokio::task::spawn_blocking(move || {
         tool.cached_pages(selected.as_deref())
@@ -1089,7 +1092,7 @@ async fn run_with(
     })
     .await
     .unwrap_or_else(|_| vec![json!({"code":"WEB_INDEX_FAILED"})]);
-    if authorize_evidence(&state, &evidence, group, owner).is_err() {
+    if authorize_evidence(&state, &evidence, group, owner).await.is_err() {
         // No text derived from a revoked source is delivered, including synthesis.
         evidence.clear();
         answer = Answer::default();

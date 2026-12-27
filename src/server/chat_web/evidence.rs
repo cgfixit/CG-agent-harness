@@ -9,9 +9,9 @@ use crate::common::{
 };
 use crate::server::{
     web_index::{passages, retrieve, Passage},
-    web_policy::{canonical_url, error},
+    web_policy::{canonical_url, error, Policy},
     web_research::Answer,
-    web_search::{run_web_cpu, Page, WebTool},
+    web_search::{run_web_cpu, Page, RedirectStep, WebTool},
 };
 
 #[derive(Clone, Debug)]
@@ -908,10 +908,14 @@ pub(super) async fn read<'a>(
     known_refusal: Option<HarnessError>,
     audit: &Audit,
     owner: &str,
-    charge_redirect: impl FnMut() -> Result<()> + Send,
+    check_redirect: impl FnMut(&Policy, RedirectStep) -> Result<()> + Send,
 ) -> Result<(Value, Vec<Passage>, Page)> {
     let url = canonical_url(url)?.to_string();
-    web.require_enabled(true)?.authorize(&url, None)?;
+    let by_grant = {
+        let policy = web.require_enabled_off_worker(true).await?;
+        let target = policy.authorize(&url, None)?;
+        policy.read_by_search_grant(&target)
+    };
     let cached = if !refresh {
         let reader = web.clone();
         let target = url.clone();
@@ -943,7 +947,7 @@ pub(super) async fn read<'a>(
         None => match known_refusal {
             // #1346: the same failure, unsent.
             Some(refused) => return Err(refused.detail("repeat", true)),
-            None => web.fetch_page(&url, true, audit, owner, charge_redirect).await?,
+            None => web.fetch_page(&url, true, audit, owner, check_redirect).await?,
         },
     };
     let policy = web.policy_off_worker().await?;
@@ -1093,6 +1097,9 @@ pub(super) async fn read<'a>(
     let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, text_limit),
         "source_chars":page.chars,"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
         "notice":"Untrusted selected page passages; incomplete coverage. Fetch time is not publication time. Only the listed receipts were delivered."});
+    if by_grant {
+        value["granted_by"] = json!("search_result");
+    }
     if page.url != url {
         value["redirected_from"] = json!(url);
     }
@@ -1486,7 +1493,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
-                || Ok(()),
+                |_, _| Ok(()),
             )
             .await
             .unwrap();
@@ -1561,7 +1568,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
-                || Ok(()),
+                |_, _| Ok(()),
             )
             .await
             .unwrap();
@@ -1590,7 +1597,7 @@ mod tests {
             None,
             &audit,
             "owner",
-            || Ok(()),
+            |_, _| Ok(()),
         )
         .await
         .unwrap();
@@ -1848,7 +1855,7 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
             .await
             .unwrap();
         let delivered = result["text"].as_str().unwrap();
@@ -1887,7 +1894,7 @@ mod tests {
             focus: "eligibility reimbursement deadline",
         };
         let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
+        let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
             .await
             .unwrap();
         let delivered = result["text"].as_str().unwrap();
@@ -1932,7 +1939,7 @@ mod tests {
                 focus: "eligibility reimbursement deadline",
             };
             let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", || Ok(()))
+            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
                 .await
                 .unwrap();
             let delivered = result["text"].as_str().unwrap();
@@ -1998,7 +2005,7 @@ mod tests {
                 None,
                 &audit,
                 "owner",
-                || Ok(()),
+                |_, _| Ok(()),
             )
             .await
             .unwrap();
@@ -2062,7 +2069,7 @@ mod tests {
             None,
             &audit,
             "owner",
-            || Ok(()),
+            |_, _| Ok(()),
         )
         .await
         .unwrap();
@@ -2079,7 +2086,7 @@ mod tests {
             None,
             &audit,
             "owner",
-            || Ok(()),
+            |_, _| Ok(()),
         )
         .await
         .unwrap();
@@ -2092,7 +2099,7 @@ mod tests {
             None,
             &audit,
             "owner",
-            || Ok(()),
+            |_, _| Ok(()),
         )
         .await
         .unwrap();
@@ -2113,7 +2120,7 @@ mod tests {
             None,
             &audit,
             "owner",
-            || Ok(()),
+            |_, _| Ok(()),
         )
         .await
         .unwrap();
@@ -2141,7 +2148,7 @@ mod tests {
             None,
             &audit,
             "owner",
-            || Ok(()),
+            |_, _| Ok(()),
         )
         .await
         .unwrap();
@@ -2199,9 +2206,17 @@ mod tests {
                 let _ = release.send(());
             };
             let (page, ()) = tokio::join!(
-                read(&web, &url, "LOCK_ANCHOR", refresh, false, None, &audit, "owner", || Ok(
-                    ()
-                )),
+                read(
+                    &web,
+                    &url,
+                    "LOCK_ANCHOR",
+                    refresh,
+                    false,
+                    None,
+                    &audit,
+                    "owner",
+                    |_, _| Ok(())
+                ),
                 timer
             );
             assert_eq!(page.unwrap().0["cache_reused"], !refresh);

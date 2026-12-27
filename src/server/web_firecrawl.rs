@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use super::web_google::{listing_body, unix_now};
 use super::web_policy::{canonical_url, error};
-use super::web_search::{Page, RedirectGate, ReserveHop, WebTool};
+use super::web_search::{Page, RedirectBudget, RedirectGate, WebTool};
 use crate::common::audit::Audit;
 use crate::common::config::AppConfig;
 use crate::common::errors::Result;
@@ -281,18 +281,18 @@ impl WebTool {
     /// was sent. A failed pinned read counts as a full `web.response_bytes`, as a
     /// batch already charges failures. `budget`, the bytes a batch has left, skips a
     /// fallback that could not fit a second full response; single reads pass `None`.
-    pub(super) async fn get_or_fallback(
+    pub(super) async fn get_or_fallback<'a>(
         &self,
         raw: &str,
         group: Option<&str>,
         cached: Option<&Page>,
-        audit: &Audit,
+        audit: &'a Audit,
         budget: Option<usize>,
-        reserve: Option<&mut ReserveHop<'_>>,
+        budget_gate: Option<RedirectBudget<'a>>,
     ) -> Result<Page> {
-        let mut redirect = reserve.map(|reserve| RedirectGate {
+        let mut redirect = budget_gate.map(|budget| RedirectGate {
             audit,
-            reserve,
+            budget,
             followed: false,
         });
         let pinned = self
@@ -364,6 +364,42 @@ impl WebTool {
         }
     }
 
+    /// Check both the policy and the effective key again if a managed save
+    /// overtook the worker. A saved value may be unchanged or shadowed by
+    /// the environment, so only a different effective key refuses the read.
+    async fn firecrawl_policy(
+        &self,
+        key: &str,
+        changed: &'static str,
+    ) -> Result<(super::web_policy::Policy, Option<super::env_keys::FirecrawlDispatch>)> {
+        loop {
+            let expected = key.to_owned();
+            let (policy, read) = self
+                .read_live_policy(move |web| {
+                    let policy = web.policy()?;
+                    // An inherited value wins even when empty. It must not wait
+                    // for a saved-key edit or a locked OS credential store.
+                    let saved = web.firecrawl_key_from_file || std::env::var("FIRECRAWL_API_KEY").is_err();
+                    let read = saved.then(super::env_keys::FirecrawlKeyRead::begin).transpose()?;
+                    if web
+                        .provider_key("FIRECRAWL_API_KEY", web.firecrawl_key_from_file)?
+                        .trim()
+                        != expected
+                    {
+                        return Err(error("WEB_FALLBACK_KEY_CHANGED", changed));
+                    }
+                    Ok((policy, read))
+                })
+                .await?;
+            let Some(read) = read else {
+                return Ok((policy, None));
+            };
+            if let Some(guard) = read.confirm() {
+                return Ok((policy, Some(guard)));
+            }
+        }
+    }
+
     /// `charged` records what this read spent: nothing before the request leaves,
     /// a full `web.response_bytes` once it is sent, then the answer's actual size.
     async fn firecrawl_read(
@@ -422,45 +458,38 @@ impl WebTool {
             self.check_enabled()?;
             let client = self.pinned_client(&endpoint).await?;
             self.check_enabled()?;
-            // A key cleared or replaced since this read began is never sent.
-            if self
-                .provider_key_off_worker("FIRECRAWL_API_KEY", self.firecrawl_key_from_file)
-                .await?
-                .trim()
-                != key
-            {
-                return Err(error(
-                    "WEB_FALLBACK_KEY_CHANGED",
-                    "Firecrawl key changed before the fallback read; nothing was sent",
-                ));
-            }
-            // Permission may change while this awaits the permit, DNS or key store: recheck it
-            // immediately before the URL leaves the machine, as the pinned fetch does.
-            let current = self.policy_off_worker().await?;
-            current.authorize_read(target.as_str(), group)?;
-            if current.revision != policy.revision {
-                return Err(error(
-                    "WEB_POLICY_CHANGED",
-                    "policy changed before the fallback read; nothing was sent",
-                ));
-            }
-            charged.store(self.limits.response_bytes, Ordering::SeqCst);
-            slot.mark_sent();
-            reserved.mark_sent();
-            let response = client
-                .post(endpoint)
-                // The pinned client stops at `web.request_seconds`; this request
-                // has the longer fallback budget, so it carries its own.
-                .timeout(Duration::from_secs(fallback_seconds))
-                .bearer_auth(&key)
-                .json(
-                    &json!({"url":target.as_str(),"formats":["markdown"],"onlyMainContent":true,
-                    "timeout":remote_ms,"waitFor":0,"mobile":false,"skipTlsVerification":false,
-                    "removeBase64Images":true,"blockAds":true,"proxy":"basic","storeInCache":false,"maxAge":0,
-                    // PDFs only, a bounded number of pages (one credit each); image OCR stays off.
-                    "parsers":[{"type":"pdf","maxPages":PDF_MAX_PAGES}]}),
-                )
-                .send()
+            // Keep a managed edit from crossing the send decision. Drop the
+            // guard as soon as reqwest takes the request, before any network wait.
+            let pending = {
+                let (current, _key_guard) = self
+                    .firecrawl_policy(&key, "Firecrawl key changed before the fallback read; nothing was sent")
+                    .await?;
+                current.authorize_read(target.as_str(), group)?;
+                if current.revision != policy.revision {
+                    return Err(error(
+                        "WEB_POLICY_CHANGED",
+                        "policy changed before the fallback read; nothing was sent",
+                    ));
+                }
+                charged.store(self.limits.response_bytes, Ordering::SeqCst);
+                slot.mark_sent();
+                reserved.mark_sent();
+                client
+                    .post(endpoint)
+                    // The pinned client stops at `web.request_seconds`; this request
+                    // has the longer fallback budget, so it carries its own.
+                    .timeout(Duration::from_secs(fallback_seconds))
+                    .bearer_auth(&key)
+                    .json(
+                        &json!({"url":target.as_str(),"formats":["markdown"],"onlyMainContent":true,
+                        "timeout":remote_ms,"waitFor":0,"mobile":false,"skipTlsVerification":false,
+                        "removeBase64Images":true,"blockAds":true,"proxy":"basic","storeInCache":false,"maxAge":0,
+                        // PDFs only, a bounded number of pages (one credit each); image OCR stays off.
+                        "parsers":[{"type":"pdf","maxPages":PDF_MAX_PAGES}]}),
+                    )
+                    .send()
+            };
+            let response = pending
                 .await
                 .map_err(|_| error("WEB_FALLBACK_PROVIDER", "fallback request failed"))?;
             if let Some(code) = refusal_code(response.status().as_u16()) {
@@ -501,19 +530,15 @@ impl WebTool {
                 return Err(failure);
             }
         };
-        if self
-            .provider_key_off_worker("FIRECRAWL_API_KEY", self.firecrawl_key_from_file)
-            .await?
-            .trim()
-            != key
-        {
-            return Err(error(
-                "WEB_FALLBACK_KEY_CHANGED",
-                "Firecrawl key changed; retry the read",
-            ));
-        }
         self.check_enabled()?;
-        let current = self.policy_off_worker().await?;
+        // The send deadline has ended. Give all delivery rechecks together
+        // one request budget, even if credential saves keep overtaking them.
+        let (current, _key_guard) = tokio::time::timeout(
+            Duration::from_secs(self.limits.request_seconds),
+            self.firecrawl_policy(&key, "Firecrawl key changed; retry the read"),
+        )
+        .await
+        .map_err(|_| error("WEB_TIMEOUT", "fallback validation deadline exceeded"))??;
         current.authorize_read(target.as_str(), group)?;
         if current.revision != policy.revision {
             return Err(error(
@@ -721,7 +746,8 @@ mod tests {
             /// Pinned reads of the site's `/robots.txt`, which answers 403.
             pub robots: Arc<AtomicUsize>,
             /// `/gate` notifies `gate_hit` from inside the pinned read, then answers
-            /// 403 only after `gate_go`.
+            /// 403 only after `gate_go`. For `/pending` the same gate holds
+            /// the fallback response after the provider received the POST.
             pub gate_hit: Arc<tokio::sync::Notify>,
             pub gate_go: Arc<tokio::sync::Notify>,
             tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -778,6 +804,7 @@ mod tests {
                     }),
                 )
                 .route("/wall", get(|| async { (StatusCode::FORBIDDEN, "blocked") }))
+                .route("/pending", get(|| async { (StatusCode::FORBIDDEN, "blocked") }))
                 .route(
                     "/robots.txt",
                     get(move || {
@@ -875,10 +902,12 @@ mod tests {
                 );
             let hits = Arc::new(AtomicUsize::new(0));
             let counter = hits.clone();
+            let (hit, go) = (gate_hit.clone(), gate_go.clone());
             let firecrawl = Router::new().route(
                 "/v2/scrape",
                 post(move |headers: HeaderMap, Json(body): Json<Value>| {
                     let counter = counter.clone();
+                    let (hit, go) = (hit.clone(), go.clone());
                     async move {
                         counter.fetch_add(1, Ordering::SeqCst);
                         let pinned = body["formats"] == json!(["markdown"])
@@ -901,6 +930,10 @@ mod tests {
                             _ => return (StatusCode::UNAUTHORIZED, Json(json!({"success":false}))).into_response(),
                         }
                         let url = body["url"].as_str().unwrap_or("").to_string();
+                        if url.ends_with("/pending") {
+                            hit.notify_one();
+                            go.notified().await;
+                        }
                         if url.ends_with("/slow.pdf") {
                             // Longer than a 2 s `web.request_seconds`, inside its 4 s fallback budget.
                             tokio::time::sleep(Duration::from_millis(2300)).await;
@@ -1282,6 +1315,267 @@ mod tests {
             assert_eq!(rig.hits(), 0, "disabled reads must never reach the provider");
             assert!(!rig.dir.path().join("tools/web_cache").exists());
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn fetch_reads_policy_off_the_request_thread() {
+        thread_local! {
+            static REQUEST_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        let mut rig = fixture::rig("{}", "").await;
+        REQUEST_THREAD.set(true);
+        rig.web.test_policy_read = Some(|_| assert!(!REQUEST_THREAD.get(), "policy read on request thread"));
+        assert!(rig.fetch("ok").await.unwrap()["text"].is_string());
+    }
+
+    #[tokio::test]
+    async fn web_disable_during_final_policy_read_stops_fallback_and_refunds_both_limits() {
+        let mut rig = fixture::rig(ON, "good").await;
+        rig.web.settings = Some(Arc::default());
+        // Change the live switch inside the real read, after the fallback reserved its slot.
+        rig.web.test_policy_read = Some(|web| {
+            if web.firecrawl_spent.0.lock().unwrap().1 > 0 {
+                web.settings.as_ref().unwrap().lock().unwrap().web_enabled = false;
+            }
+        });
+        assert_eq!(rig.fetch("wall").await.unwrap_err().code, "WEB_DISABLED");
+        assert_eq!(rig.hits(), 0, "the provider must never receive the URL");
+        assert_eq!(rig.web.firecrawl_spent.0.lock().unwrap().1, 0);
+        super::super::web_units::tests::wait_for_used(
+            &rig.web.units,
+            super::super::web_units::Paid::Firecrawl,
+            unix_now(),
+            0,
+        )
+        .await;
+
+        rig.web.test_policy_read = None;
+        rig.web.settings.as_ref().unwrap().lock().unwrap().web_enabled = true;
+        assert_eq!(rig.fetch("wall").await.unwrap()["via"], "firecrawl");
+        assert_eq!(rig.hits(), 1);
+    }
+
+    fn selection_published(web: &WebTool) -> bool {
+        let name = format!("web_{}_last.json", crate::common::sha256_hex("local"));
+        web.tools_dir.join(name).exists()
+    }
+
+    #[tokio::test]
+    async fn web_disable_during_final_policy_read_withholds_published_page() {
+        let mut rig = fixture::rig("{}", "").await;
+        rig.web.settings = Some(Arc::default());
+        rig.web.test_policy_read = Some(|web| {
+            if selection_published(web) {
+                web.settings.as_ref().unwrap().lock().unwrap().web_enabled = false;
+            }
+        });
+        assert_eq!(rig.fetch("ok").await.unwrap_err().code, "WEB_DISABLED");
+        assert_eq!(rig.hits(), 0);
+
+        rig.web.test_policy_read = None;
+        rig.web.settings.as_ref().unwrap().lock().unwrap().web_enabled = true;
+        assert!(rig.fetch("ok").await.unwrap()["text"].is_string());
+    }
+
+    fn revoke_site(web: &WebTool) {
+        let mut writer = web.clone();
+        writer.test_policy_read = None;
+        let site = "http://site.fixture/*"; // DevSkim: ignore DS137138 because this URL resolves only to the loopback fixture.
+        if writer.policy().unwrap().rules.iter().any(|rule| rule.pattern == site) {
+            writer.deny(site, true).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_the_same_rule_during_a_policy_read_keeps_the_readable_page() {
+        let mut rig = fixture::rig("{}", "").await;
+        rig.web.test_policy_read = Some(|web| {
+            if selection_published(web) {
+                let mut writer = web.clone();
+                writer.test_policy_read = None;
+                writer.allow("http://site.fixture/*", true).unwrap(); // DevSkim: ignore DS137138 because this URL resolves only to the loopback fixture.
+            }
+        });
+        assert!(rig.fetch("ok").await.unwrap()["text"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_rule_revoked_after_the_final_policy_bytes_were_read_stops_delivery() {
+        let mut rig = fixture::rig("{}", "").await;
+        rig.web.test_policy_read = Some(|web| {
+            if selection_published(web) {
+                revoke_site(web);
+            }
+        });
+        assert_eq!(rig.fetch("ok").await.unwrap_err().code, "WEB_POLICY_CHANGED");
+    }
+
+    async fn assert_unsent_fallback(revoke: fn(&WebTool), code: &str) {
+        let mut rig = fixture::rig(ON, "good").await;
+        rig.web.test_policy_read = Some(revoke);
+        let result = rig.fetch("wall").await;
+        assert_eq!(rig.hits(), 0, "the revoked request must not reach the provider");
+        assert_eq!(rig.web.firecrawl_spent.0.lock().unwrap().1, 0);
+        let failure = result.unwrap_err();
+        assert_eq!(failure.details["fallback"], code);
+        assert!(failure.details.get("charged_bytes").is_none());
+        super::super::web_units::tests::wait_for_used(
+            &rig.web.units,
+            super::super::web_units::Paid::Firecrawl,
+            unix_now(),
+            0,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_rule_revoked_during_the_final_read_stops_the_reserved_fallback() {
+        assert_unsent_fallback(
+            |web| {
+                if web.firecrawl_spent.0.lock().unwrap().1 > 0 {
+                    revoke_site(web);
+                }
+            },
+            "WEB_POLICY_CHANGED",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_key_cleared_during_the_final_read_stops_the_reserved_fallback() {
+        assert_unsent_fallback(
+            |web| {
+                if web.firecrawl_spent.0.lock().unwrap().1 > 0 {
+                    super::super::env_keys::update_keys(
+                        &web.tools_dir.parent().unwrap().join(".env"),
+                        &Default::default(),
+                        &["FIRECRAWL_API_KEY".into()],
+                    )
+                    .unwrap();
+                }
+            },
+            "WEB_FALLBACK_KEY_CHANGED",
+        )
+        .await;
+    }
+
+    fn after_final_key_read(replacement: Option<&str>) {
+        use std::future::{poll_fn, Future};
+        use std::task::Poll;
+        use tokio::sync::Notify;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut rig = fixture::rig(ON, "good").await;
+            let (dns, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            rig.web.test_dns_wait = Some((dns.clone(), resume.clone()));
+            let charged = AtomicUsize::new(0);
+            let read = rig.web.firecrawl_read(
+                "http://site.fixture/wall", // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+                None,
+                &rig.audit,
+                &charged,
+            );
+            tokio::pin!(read);
+            tokio::select! {
+                _ = &mut read => panic!("the fixture must wait for DNS"),
+                () = dns.notified() => {}
+            }
+
+            // Queue the last policy/key read on the sole blocking worker. Let it
+            // finish, then change the key before polling the request again.
+            let (release, held) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || held.recv().unwrap());
+            resume.notify_one();
+            poll_fn(|cx| {
+                assert!(read.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            assert_eq!(rig.hits(), 0);
+            let name = "FIRECRAWL_API_KEY".to_string();
+            let (updates, clear) = match replacement {
+                Some(value) => (std::collections::BTreeMap::from([(name, value.to_string())]), vec![]),
+                None => (Default::default(), vec![name]),
+            };
+            let path = rig.dir.path().join(".env");
+            tokio::task::spawn_blocking(move || super::super::env_keys::update_keys(&path, &updates, &clear))
+                .await
+                .unwrap()
+                .unwrap();
+
+            let result = read.await;
+            if replacement == Some("good") {
+                assert!(result.is_ok());
+                assert_eq!(rig.hits(), 1);
+                return;
+            }
+            assert_eq!(rig.hits(), 0, "an obsolete credential must never reach Firecrawl");
+            assert_eq!(result.unwrap_err().code, "WEB_FALLBACK_KEY_CHANGED");
+            assert_eq!(charged.load(Ordering::SeqCst), 0);
+            assert_eq!(rig.web.firecrawl_spent.0.lock().unwrap().1, 0);
+            super::super::web_units::tests::wait_for_used(
+                &rig.web.units,
+                super::super::web_units::Paid::Firecrawl,
+                unix_now(),
+                0,
+            )
+            .await;
+        });
+    }
+
+    #[test]
+    fn firecrawl_key_cleared_after_the_final_worker_read_refunds_both_limits() {
+        after_final_key_read(None);
+    }
+
+    #[test]
+    fn firecrawl_key_replaced_after_the_final_worker_read_refunds_both_limits() {
+        after_final_key_read(Some("replacement"));
+    }
+
+    #[test]
+    fn firecrawl_key_resaved_unchanged_after_the_final_worker_read_can_send() {
+        after_final_key_read(Some("good"));
+    }
+
+    #[tokio::test]
+    async fn clearing_a_key_after_dispatch_withholds_the_reply_without_refunding() {
+        let rig = fixture::rig(ON, "good").await;
+        let read = rig.fetch("pending");
+        tokio::pin!(read);
+        tokio::select! {
+            _ = &mut read => panic!("the provider must hold its response"),
+            () = rig.gate_hit.notified() => {}
+        }
+        // Clearing must finish even while the provider holds the response.
+        let path = rig.dir.path().join(".env");
+        let clear = tokio::task::spawn_blocking(move || {
+            super::super::env_keys::update_keys(&path, &Default::default(), &["FIRECRAWL_API_KEY".into()])
+        });
+        tokio::time::timeout(Duration::from_secs(3), clear)
+            .await
+            .expect("a send must release the key before waiting for a response")
+            .unwrap()
+            .unwrap();
+        rig.gate_go.notify_one();
+        let failure = read.await.unwrap_err();
+        assert_eq!(failure.details["fallback"], "WEB_FALLBACK_KEY_CHANGED");
+        assert_eq!(rig.hits(), 1);
+        assert_eq!(rig.web.firecrawl_spent.0.lock().unwrap().1, 1);
+        assert_eq!(
+            rig.web
+                .units
+                .used(super::super::web_units::Paid::Firecrawl, unix_now())
+                .unwrap(),
+            STANDARD_SCRAPE_RESERVATION
+        );
     }
 
     #[tokio::test]
