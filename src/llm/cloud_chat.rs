@@ -262,8 +262,9 @@ impl CloudChat {
     }
 
     pub fn timeout_sec(&self, selection: &str) -> f64 {
-        self.configured(selection)
-            .map_or(90.0, |c| c.profile.timeout_sec + c.profile.count_timeout_sec)
+        self.configured(selection).map_or(DEFAULT_TIMEOUT_SEC, |c| {
+            c.profile.timeout_sec + c.profile.count_timeout_sec
+        })
     }
 
     pub fn selection_status(&self, selection: &str) -> Option<Value> {

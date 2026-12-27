@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::common::config::AppConfig;
 use crate::common::errors::{HarnessError, Result};
 
-pub(super) const DEFAULT_TIMEOUT_SEC: f64 = 90.0;
-const DEFAULT_MAX_TOKENS: u64 = 4096;
+// What a missing key reads. These match `assets/config.default.yaml`;
+// `tests/shipped_config.rs` fails when they differ.
+pub(super) const DEFAULT_TIMEOUT_SEC: f64 = 360.0;
+const DEFAULT_MAX_TOKENS: u64 = 10_000;
 const DEFAULT_COUNT_TIMEOUT_SEC: f64 = 2.0;
 
 #[derive(Clone, Debug, Serialize)]
@@ -141,7 +143,8 @@ mod tests {
     fn profiles_tighten_and_report_the_effective_source_without_echoing_invalid_values() {
         let cfg = |text: &str| AppConfig::from_str(text, std::path::Path::new("config.yaml")).unwrap();
         let fallback = CloudProfile::from_config(&cfg("{}"), "grok").unwrap();
-        assert_eq!(fallback.max_output_tokens, 4096);
+        assert_eq!(fallback.max_output_tokens, DEFAULT_MAX_TOKENS);
+        assert_eq!(fallback.timeout_sec, DEFAULT_TIMEOUT_SEC);
         assert_eq!(fallback.sources["max_output_tokens"], "default");
         assert!(CloudProfile::from_config(&cfg("models: {cloud_chat: {max_tokens: '4096'}}"), "grok").is_err());
         let p = CloudProfile::from_config(&cfg("models: {cloud_chat: {max_tokens: 100, timeout_sec: 90, grok: {profile: {max_output_tokens: 99999, timeout_sec: 0.2, count_timeout_sec: 100, temperature: 0.4, rpm: 2}}}}"), "grok").unwrap();

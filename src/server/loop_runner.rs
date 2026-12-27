@@ -107,8 +107,8 @@ enum BusyWait {
 
 /// Waits while another generation holds the model: the operator's own chat
 /// turn, a memory consolidation, the tuning sample. A loop turn that found the
-/// model busy used to fail with `CHAT_BUSY`, and two of those two seconds apart
-/// (the shipped cooldown and failure limit) aborted an unattended run.
+/// model busy used to fail with `CHAT_BUSY`, and `loop.max_failures` of those in
+/// a row aborted an unattended run.
 async fn wait_for_model(
     state: &crate::server::state::AppState,
     cancel: &CancellationToken,
@@ -1071,8 +1071,8 @@ async fn run_turns(
             // sent. It paces every loop turn from this machine; it is not a
             // failure. The turn is attempted again under the same number once
             // the window allows, as the console's own loop does (#1225): a run
-            // of fast turns used to end here around turn 34 as "2 consecutive
-            // chat failures".
+            // of fast turns used to end here once `loop.max_failures` refusals
+            // came in a row.
             Err(error) if error.code == "LOOP_RATE_LIMIT" => {
                 let wait =
                     std::time::Duration::from_secs(error.details["retry_after_sec"].as_u64().unwrap_or(1).max(1));

@@ -378,9 +378,8 @@ pub(crate) fn min_result_tokens(token_ratio: f64) -> u64 {
 }
 
 /// Most evidence one `/loop` turn restores from earlier turns or hands to a
-/// digest: `web.evidence_tokens`, held at the router's working target
-/// (`docs/WEB_DECISION_ROUTER.md`) so carried findings never crowd out the
-/// turn's own reads.
+/// digest: `web.evidence_tokens`, held at this fixed ceiling so carried
+/// findings never crowd out the turn's own reads.
 const CARRIED_EVIDENCE_TOKENS: u64 = 4000;
 
 /// The notice on every fetched page.
