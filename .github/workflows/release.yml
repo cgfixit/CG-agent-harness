@@ -160,6 +160,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: write # re-dispatches this workflow when another run took the tag
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,6 +182,7 @@ jobs:
           CURRENT_TAG: ${{ steps.recheck.outputs.tag }}
           READY: ${{ steps.recheck.outputs.should_release }}
           SUPERSEDED: ${{ steps.recheck.outputs.superseded }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -188,10 +190,13 @@ jobs:
             echo "::notice title=Release superseded::main changed its workflow files after this commit, so $CURRENT_TAG is left to the newer tip's run."
             exit 0
           fi
-          # The packages carry ORIGINAL_TAG, so they never go out under another.
+          # The packages carry ORIGINAL_TAG, so they never go out under another:
+          # a new run plans main again and builds with the free tag. A dispatch
+          # made with GITHUB_TOKEN does start a run.
           if [ "$ORIGINAL_TAG" != "$CURRENT_TAG" ]; then
-            echo "::error title=Release tag taken::Another run published while this one built $ORIGINAL_TAG, and the next tag is $CURRENT_TAG. Nothing was published. If main has no newer release run, dispatch release.yml on main with publish."
-            exit 1
+            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f publish=true
+            echo "::notice title=Release re-dispatched::Another run published while this one built $ORIGINAL_TAG. Nothing was published here; a new run on main releases it if still unreleased."
+            exit 0
           fi
           test "$READY" = true
           echo "publish=true" >> "$GITHUB_OUTPUT"
