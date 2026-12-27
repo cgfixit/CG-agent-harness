@@ -1325,13 +1325,14 @@ async fn approving_a_held_request_rechecks_policy_and_expiry_after_the_wait() {
     let job_id = "0a1b2c3d4e5f6789".repeat(2);
     let approve = format!("/api/browser/jobs/{job_id}/approve");
     let (input, child) = std::sync::mpsc::channel::<Vec<u8>>();
+    let token = tokio_util::sync::CancellationToken::new();
     server.state.browser_jobs.insert(
         &job_id,
         &owner,
         &["https://example.com:443".to_string()],
         cgagentharness::server::browser_jobs::CancelHandle {
             input,
-            token: Default::default(),
+            token: token.clone(),
         },
     );
     let sha256 = "5e".repeat(32);
@@ -1476,6 +1477,33 @@ async fn approving_a_held_request_rechecks_policy_and_expiry_after_the_wait() {
             4
         );
     }
+
+    // A self-service password change revokes the old sessions even though
+    // the account can sign in again. It must also retire the held job.
+    auth.set_role("orders", "admin").unwrap();
+    let current = login(&server, "orders", &password).await;
+    let reply = request(
+        &server,
+        &current,
+        Method::POST,
+        "/api/auth/password",
+        json!({"current_password": password, "password": cgagentharness::common::random_hex(24)}),
+    )
+    .await;
+    assert_eq!(reply.status(), 200);
+    let job = server.state.browser_jobs.get(&owner, &job_id).unwrap();
+    assert_eq!(job["status"], "cancelling");
+    assert!(server.state.browser_jobs.pending(&owner, &job_id).is_err());
+    assert!(token.is_cancelled());
+    assert_eq!(child.try_recv().unwrap(), b"cancel\n");
+    let stopped = server
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "account.work_stopped" && line["owner"] == owner)
+        .collect::<Vec<_>>();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["browser_jobs"], 1);
 }
 
 #[tokio::test]

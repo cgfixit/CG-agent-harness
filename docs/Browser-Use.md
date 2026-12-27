@@ -45,7 +45,8 @@ a script costs each action a bounded wait. Tasks run as detached jobs.
   both and in-flight writes. `POST /api/browser/jobs/{job_id}/approve` needs
   request ID, body SHA-256, confirmation and reason, and binds method, URL
   and body under current policy. Approval rechecks the sign-in after
-  policy reads. Account changes cancel held jobs. Waiting ends at `browser.takeover.wait_sec`
+  policy reads. Password changes and resets, role changes, disabling or
+  deleting the account cancel its jobs. Waiting ends at `browser.takeover.wait_sec`
   (one per action), the deadline or a held `navigate`. A request Chrome
   cancels while waiting is refused and stays held. Other holds get no prompt.
   Restart ends all jobs.

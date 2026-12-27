@@ -471,6 +471,7 @@ pub async fn change_password(State(state): State<Arc<AppState>>, req: Request<Bo
             &username,
             json!({"change_id": operation.id()}),
         );
+        stop_owner_work(&st, &owner_id, false, false);
         Ok(result)
     })
     .await?;
