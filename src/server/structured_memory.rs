@@ -2268,18 +2268,6 @@ impl StructuredMemoryStore {
                 }
                 break;
             };
-            if !over {
-                let expired: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM episodes WHERE owner_id=?1 AND public_id=?2 AND expires_ts<=?3",
-                        params![owner, id, now],
-                        |r| r.get(0),
-                    )
-                    .map_err(sql)?;
-                if expired == 0 {
-                    break;
-                }
-            }
             tx.execute(
                 "DELETE FROM proposal_episode_refs WHERE owner_id=?1 AND episode_id=?2",
                 params![owner, id],
@@ -2484,19 +2472,6 @@ impl StructuredMemoryStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let deleted: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM episodes e
-                 WHERE owner_id=?1
-                   AND NOT EXISTS (
-                     SELECT 1 FROM proposal_episode_refs r
-                     INNER JOIN proposals p ON p.public_id=r.proposal_id AND p.owner_id=r.owner_id
-                     WHERE r.owner_id=e.owner_id AND r.episode_id=e.public_id AND p.status='pending'
-                   )",
-                params![owner],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
         tx.execute(
             "DELETE FROM proposal_episode_refs WHERE owner_id=?1 AND episode_id IN (
                SELECT public_id FROM episodes e
@@ -2510,22 +2485,23 @@ impl StructuredMemoryStore {
             params![owner],
         )
         .map_err(sql)?;
-        tx.execute(
-            "DELETE FROM episodes WHERE owner_id=?1 AND public_id NOT IN (
-               SELECT episode_id FROM proposal_episode_refs r
-               INNER JOIN proposals p ON p.public_id=r.proposal_id AND p.owner_id=r.owner_id
-               WHERE r.owner_id=?1 AND p.status='pending'
-             )",
-            params![owner],
-        )
-        .map_err(sql)?;
+        let deleted = tx
+            .execute(
+                "DELETE FROM episodes WHERE owner_id=?1 AND public_id NOT IN (
+                   SELECT episode_id FROM proposal_episode_refs r
+                   INNER JOIN proposals p ON p.public_id=r.proposal_id AND p.owner_id=r.owner_id
+                   WHERE r.owner_id=?1 AND p.status='pending'
+                 )",
+                params![owner],
+            )
+            .map_err(sql)?;
         let retained: i64 = tx
             .query_row("SELECT COUNT(*) FROM episodes WHERE owner_id=?1", params![owner], |r| {
                 r.get(0)
             })
             .map_err(sql)?;
         tx.commit().map_err(sql)?;
-        Ok((deleted as usize, retained as usize))
+        Ok((deleted, retained as usize))
     }
 
     pub fn purge_owner(&self, owner: &str, reason: &str) -> Result<Value> {
@@ -2534,30 +2510,6 @@ impl StructuredMemoryStore {
         let mut conn = self.lock();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql)?;
-        let facts: i64 = tx
-            .query_row("SELECT COUNT(*) FROM facts WHERE owner_id=?1", params![owner], |r| {
-                r.get(0)
-            })
-            .map_err(sql)?;
-        let episodes: i64 = tx
-            .query_row("SELECT COUNT(*) FROM episodes WHERE owner_id=?1", params![owner], |r| {
-                r.get(0)
-            })
-            .map_err(sql)?;
-        let proposals: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM proposals WHERE owner_id=?1",
-                params![owner],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        let runs: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM consolidation_runs WHERE owner_id=?1",
-                params![owner],
-                |r| r.get(0),
-            )
             .map_err(sql)?;
         // Only active facts are indexed; deactivation already removed the rest,
         // and a second delete from the contentless index corrupts it.
@@ -2575,13 +2527,17 @@ impl StructuredMemoryStore {
         }
         tx.execute("DELETE FROM proposal_episode_refs WHERE owner_id=?1", params![owner])
             .map_err(sql)?;
-        tx.execute("DELETE FROM episodes WHERE owner_id=?1", params![owner])
+        let episodes = tx
+            .execute("DELETE FROM episodes WHERE owner_id=?1", params![owner])
             .map_err(sql)?;
-        tx.execute("DELETE FROM proposals WHERE owner_id=?1", params![owner])
+        let proposals = tx
+            .execute("DELETE FROM proposals WHERE owner_id=?1", params![owner])
             .map_err(sql)?;
-        tx.execute("DELETE FROM facts WHERE owner_id=?1", params![owner])
+        let facts = tx
+            .execute("DELETE FROM facts WHERE owner_id=?1", params![owner])
             .map_err(sql)?;
-        tx.execute("DELETE FROM consolidation_runs WHERE owner_id=?1", params![owner])
+        let runs = tx
+            .execute("DELETE FROM consolidation_runs WHERE owner_id=?1", params![owner])
             .map_err(sql)?;
         tx.commit().map_err(sql)?;
         Ok(json!({
@@ -4869,6 +4825,62 @@ mod tests {
         store.purge_owner("user_alice", "reset").unwrap();
         assert!(store.list_facts("user_alice").unwrap().is_empty());
         assert_eq!(store.episode_count("user_alice").unwrap(), 0);
+        assert_eq!(store.list_facts("user_bob").unwrap().len(), 1);
+    }
+
+    /// Both report the rows their deletes removed: an episode a pending
+    /// proposal cites stays, a decided one's goes, and no other owner's count.
+    #[test]
+    fn episode_sweep_and_owner_purge_report_what_they_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let stage = |owner: &str| {
+            let draft = EpisodeDraft {
+                model_id: "local-test-model",
+                outcome: "completed",
+                user_chars: 4,
+                assistant_chars: 8,
+                sensitivity: "normal",
+            };
+            store.stage_episode(owner, draft).unwrap().id
+        };
+        let propose = |content: &str, cited: String| {
+            let draft = ProposalDraft {
+                action: "add",
+                content: Some(content),
+                category: Some("pref"),
+                target_fact_id: None,
+                expected_revision: None,
+                expected_digest: None,
+                source_episode_ids: &[cited],
+            };
+            store.create_proposal("user_alice", draft).unwrap()
+        };
+        propose("Prefers tabs", stage("user_alice"));
+        let decided = propose("Prefers spaces", stage("user_alice"));
+        store
+            .decide_proposal("user_alice", &decided.id, &decided.revision, false, "not needed")
+            .unwrap();
+        stage("user_alice");
+        stage("user_bob");
+        assert_eq!(
+            store.delete_unreferenced_episodes("user_alice", "sweep").unwrap(),
+            (2, 1)
+        );
+        assert_eq!(
+            store.delete_unreferenced_episodes("user_alice", "sweep").unwrap(),
+            (0, 1)
+        );
+        store
+            .add_fact("user_alice", "Uses Rust", "pref", "operator entry")
+            .unwrap();
+        store.add_fact("user_bob", "Uses Go", "pref", "operator entry").unwrap();
+        let purged = store.purge_owner("user_alice", "reset").unwrap();
+        assert_eq!(
+            purged["deleted"],
+            json!({"facts": 1, "episodes": 1, "proposals": 2, "consolidation_runs": 0})
+        );
+        assert_eq!(store.episode_count("user_bob").unwrap(), 1);
         assert_eq!(store.list_facts("user_bob").unwrap().len(), 1);
     }
 

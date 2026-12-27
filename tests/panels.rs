@@ -900,7 +900,6 @@ async fn tools_and_skills_views_report_wiring() {
     assert_eq!(status, 200);
     assert_eq!(tools["wired"], tools["total"], "every catalog surface is registered");
     assert_eq!(tools["total"], cgagentharness::server::views::HARNESS_SURFACES.len());
-    assert!(tools["diagram"].as_str().unwrap().starts_with("HARNESS TOOLS"));
     let (status, fresh) = s.open_get("/api/skills").await;
     assert_eq!(status, 200);
     assert!(

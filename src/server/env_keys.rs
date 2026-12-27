@@ -492,14 +492,6 @@ fn store_snapshot(store: &dyn crate::common::credential_store::CredentialStore) 
     snapshot
 }
 
-pub fn saved_from_store(
-    store: &dyn crate::common::credential_store::CredentialStore,
-) -> Result<(BTreeMap<String, String>, Option<String>)> {
-    let _guard = KEY_MUTATION.lock().map_err(|_| err("credential lock unavailable"))?;
-    let snapshot = store_snapshot(store);
-    Ok((snapshot.values, snapshot.warning))
-}
-
 pub(super) fn store_status(
     store: &dyn crate::common::credential_store::CredentialStore,
     loaded_from_saved: &BTreeSet<String>,

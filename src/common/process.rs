@@ -151,12 +151,6 @@ pub fn kill_pid_group(pid: u32) {
     let _ = pid;
 }
 
-/// SIGKILL the child's whole process group (unix) or the child (elsewhere).
-pub fn kill_tree(child: &mut std::process::Child) {
-    kill_pid_group(child.id());
-    let _ = child.kill();
-}
-
 /// True when a process with this pid is alive (used for stale-lock reclaim).
 pub fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]

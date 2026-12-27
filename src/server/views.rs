@@ -654,101 +654,6 @@ pub const HARNESS_SURFACES: [(&str, &str, &str, &str, &str); 84] = [
     ),
 ];
 
-fn tree_pair(name: &str, wired: bool, head_tail: &str, detail: &str, last: bool, indent: &str) -> (String, String) {
-    let branch = if last { "└─" } else { "├─" };
-    let mark = if wired { "●" } else { "○" };
-    let child = if last { "  " } else { "│ " };
-    (
-        format!("{indent}{branch}[{name}] {mark}  {head_tail}"),
-        format!("{indent}{child} {detail}"),
-    )
-}
-
-fn box_render(title: &str, inner: &[String]) -> String {
-    let width = inner.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    let edge: String = "─".repeat(width + 1);
-    let title = format!(" /{title} ");
-    let prefix = if title.chars().count() < edge.chars().count() {
-        title
-    } else {
-        String::new()
-    };
-    let rest: String = edge.chars().skip(prefix.chars().count()).collect();
-    let mut lines = vec![format!("┌{prefix}{rest}┐")];
-    for l in inner {
-        let pad = width - l.chars().count();
-        lines.push(format!("│{l}{} │", " ".repeat(pad)));
-    }
-    lines.push(format!("└{edge}┘"));
-    lines.join("\n")
-}
-
-fn render_tools_diagram(tools: &[Value], wired: usize, total: usize) -> String {
-    if tools.len() == 1 {
-        let r = &tools[0];
-        let inner = vec![
-            format!(" name        {}", r["name"].as_str().unwrap_or("")),
-            format!(" slash       {}", r["slash"].as_str().unwrap_or("")),
-            format!(
-                " route       {} {}",
-                r["method"].as_str().unwrap_or(""),
-                r["path"].as_str().unwrap_or("")
-            ),
-            format!(" kind        {}", r["kind"].as_str().unwrap_or("")),
-            format!(
-                " history     {}",
-                if r["invoked"].as_bool().unwrap_or(false) {
-                    "yes"
-                } else {
-                    "not recorded"
-                }
-            ),
-            format!(
-                " registered  {}",
-                if r["wired"].as_bool().unwrap_or(false) {
-                    "yes"
-                } else {
-                    "no"
-                }
-            ),
-            String::new(),
-            format!(" {}", r["description"].as_str().unwrap_or("")),
-        ];
-        return box_render(r["name"].as_str().unwrap_or(""), &inner);
-    }
-    let mut lines = vec![
-        format!("HARNESS TOOLS — {wired} available adapters / {total} listed"),
-        String::new(),
-    ];
-    if tools.is_empty() {
-        lines.push("(none)".into());
-        return lines.join("\n");
-    }
-    lines.push("console".into());
-    let last_index = tools.len() - 1;
-    for (i, r) in tools.iter().enumerate() {
-        let (head, detail) = tree_pair(
-            r["name"].as_str().unwrap_or(""),
-            r["wired"].as_bool().unwrap_or(false),
-            &format!(
-                "{} {}",
-                r["method"].as_str().unwrap_or(""),
-                r["path"].as_str().unwrap_or("")
-            ),
-            &format!(
-                "{:<16} {}",
-                r["slash"].as_str().unwrap_or(""),
-                r["description"].as_str().unwrap_or("")
-            ),
-            i == last_index,
-            "",
-        );
-        lines.push(head);
-        lines.push(detail);
-    }
-    lines.join("\n")
-}
-
 /// Test-only: the default-config report. `/api/tools` calls
 /// [`list_wired_tools_with`] with the config-gated rows.
 #[cfg(any(test, feature = "test-support"))]
@@ -769,15 +674,9 @@ pub fn list_wired_tools_with(registered: &BTreeSet<String>, extra: &[Value]) -> 
         })
         .collect();
     tools.extend(extra.iter().cloned());
-    let wired: Vec<Value> = tools
-        .iter()
-        .filter(|t| t["wired"].as_bool().unwrap_or(false))
-        .cloned()
-        .collect();
-    let count = wired.len();
+    let wired = tools.iter().filter(|t| t["wired"] == true).count();
     let total = tools.len();
-    json!({"tools": tools, "wired": count, "total": total,
-           "diagram": render_tools_diagram(&wired, count, total)})
+    json!({"tools": tools, "wired": wired, "total": total})
 }
 
 // ---------------------------------------------------------------- skills
@@ -789,76 +688,6 @@ fn clip_desc(text: &str) -> String {
     } else {
         format!("{}…", crate::common::clip_chars(&cleaned, DESC_CAP - 1))
     }
-}
-
-fn render_skills_diagram(rows: &[Value], wired: usize, total: usize) -> String {
-    if rows.len() == 1 {
-        let r = &rows[0];
-        let inner = vec![
-            format!(" name        {}", r["name"].as_str().unwrap_or("")),
-            format!(" role        {}", r["role"].as_str().unwrap_or("")),
-            format!(" path        {}", r["path"].as_str().unwrap_or("")),
-            format!(" source      {}", r["source"].as_str().unwrap_or("")),
-            format!(
-                " history     {}",
-                if r["invoked"].as_bool().unwrap_or(false) {
-                    "yes"
-                } else {
-                    "not recorded"
-                }
-            ),
-            format!(
-                " registered  {}",
-                if r["wired"].as_bool().unwrap_or(false) {
-                    "yes"
-                } else {
-                    "no"
-                }
-            ),
-            String::new(),
-            format!(" {}", r["description"].as_str().unwrap_or("")),
-        ];
-        return box_render(r["name"].as_str().unwrap_or(""), &inner);
-    }
-    let mut lines = vec![
-        format!("HARNESS SKILLS — {wired} available adapters / {total} listed"),
-        String::new(),
-    ];
-    let groups = [
-        ("prompt", "prompt (injected into every chat turn)"),
-        ("check", "agent-check (named /agent checks profiles)"),
-        ("repo", "repo catalog (present; this console does not invoke these)"),
-        (
-            "governed",
-            "governed registry (read-only; mutations stay behind agentic CLI)",
-        ),
-    ];
-    let mut any = false;
-    for (role, heading) in groups {
-        let subset: Vec<&Value> = rows.iter().filter(|r| r["role"].as_str() == Some(role)).collect();
-        if subset.is_empty() {
-            continue;
-        }
-        any = true;
-        lines.push(heading.into());
-        let last = subset.len() - 1;
-        for (i, r) in subset.iter().enumerate() {
-            let (head, detail) = tree_pair(
-                r["name"].as_str().unwrap_or(""),
-                r["wired"].as_bool().unwrap_or(false),
-                r["path"].as_str().unwrap_or(""),
-                r["description"].as_str().unwrap_or(""),
-                i == last,
-                "",
-            );
-            lines.push(head);
-            lines.push(detail);
-        }
-    }
-    if !any {
-        lines.push("(none)".into());
-    }
-    lines.join("\n")
 }
 
 pub fn list_wired_skills(home: &Home, registry: &Path) -> Value {
@@ -893,32 +722,17 @@ pub fn list_wired_skills(home: &Home, registry: &Path) -> Value {
             row["type"] = json!("catalog_only");
         }
         row["last_result"] = Value::Null;
-        row["enabled"] = if row["role"] == "prompt" {
-            row["wired"].clone()
-        } else {
-            Value::Null
-        };
-        row["ready"] = if row["role"] == "prompt" {
-            row["wired"].clone()
-        } else {
-            Value::Null
-        };
-        row["unavailable_reason"] = if row["role"] == "prompt" && row["wired"] == true {
-            Value::Null
-        } else if row["role"] == "check" {
+        row["enabled"] = Value::Null;
+        row["ready"] = Value::Null;
+        row["unavailable_reason"] = if row["role"] == "check" {
             json!("requires a staged coding request and execution-time checks")
         } else {
             json!("prompt_context requires explicit /skill use; governed catalog has no execution adapter")
         };
     }
-    let wired: Vec<Value> = rows
-        .iter()
-        .filter(|r| r["wired"].as_bool().unwrap_or(false))
-        .cloned()
-        .collect();
-    let count = wired.len();
+    let wired = rows.iter().filter(|r| r["wired"] == true).count();
     let total = rows.len();
-    json!({"skills": rows, "wired": count, "total": total, "diagram": render_skills_diagram(&rows, count, total)})
+    json!({"skills": rows, "wired": wired, "total": total})
 }
 
 #[cfg(test)]
