@@ -16,9 +16,8 @@ disposable fixture state, not the operator's home; no cloud LLM is called.
   `convert` builds one from console web capture.
 - [`web_retrieval_benchmark.rs`](web_retrieval_benchmark.rs): offline retrieval
   timing on synthetic cached pages; no network, model or persistent index.
-- [`evidence_selection_eval.rs`](evidence_selection_eval.rs): #875 passage
-  selection with `--synthetic` or `--corpus FILE`. Invalid embeddings
-  stop scoring. See header.
+- [`evidence_selection_eval.rs`](evidence_selection_eval.rs): passage selection
+  (`--synthetic` or `--corpus FILE`). Redirects or invalid embeddings stop scoring.
 - [`web_extraction_probe.rs`](web_extraction_probe.rs): extraction acceptance;
   `--serve` opens a disposable authenticated HTTP console for manual checks,
   requiring `CGAGENTHARNESS_W1_PROBE_PASSWORD` for its admin login.
