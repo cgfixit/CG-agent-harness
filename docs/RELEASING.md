@@ -13,8 +13,8 @@ overwritten. The planned version sets the app's versions;
 Only `publish` enters the `release` environment, under its wait timer and
 reviewer rules; a newer `release-publish` job cancels an older waiting one.
 After the wait `publish` replans: if `main`'s workflow files changed since
-its commit, GitHub refuses the tag, so it ends green and the newer run
-releases.
+its commit, it ends green and the newer run releases. Else a tag taken meanwhile
+fails: dispatch with **publish** unless a newer run exists.
 
 ## Run now or preview
 

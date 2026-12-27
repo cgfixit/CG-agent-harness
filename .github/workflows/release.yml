@@ -184,10 +184,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$ORIGINAL_TAG" = "$CURRENT_TAG"
           if [ "$SUPERSEDED" = true ]; then
             echo "::notice title=Release superseded::main changed its workflow files after this commit, so $CURRENT_TAG is left to the newer tip's run."
             exit 0
+          fi
+          # The packages carry ORIGINAL_TAG, so they never go out under another.
+          if [ "$ORIGINAL_TAG" != "$CURRENT_TAG" ]; then
+            echo "::error title=Release tag taken::Another run published while this one built $ORIGINAL_TAG, and the next tag is $CURRENT_TAG. Nothing was published. If main has no newer release run, dispatch release.yml on main with publish."
+            exit 1
           fi
           test "$READY" = true
           echo "publish=true" >> "$GITHUB_OUTPUT"
