@@ -165,6 +165,16 @@ fn sse_from_channel(
     receiver: tokio::sync::mpsc::Receiver<serde_json::Value>,
     task: tokio::task::JoinHandle<()>,
 ) -> axum::response::Response {
+    map_sse_from_channel(receiver, task, Some)
+}
+
+/// Apply delivery policy as events leave the bounded channel, including
+/// events that waited behind a slow client.
+fn map_sse_from_channel(
+    receiver: tokio::sync::mpsc::Receiver<serde_json::Value>,
+    task: tokio::task::JoinHandle<()>,
+    map: impl Fn(serde_json::Value) -> Option<serde_json::Value> + Send + 'static,
+) -> axum::response::Response {
     use axum::response::sse::{Event, KeepAlive, Sse};
     use axum::response::IntoResponse;
 
@@ -175,11 +185,16 @@ fn sse_from_channel(
         }
     }
     let abort = AbortOnDrop(task.abort_handle());
-    let stream = futures_util::stream::unfold((receiver, abort), |(mut receiver, abort)| async move {
-        let event = receiver.recv().await?;
+    let stream = futures_util::stream::unfold((receiver, abort, map), |(mut receiver, abort, map)| async move {
+        let event = loop {
+            let next = receiver.recv().await?;
+            if let Some(allowed) = map(next) {
+                break allowed;
+            }
+        };
         Some((
             Ok::<_, std::convert::Infallible>(Event::default().data(event.to_string())),
-            (receiver, abort),
+            (receiver, abort, map),
         ))
     });
     Sse::new(stream).keep_alive(KeepAlive::default()).into_response()

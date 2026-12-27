@@ -2295,23 +2295,39 @@ impl StructuredMemoryStore {
     }
 
     pub fn stage_episode(&self, owner: &str, draft: EpisodeDraft<'_>) -> Result<Episode> {
-        self.stage_episode_kind(owner, draft, false)
+        self.stage_episode_guarded(owner, draft, &|| true)
+    }
+
+    pub(crate) fn stage_episode_guarded(
+        &self,
+        owner: &str,
+        draft: EpisodeDraft<'_>,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Episode> {
+        self.stage_episode_kind(owner, draft, false, live)
     }
 
     pub fn stage_coding_episode(&self, owner: &str, draft: EpisodeDraft<'_>) -> Result<Episode> {
-        self.stage_episode_kind(owner, draft, true)
+        self.stage_episode_kind(owner, draft, true, &|| true)
     }
 
-    fn stage_episode_kind(&self, owner: &str, draft: EpisodeDraft<'_>, coding: bool) -> Result<Episode> {
+    fn stage_episode_kind(
+        &self,
+        owner: &str,
+        draft: EpisodeDraft<'_>,
+        coding: bool,
+        live: &dyn Fn() -> bool,
+    ) -> Result<Episode> {
         Self::require_owner(owner)?;
         let privacy_summary = self.privacy_summary(&draft, coding)?;
         let model = self.clean_text(draft.model_id, 200, false)?;
         let byte_len = Self::episode_bytes(&privacy_summary, None, &model);
         let mut conn = self.lock();
-        let staged = (|| {
+        let staged: Result<Episode> = (|| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(sql)?;
+            Self::require_delivery(live)?;
             let id = crate::common::random_hex(16);
             let session_ref = crate::common::random_hex(16);
             let turn_ref = crate::common::random_hex(16);
@@ -2346,7 +2362,9 @@ impl StructuredMemoryStore {
             tx.commit().map_err(sql)?;
             Ok(episode)
         })();
-        self.record_stage_health(&staged);
+        if !matches!(&staged, Err(err) if err.code == "AUTH_REQUIRED") {
+            self.record_stage_health(&staged);
+        }
         staged
     }
 
@@ -2721,12 +2739,33 @@ impl StructuredMemoryStore {
         summarizer_version: &str,
         coverage: SuggestionCoverage,
     ) -> Result<ConsolidationRun> {
+        self.queue_suggestion_run_guarded(owner, episode_ids, summarizer_version, coverage, &|| true)
+    }
+
+    // Both the process lock and SQLite's writer may have made us wait.
+    fn require_delivery(live: &dyn Fn() -> bool) -> Result<()> {
+        if live() {
+            Ok(())
+        } else {
+            Err(HarnessError::new("AUTH_REQUIRED", "chat authorization changed"))
+        }
+    }
+
+    pub(crate) fn queue_suggestion_run_guarded(
+        &self,
+        owner: &str,
+        episode_ids: &[String],
+        summarizer_version: &str,
+        coverage: SuggestionCoverage,
+        live: &dyn Fn() -> bool,
+    ) -> Result<ConsolidationRun> {
         Self::require_owner(owner)?;
         let key = Self::consolidation_idempotency_key(owner, episode_ids, summarizer_version);
         let mut conn = self.lock();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
+        Self::require_delivery(live)?;
         let id = crate::common::random_hex(16);
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO consolidation_runs(public_id,owner_id,state,episode_ids,summarizer_version,created_ts,idempotency_key,model_id,proposal_ids,proposal_count,candidate_count,rejected_count)
@@ -4588,6 +4627,35 @@ mod tests {
                 },
             )
             .unwrap()
+    }
+
+    #[test]
+    fn late_chat_guards_run_inside_each_memory_transaction() {
+        use crate::server::structured_memory_suggest::VERSION;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let owner = "user_alice";
+        let deny = || {
+            assert!(store.conn.try_lock().is_err());
+            false
+        };
+        let draft = EpisodeDraft {
+            model_id: "fixture",
+            outcome: "completed",
+            user_chars: 10,
+            assistant_chars: 12,
+            sensitivity: "normal",
+        };
+        let result = store.stage_episode_guarded(owner, draft, &deny);
+        assert_eq!(result.unwrap_err().code, "AUTH_REQUIRED");
+        assert_eq!(store.episode_count(owner).unwrap(), 0);
+        assert_eq!(store.episode_health().last_stage_ok, None);
+        let episode = staged(&store, owner, 10);
+        let ids = std::slice::from_ref(&episode.id);
+        let result = store.queue_suggestion_run_guarded(owner, ids, VERSION, Default::default(), &deny);
+        assert_eq!(result.unwrap_err().code, "AUTH_REQUIRED");
+        assert!(store.list_consolidation_runs(owner).unwrap().is_empty());
+        assert_eq!(store.episode_count(owner).unwrap(), 1);
     }
 
     #[test]

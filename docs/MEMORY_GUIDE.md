@@ -31,9 +31,9 @@ beat sub-gate YAML.
 
 ## Automatic suggestions and review
 
-Requires store, capture, source gate and a [supported](STRUCTURED_MEMORY.md#completion-suggestions)
-local model. **Memory** counts pending suggestions. Open it or
-`/memory proposals` to review text, source, action and affected fact.
+Requires store, capture, source permission and a [supported](STRUCTURED_MEMORY.md#completion-suggestions)
+local model. Chat rechecks access before queuing. **Memory** counts drafts.
+Review text, source, action and fact there or via `/memory proposals`.
 **Save memory** or **Dismiss** needs a reason. [Review](STRUCTURED_MEMORY.md#proposal-contract)
 stale revisions again. **Suggestion activity** shows failures, expiry,
 empty results and partial checks. Long inputs can lose the middle.
