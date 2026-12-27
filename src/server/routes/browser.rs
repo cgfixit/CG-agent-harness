@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::common::browser::Session;
 use crate::common::browser_host::{blocked_origin, child_environment, MAX_TASK_CHARS, TASK_PROMPT_TOKENS};
-use crate::server::browser_jobs::{CancelHandle, Outcome, VerdictRefusal, JOB_RUNNING};
+use crate::server::browser_jobs::{CancelHandle, Outcome, Verdict, VerdictRefusal, JOB_RUNNING};
 use crate::server::errors::{ApiError, ApiResult};
 use crate::server::schemas::{ValidJson, Validate};
 use crate::server::state::AppState;
@@ -714,6 +714,11 @@ const MAX_APPROVAL_REASON_CHARS: usize = 500;
 fn verdict_refused(refusal: VerdictRefusal) -> ApiError {
     match refusal {
         VerdictRefusal::NoJob => no_such_job(),
+        VerdictRefusal::Unauthorized => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "AUTH_REQUIRED",
+            "The sign-in no longer permits browser approval. Nothing was approved.",
+        ),
         VerdictRefusal::NothingWaiting => ApiError::new(
             StatusCode::CONFLICT,
             "BROWSER_NOTHING_WAITING",
@@ -757,6 +762,7 @@ pub async fn job_approve(
     State(state): State<Arc<AppState>>,
     user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     axum::extract::Path(job_id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
     ValidJson(req): ValidJson<BrowserApproveRequest>,
 ) -> ApiResult<Json<Value>> {
     checked_job_id(&job_id)?;
@@ -777,6 +783,7 @@ pub async fn job_approve(
     }
     let owner = super::auth::context_owner(user);
     let pending = state.browser_jobs.pending(&owner, &job_id).map_err(verdict_refused)?;
+    let key = super::auth::session_cookie(&headers).map(|token| crate::common::authn::hash_token(&token));
     // Reload policy after the wait and before the send (AGENTS.md).
     // The policy file is read on the blocking pool, never on an async worker.
     // The verdict below names the request again, so one that was decided or
@@ -796,20 +803,30 @@ pub async fn job_approve(
         .await;
     if blocked {
         // The owner's no, so the child stops waiting and the request is held.
-        if let Ok(shown) = state.browser_jobs.verdict(&owner, &job_id, (req.request, None), false) {
+        if let Ok(shown) = state.browser_jobs.verdict(&owner, &job_id, req.request, Verdict::Deny) {
             audit_approval(&state, &owner, &job_id, &shown, "refused_by_policy", None);
         }
         return Err(policy_changed());
     }
-    if pending["expires_at"]
-        .as_f64()
-        .is_none_or(|until| crate::common::now_ts() >= until)
-    {
-        return Err(verdict_refused(VerdictRefusal::NothingWaiting));
-    }
+    // Policy I/O and the job mutex can both make us wait. Check the
+    // committed session without a SQLite touch under that mutex.
+    let authorized =
+        || {
+            state.auth.as_ref().zip(key.as_ref()).is_some_and(|(auth, key)| {
+                auth.session_permits(key, &owner, crate::common::authz::Capability::BrowserUse)
+            })
+        };
     let shown = state
         .browser_jobs
-        .verdict(&owner, &job_id, (req.request, Some(&req.sha256)), true)
+        .verdict(
+            &owner,
+            &job_id,
+            req.request,
+            Verdict::Approve {
+                sha256: &req.sha256,
+                authorized: &authorized,
+            },
+        )
         .map_err(verdict_refused)?;
     audit_approval(&state, &owner, &job_id, &shown, "approved", Some(req.reason.trim()));
     Ok(Json(
@@ -829,7 +846,7 @@ pub async fn job_deny(
     let owner = super::auth::context_owner(user);
     let shown = state
         .browser_jobs
-        .verdict(&owner, &job_id, (req.request, None), false)
+        .verdict(&owner, &job_id, req.request, Verdict::Deny)
         .map_err(verdict_refused)?;
     audit_approval(&state, &owner, &job_id, &shown, "denied", None);
     Ok(Json(

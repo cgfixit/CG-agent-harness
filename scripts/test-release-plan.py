@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import textwrap
 import sys
 from pathlib import Path
 import unittest
@@ -122,6 +123,43 @@ class ReleasePlanTests(unittest.TestCase):
                 self.assertEqual((result["superseded"], result["should_release"]), ("false", "true"))
         # A workflows directory only one side has is a difference too.
         self.assertEqual(recheck("workflow_run", listing("w1"), [])[0]["should_release"], "false")
+
+    def test_publish_step_handles_a_tag_that_moved_during_the_build(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+        step = workflow.read_text().split("- name: Require the original plan\n", 1)[1]
+        block = step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(block)
+
+        def run(original, current, ready, superseded, gh_exit=0):
+            with tempfile.TemporaryDirectory() as tmp:
+                output, calls, gh = Path(tmp) / "output", Path(tmp) / "calls", Path(tmp) / "gh"
+                output.touch()
+                calls.touch()
+                gh.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexit {gh_exit}\n')
+                gh.chmod(0o755)
+                env = {"PATH": tmp + os.pathsep + os.environ["PATH"], "GITHUB_OUTPUT": str(output),
+                       "GITHUB_REPOSITORY": "example/repo", "ORIGINAL_TAG": original,
+                       "CURRENT_TAG": current, "READY": ready, "SUPERSEDED": superseded}
+                done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+                return done.returncode, done.stdout, output.read_text(), calls.read_text().splitlines()
+
+        dispatch = ["workflow run release.yml --repo example/repo --ref main -f publish=true"]
+        # Run 52129346325: superseded, and an earlier run had taken its tag.
+        code, out, output, calls = run("v0.1.133", "v0.1.134", "false", "true")
+        self.assertEqual((code, output, calls), (0, "", []))
+        self.assertIn("::notice title=Release superseded::", out)
+        # Run 52076134684: not superseded, so only a new plan can release main.
+        code, out, output, calls = run("v0.1.132", "v0.1.133", "true", "false")
+        self.assertEqual((code, output, calls), (0, "", dispatch))
+        self.assertIn("::notice title=Release re-dispatched::", out)
+        # A refused dispatch must not look like a release was arranged.
+        code, out, output, _ = run("v0.1.132", "v0.1.133", "true", "false", gh_exit=1)
+        self.assertEqual((code, output), (1, ""))
+        self.assertNotIn("::notice", out)
+        self.assertEqual(run("v0.1.1", "v0.1.1", "true", "false")[2:], ("publish=true\n", []))
+        self.assertEqual(run("v0.1.1", "v0.1.1", "false", "false"), (1, "", "", []))
+        publish = workflow.read_text().split("\n  publish:\n", 1)[1].split("    steps:\n", 1)[0]
+        self.assertIn("      actions: write", publish)
 
     def test_workflows_listing_fails_closed_on_an_unexpected_shape(self):
         self.assertEqual(module.workflows_tree([{"name": "workflows", "type": "dir", "sha": "w1"}]), "w1")

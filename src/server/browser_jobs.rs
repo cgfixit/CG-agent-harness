@@ -30,6 +30,16 @@ const MAX_SHORT_EVENT_BYTES: usize = 512;
 const MAX_SHOWN_URL_CHARS: usize = 8_192;
 const MAX_SHOWN_PREVIEW_CHARS: usize = 2_000;
 
+/// Only an approval can release a request. It must bind the reviewed
+/// body and check the current sign-in under the job lock.
+pub enum Verdict<'a> {
+    Deny,
+    Approve {
+        sha256: &'a str,
+        authorized: &'a dyn Fn() -> bool,
+    },
+}
+
 /// Why a verdict was not passed on.
 #[derive(Debug, PartialEq)]
 pub enum VerdictRefusal {
@@ -39,6 +49,8 @@ pub enum VerdictRefusal {
     NothingWaiting,
     /// The verdict names a different request than the one waiting.
     Stale,
+    /// The original sign-in no longer authorizes the operation.
+    Unauthorized,
 }
 
 /// How a job's task ended, as its routes report it.
@@ -76,6 +88,21 @@ struct BrowserJob {
 impl BrowserJob {
     fn ended(&self) -> bool {
         !matches!(self.status, JOB_RUNNING | JOB_WAITING | JOB_CANCELLING)
+    }
+
+    fn cancel(&mut self) -> bool {
+        if !matches!(self.status, JOB_RUNNING | JOB_WAITING) {
+            return false;
+        }
+        self.status = JOB_CANCELLING;
+        self.pending = None;
+        if let Some(cancel) = &self.cancel {
+            // The child denies any held request. The token also stops a child
+            // whose input channel has already closed.
+            let _ = cancel.input.send(b"cancel\n".to_vec());
+            cancel.token.cancel();
+        }
+        true
     }
 
     fn to_json(&self) -> Value {
@@ -181,8 +208,8 @@ impl BrowserJobs {
         &self,
         owner: &str,
         job_id: &str,
-        (request, sha256): (u64, Option<&str>),
-        allow: bool,
+        request: u64,
+        verdict: Verdict<'_>,
     ) -> Result<Value, VerdictRefusal> {
         let mut jobs = self.lock();
         let job = jobs
@@ -192,12 +219,28 @@ impl BrowserJobs {
         let (JOB_WAITING, Some(pending)) = (job.status, &job.pending) else {
             return Err(VerdictRefusal::NothingWaiting);
         };
-        if pending["request"].as_u64() != Some(request)
-            || sha256.is_some_and(|sha256| pending["sha256"].as_str() != Some(sha256))
-        {
+        if pending["request"].as_u64() != Some(request) {
             return Err(VerdictRefusal::Stale);
         }
-        let line = json!({"verdict": if allow { "approve" } else { "deny" }, "id": request});
+        let decision = match verdict {
+            Verdict::Deny => "deny",
+            Verdict::Approve { sha256, authorized } => {
+                if pending["expires_at"]
+                    .as_f64()
+                    .is_none_or(|until| crate::common::now_ts() >= until)
+                {
+                    return Err(VerdictRefusal::NothingWaiting);
+                }
+                if pending["sha256"].as_str() != Some(sha256) {
+                    return Err(VerdictRefusal::Stale);
+                }
+                if !authorized() {
+                    return Err(VerdictRefusal::Unauthorized);
+                }
+                "approve"
+            }
+        };
+        let line = json!({"verdict": decision, "id": request});
         if let Some(cancel) = &job.cancel {
             // A child that already exited has no reader; its job ends by itself.
             let _ = cancel.input.send(format!("{line}\n").into_bytes());
@@ -225,17 +268,19 @@ impl BrowserJobs {
     pub fn cancel(&self, owner: &str, job_id: &str) -> Option<Value> {
         let mut jobs = self.lock();
         let job = jobs.iter_mut().find(|job| job.owner == owner && job.job_id == job_id)?;
-        if matches!(job.status, JOB_RUNNING | JOB_WAITING) {
-            job.status = JOB_CANCELLING;
-            // The child answers its own waiting request with a no.
-            job.pending = None;
-            if let Some(cancel) = &job.cancel {
-                // A child that already exited has no reader; the token still ends the task.
-                let _ = cancel.input.send(b"cancel\n".to_vec());
-                cancel.token.cancel();
+        job.cancel();
+        Some(job.to_json())
+    }
+
+    /// Stop only the affected owner's active jobs, including held requests.
+    pub(super) fn cancel_owner(&self, owner: &str) -> usize {
+        let mut stopped = 0;
+        for job in self.lock().iter_mut() {
+            if job.owner == owner && job.cancel() {
+                stopped += 1;
             }
         }
-        Some(job.to_json())
+        stopped
     }
 
     /// Set the terminal state, once. A second call changes nothing. A job
@@ -375,6 +420,34 @@ mod tests {
         assert_eq!(jobs.cancel("admin-1", "a").unwrap()["status"], JOB_CANCELLED);
     }
 
+    #[test]
+    fn account_change_cancels_only_its_own_held_jobs_once() {
+        let jobs = BrowserJobs::default();
+        let (sent, token) = start(&jobs, "a", "admin-1");
+        let (other, other_token) = start(&jobs, "b", "admin-2");
+        let sha = "ab".repeat(32);
+        jobs.note_line("a", &waiting(7, &sha));
+        jobs.note_line("b", &waiting(8, &sha));
+        assert_eq!(jobs.cancel_owner("admin-1"), 1);
+        assert_eq!(jobs.cancel_owner("admin-1"), 0);
+        assert_eq!(
+            jobs.verdict("admin-1", "a", 7, approve(&sha)),
+            Err(VerdictRefusal::NothingWaiting)
+        );
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), vec![b"cancel\n".to_vec()]);
+        assert!(token.is_cancelled());
+        assert!(!other_token.is_cancelled());
+        assert!(other.try_recv().is_err());
+        assert_eq!(jobs.pending("admin-2", "b").unwrap()["request"], 8);
+    }
+
+    fn approve(sha256: &str) -> Verdict<'_> {
+        Verdict::Approve {
+            sha256,
+            authorized: &|| true,
+        }
+    }
+
     fn waiting(id: u64, body_sha: &str) -> String {
         json!({"event": "waiting", "wait_sec": 120, "question": {
             "approve": id, "method": "POST", "url": "https://example.com/save", "content_type": "text/plain",
@@ -392,7 +465,7 @@ mod tests {
         let sha = "ab".repeat(32);
         let other = "cd".repeat(32);
         assert_eq!(
-            jobs.verdict("admin-1", "a", (7, Some(&sha)), true),
+            jobs.verdict("admin-1", "a", 7, approve(&sha)),
             Err(VerdictRefusal::NothingWaiting)
         );
         jobs.note_line("a", &waiting(7, &sha));
@@ -401,32 +474,44 @@ mod tests {
         assert_eq!(job["pending"]["preview"], "qty=2");
         assert_eq!(job["pending"]["request"], 7);
         assert_eq!(
-            jobs.verdict("admin-2", "a", (7, Some(&sha)), true),
+            jobs.verdict("admin-2", "a", 7, approve(&sha)),
             Err(VerdictRefusal::NoJob)
         );
         assert_eq!(
-            jobs.verdict("admin-1", "a", (6, Some(&sha)), true),
+            jobs.verdict("admin-1", "a", 6, approve(&sha)),
             Err(VerdictRefusal::Stale)
         );
         assert_eq!(
-            jobs.verdict("admin-1", "a", (7, Some(&other)), true),
+            jobs.verdict("admin-1", "a", 7, approve(&other)),
             Err(VerdictRefusal::Stale)
         );
         assert!(sent.try_recv().is_err(), "a refused verdict writes nothing");
-        let shown = jobs.verdict("admin-1", "a", (7, Some(&sha)), true).unwrap();
+        let revoked = Verdict::Approve {
+            sha256: &sha,
+            authorized: &|| {
+                assert!(jobs.0.try_lock().is_err());
+                false
+            },
+        };
+        assert_eq!(
+            jobs.verdict("admin-1", "a", 7, revoked),
+            Err(VerdictRefusal::Unauthorized)
+        );
+        assert!(sent.try_recv().is_err());
+        let shown = jobs.verdict("admin-1", "a", 7, approve(&sha)).unwrap();
         assert_eq!(shown["url"], "https://example.com/save");
         assert_eq!(
             String::from_utf8(sent.try_recv().unwrap()).unwrap(),
             "{\"id\":7,\"verdict\":\"approve\"}\n"
         );
         assert_eq!(
-            jobs.verdict("admin-1", "a", (7, Some(&sha)), true),
+            jobs.verdict("admin-1", "a", 7, approve(&sha)),
             Err(VerdictRefusal::NothingWaiting)
         );
         assert_eq!(jobs.get("admin-1", "a").unwrap()["status"], JOB_RUNNING);
         // A deny needs no hash; a resumed line clears a question nobody answered.
         jobs.note_line("a", &waiting(8, &sha));
-        jobs.verdict("admin-1", "a", (8, None), false).unwrap();
+        jobs.verdict("admin-1", "a", 8, Verdict::Deny).unwrap();
         assert!(String::from_utf8(sent.try_recv().unwrap())
             .unwrap()
             .contains("\"deny\""));
@@ -470,7 +555,7 @@ mod tests {
         jobs.cancel("admin-1", "a");
         assert_eq!(jobs.pending("admin-1", "a"), Err(VerdictRefusal::NothingWaiting));
         assert_eq!(
-            jobs.verdict("admin-1", "a", (2, Some(&sha)), true),
+            jobs.verdict("admin-1", "a", 2, approve(&sha)),
             Err(VerdictRefusal::NothingWaiting)
         );
     }

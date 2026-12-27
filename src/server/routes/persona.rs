@@ -338,8 +338,10 @@ impl Validate for EditRequest {
 }
 pub async fn edit(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     ValidJson(req): ValidJson<EditRequest>,
 ) -> ApiResult<Json<Value>> {
+    let owner = super::auth::context_owner(user);
     if !req.confirm {
         return Err(error("SOUL_CONFIRM", "Explicit confirmation is required"));
     }
@@ -347,7 +349,10 @@ pub async fn edit(
         let _guard = EDIT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         recover_apply(&state)?;
         let rev = save(&state, &req.content, &req.base_revision)?;
-        state.audit.log(json!({"event":"soul_human_edit","revision":rev}));
+        // The persona is shared by every account: audited with who changed it.
+        state
+            .audit
+            .log(json!({"event":"soul_human_edit","owner":owner,"revision":rev}));
         Ok(Json(json!({"revision":rev,"saved":true})))
     })
     .await
@@ -657,8 +662,10 @@ pub async fn preview(
 
 pub async fn propose(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     ValidJson(req): ValidJson<EditRequest>,
 ) -> ApiResult<Json<Value>> {
+    let owner = super::auth::context_owner(user);
     super::structured_memory::off_worker(move || {
         let _guard = EDIT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         recover_apply(&state)?;
@@ -681,6 +688,9 @@ pub async fn propose(
             serde_json::to_string_pretty(&proposal).unwrap().as_bytes(),
         )
         .map_err(|_| io_error())?;
+        state.audit.log(
+            json!({"event":"soul_proposal_submitted","owner":owner,"id":id,"revision":proposal["revision"]}),
+        );
         Ok(Json(proposal))
     })
     .await
@@ -729,9 +739,11 @@ impl Validate for DecisionRequest {
 }
 pub async fn decide(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     Path(id): Path<String>,
     ValidJson(req): ValidJson<DecisionRequest>,
 ) -> ApiResult<Json<Value>> {
+    let owner = super::auth::context_owner(user);
     if !req.confirm {
         return Err(error("SOUL_CONFIRM", "Explicit confirmation is required"));
     }
@@ -768,7 +780,7 @@ pub async fn decide(
         }
         state
             .audit
-            .log(json!({"event":"soul_proposal_decision","id":id,"status":record["status"]}));
+            .log(json!({"event":"soul_proposal_decision","owner":owner,"id":id,"status":record["status"]}));
         Ok(Json(record))
     })
     .await

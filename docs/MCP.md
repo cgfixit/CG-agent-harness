@@ -90,11 +90,10 @@ facts.
 `mcp_keys.sqlite3` holds only secret hashes, beside an initialization
 marker. `mcp-key list` shows metadata; `mcp-key revoke <id> --confirm
 --reason <reason>` revokes. Disabling, deleting or demoting the owner to
-auditor disables their keys; promotion restores none. Owner binding is
-fixed. Each query rechecks scope and owner (a running read may finish);
-unknown and foreign IDs answer alike. On Unix the database and marker must
-be owner-owned, private, regular, unlinked files; missing initialized
-storage or a bad schema refuses.
+auditor disables their keys; promotion restores none. Admission and delivery recheck keys and owners. Local keys
+read local memory only. Failed retirement blocks restoration;
+unknown and foreign IDs answer alike. Unix requires private, owner-owned regular files without links.
+Missing initialized storage or invalid schemas fail closed.
 
 ## Bounds and failures
 
