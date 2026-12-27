@@ -45,6 +45,20 @@ struct Gateway {
     rates: Mutex<Rates>,
 }
 impl Gateway {
+    fn owner_permitted(&self, principal: &Principal) -> bool {
+        // Local keys name the dedicated local namespace, never a portal account.
+        principal.owner_id == "local"
+            || self
+                .state
+                .auth
+                .as_ref()
+                .is_some_and(|auth| auth.owner_permits(&principal.owner_id, crate::common::authz::Capability::OwnData))
+    }
+
+    fn authorized(&self, principal: &Principal) -> bool {
+        self.keys.still_authorized(principal) && self.owner_permitted(principal)
+    }
+
     fn rate(&self, key: Option<&str>) -> bool {
         let mut r = self.rates.lock().unwrap_or_else(|p| p.into_inner());
         if r.since.elapsed() >= Duration::from_secs(60) {
@@ -129,14 +143,14 @@ async fn guard(State(g): State<Arc<Gateway>>, mut request: Request, next: Next) 
         })
         .await;
         let principal = match verified {
-            Ok(Ok(p)) => p,
+            Ok(Ok(p)) if g.owner_permitted(&p) => p,
             _ => return refusal(&g, StatusCode::UNAUTHORIZED, "MCP_AUTH_REQUIRED"),
         };
         if !g.rate(Some(&principal.key_id)) {
             return refusal(&g, StatusCode::TOO_MANY_REQUESTS, "MCP_RATE_LIMIT");
         }
         request.extensions_mut().insert(principal.clone());
-        request.extensions_mut().insert(permit);
+        request.extensions_mut().insert(permit.clone());
         let response = next.run(request).await;
         // Bound the complete serialized response, including protocol overhead and SDK content copies.
         let (mut parts, body) = response.into_parts();
@@ -144,6 +158,19 @@ async fn guard(State(g): State<Arc<Gateway>>, mut request: Request, next: Next) 
             Ok(body) => body,
             Err(_) => return refusal(&g, StatusCode::PAYLOAD_TOO_LARGE, "MCP_RESULT_LIMIT"),
         };
+        // Protocol processing and response buffering may have waited. Check
+        // the key row off-worker and the current owner before releasing bytes.
+        let gateway = g.clone();
+        let current = principal.clone();
+        if !tokio::task::spawn_blocking(move || {
+            let _hold = permit;
+            gateway.authorized(&current)
+        })
+        .await
+        .unwrap_or(false)
+        {
+            return refusal(&g, StatusCode::UNAUTHORIZED, "MCP_AUTH_REQUIRED");
+        }
         parts
             .headers
             .insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
@@ -218,7 +245,7 @@ impl Handler {
         ))
     }
     fn read(g: &Gateway, p: &Principal, name: &str, args: Value) -> Result<Value, &'static str> {
-        if !g.keys.still_authorized(p) {
+        if !g.authorized(p) {
             return Err("MCP_AUTH_REQUIRED");
         }
         if !g.settings.tools.contains(name) {
@@ -285,11 +312,11 @@ impl ServerHandler for Handler {
         let Some((principal, permit)) = Self::principal(&context) else {
             return Err(McpError::invalid_request("MCP_AUTH_REQUIRED", None));
         };
-        let keys = self.0.keys.clone();
+        let gateway = self.0.clone();
         let p = principal.clone();
         if !tokio::task::spawn_blocking(move || {
             let _hold = permit;
-            keys.still_authorized(&p)
+            gateway.authorized(&p)
         })
         .await
         .unwrap_or(false)

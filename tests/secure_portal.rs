@@ -1627,7 +1627,7 @@ async fn a_retired_role_is_migrated_and_audited_once_at_boot() {
     assert_eq!(whoami["role"], "auditor", "the migrated account signs in as auditor");
 }
 
-/// The gateway authenticates by the key row alone and `auditor` holds no memory
+/// The gateway checks the key row and the current owner. `auditor` holds no memory
 /// read, so a role change to `auditor` retires that owner's machine keys and
 /// none is minted for one. A later promotion does not bring a key back.
 #[tokio::test]
@@ -1692,6 +1692,71 @@ async fn an_account_made_auditor_loses_its_machine_keys_and_gets_no_new_one() {
         keys.authenticate(&token).is_err(),
         "a promotion does not re-enable a key"
     );
+}
+
+#[tokio::test]
+async fn restoring_account_access_requires_completed_machine_key_retirement() {
+    use cgagentharness::server::mcp_keys::{KeyStore, OwnerCheck};
+    let model = start_mock_model().await;
+    let server = spawn_server(&model.base_url(), ServerOptions::default().with("auth.enabled", "true")).await;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&server.home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let auth = server.state.auth.as_ref().unwrap();
+    let secret = cgagentharness::common::random_urlsafe(24);
+    auth.create_user("ops-admin", &secret, "admin").unwrap();
+    auth.create_user("worker", &cgagentharness::common::random_urlsafe(24), "operator")
+        .unwrap();
+    let admin = login(&server, "ops-admin", &secret).await;
+    let owner = auth.get_user("worker").unwrap().user_id;
+    let keys = KeyStore::open(&server.state.home, 8).unwrap();
+    let mint = || {
+        keys.mint(
+            &owner,
+            "fixture",
+            OwnerCheck::EnabledOwners(std::slice::from_ref(&owner)),
+        )
+        .unwrap()
+    };
+    let (key, _) = mint();
+    // Simulate an interrupted retirement by committing only the account change.
+    auth.disable_user("worker").unwrap();
+    let enable = || {
+        request(
+            &server,
+            &admin,
+            Method::POST,
+            "/api/auth/users/worker/disabled",
+            json!({"disabled":false}),
+        )
+    };
+    let denied = enable().await;
+    assert_eq!(denied.status(), 500);
+    assert_eq!(
+        denied.json::<Value>().await.unwrap()["detail"]["code"],
+        "MCP_KEYS_REFUSED"
+    );
+    assert!(auth.get_user("worker").unwrap().disabled);
+    keys.revoke(&key.key_id).unwrap();
+    assert_eq!(enable().await.status(), 200);
+
+    let (key, _) = mint();
+    auth.set_role("worker", "auditor").unwrap();
+    let promote = || {
+        request(
+            &server,
+            &admin,
+            Method::POST,
+            "/api/auth/users/worker/role",
+            json!({"role":"operator"}),
+        )
+    };
+    assert_eq!(promote().await.status(), 500);
+    assert_eq!(auth.get_user("worker").unwrap().role, "auditor");
+    keys.revoke(&key.key_id).unwrap();
+    assert_eq!(promote().await.status(), 200);
 }
 
 /// Work an account already started stops when the account loses the

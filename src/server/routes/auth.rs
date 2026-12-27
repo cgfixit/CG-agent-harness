@@ -493,6 +493,9 @@ pub async fn set_disabled(
         if body.disabled && mgr.is_last_enabled_admin_account(&username) {
             return Err(map_auth_error(&HarnessError::auth_last_admin()));
         }
+        if target.disabled && !body.disabled {
+            require_retired_keys(&state, &target.user_id)?;
+        }
         audited_account_change(
             &state,
             "account.disabled_set",
@@ -521,6 +524,16 @@ fn revoke_owner_automation(state: &AppState, owner: &str) -> ApiResult<()> {
             .map_err(|error| ApiError::from_err(StatusCode::INTERNAL_SERVER_ERROR, &error))?;
     }
     Ok(())
+}
+
+fn require_retired_keys(state: &AppState, owner: &str) -> ApiResult<()> {
+    crate::server::mcp_keys::KeyStore::ensure_retired(&state.home, owner).map_err(|_| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "MCP_KEYS_REFUSED",
+            "Verify machine key retirement before restoring account access.",
+        )
+    })
 }
 
 fn disable_machine_keys(state: &AppState, owner: &str) -> ApiResult<()> {
@@ -736,6 +749,11 @@ pub async fn set_role(
         if !authz::is_role(&new_role, authz::Role::Admin) && manager.is_last_enabled_admin_account(&username) {
             return Err(map_auth_error(&HarnessError::auth_last_admin()));
         }
+        if !crate::server::mcp_keys::owner_may_hold_keys(&target.role)
+            && crate::server::mcp_keys::owner_may_hold_keys(&new_role)
+        {
+            require_retired_keys(&state, &target.user_id)?;
+        }
         audited_account_change(
             &state,
             "account.role_set",
@@ -749,8 +767,7 @@ pub async fn set_role(
             .get_user(&username)
             .filter(|user| user.user_id == target.user_id)
         {
-            // A machine key reads its owner's facts and the gateway checks only
-            // the key row, so a role that holds no memory read keeps no key.
+            // Retire keys permanently when the new role loses memory access.
             // After the audit line, as disable does: a failed retirement is
             // returned, with the role change already on record.
             // A running coding job or research run started under the old
