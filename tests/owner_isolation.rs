@@ -645,7 +645,7 @@ async fn reply_is_withheld_after(what: &str, revoke: impl FnOnce(&cgagentharness
         axum::extract::State(s.state.clone()),
         axum::extract::ConnectInfo(s.addr),
         Some(axum::Extension(user)),
-        axum::http::HeaderMap::new(),
+        axum::http::HeaderMap::from_iter([(axum::http::header::COOKIE, alice.parse().unwrap())]),
         cgagentharness::server::schemas::ValidJson(
             serde_json::from_value(json!({"message":"remember metric units","session_id":sid})).unwrap(),
         ),
@@ -687,4 +687,185 @@ async fn reply_is_withheld_after(what: &str, revoke: impl FnOnce(&cgagentharness
     s.state.audit.flush_async().await;
     let audit = std::fs::read_to_string(s.home.join("logs/audit.jsonl")).unwrap();
     assert!(audit.contains("\"chat_reply_withheld\""));
+}
+
+#[tokio::test]
+async fn late_chat_checks_buffered_stream_events_when_read() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default().with("auth.enabled", "true")).await;
+    s.state.settings.lock().unwrap().web_enabled = false;
+    let (owner, cookie) = account(&s, "alice", "operator").await;
+    let auth = s.state.auth.as_ref().unwrap();
+    let created = json_request(&s, &cookie, Method::POST, "/api/sessions", json!({})).await;
+    let sid = created["session_id"].as_str().unwrap();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("accept", "text/event-stream".parse().unwrap());
+    headers.insert("cookie", cookie.parse().unwrap());
+    let response = cgagentharness::server::routes::core::chat(
+        axum::extract::State(s.state.clone()),
+        axum::extract::ConnectInfo(s.addr),
+        Some(axum::Extension(auth.get_user("alice").unwrap())),
+        headers,
+        cgagentharness::server::schemas::ValidJson(
+            serde_json::from_value(json!({"message":"hello","session_id":sid})).unwrap(),
+        ),
+    )
+    .await;
+    // Leave the body unpolled until the reply is complete and the turn has
+    // released its lease. The mock response fits in the bounded channel.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while s.state.store.for_owner(&owner).get(sid).unwrap().tally.exchanges == 0
+            || s.state.generation_gate.is_held()
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(auth.logout(cookie.split_once('=').unwrap().1).unwrap());
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let stream = std::str::from_utf8(&bytes).unwrap();
+    assert!(stream.contains("AUTH_REQUIRED"));
+    assert!(!stream.contains("pong"));
+    assert!(!stream.contains("\"done\""));
+}
+
+#[tokio::test]
+async fn late_chat_checks_the_sign_in_after_spend_and_memory_waits() {
+    for stream in [false, true] {
+        late_reply(stream, LateChange::Role).await;
+        late_reply(stream, LateChange::LogoutAtQueue).await;
+        late_reply(stream, LateChange::Portal).await;
+    }
+}
+
+enum LateChange {
+    Role,
+    LogoutAtQueue,
+    Portal,
+}
+
+async fn late_reply(stream: bool, change: LateChange) {
+    let at_queue = matches!(change, LateChange::LogoutAtQueue);
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("auth.enabled", "true")
+            .with("logging.audit_lease_wait_ms", "5000")
+            .with("structured_memory.enabled", "true")
+            .with("structured_memory.episode_capture", "true")
+            .with("structured_memory.auto_suggest_chat", "true")
+            .with("structured_memory.suggestion_mode", "both")
+            .with("structured_memory.suggestion_idle_ms", "30000"),
+    )
+    .await;
+    s.state.settings.lock().unwrap().web_enabled = false;
+    let (owner, cookie) = account(&s, "alice", "operator").await;
+    let created = json_request(&s, &cookie, Method::POST, "/api/sessions", json!({})).await;
+    let sid = created["session_id"].as_str().unwrap();
+    let memory = s.state.structured_memory.as_ref().unwrap();
+
+    let admin = if matches!(change, LateChange::Portal) {
+        Some(account(&s, "manager", "admin").await.1)
+    } else {
+        None
+    };
+
+    // Hold exactly one boundary. A saved exchange proves the writer accepted
+    // the owner. A saved episode also proves the first memory step completed.
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let state = s.state.clone();
+    let lease = s.home.join("logs/spend.jsonl.lock");
+    let holder = tokio::task::spawn_blocking(move || {
+        let _queue = at_queue.then(|| state.memory_suggestions.hold_queue());
+        let _spend = (!at_queue).then(|| cgagentharness::common::file_lease::FileLease::acquire(&lease, true).unwrap());
+        ready.send(()).unwrap();
+        let _ = wait.recv();
+    });
+    held.await.unwrap();
+    let request = s
+        .req(Method::POST, "/api/chat")
+        .header("cookie", &cookie)
+        .header(
+            "accept",
+            if stream {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+        )
+        .json(&json!({"message":"prefer metric units","session_id":sid}));
+    let chat = tokio::spawn(async move {
+        let response = request.send().await.unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while s.state.store.for_owner(&owner).get(sid).unwrap().tally.exchanges == 0
+            || (at_queue && memory.episode_count(&owner).unwrap() == 0)
+        {
+            assert!(!chat.is_finished(), "the fixture missed the wait");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("chat reached the held boundary");
+    let auth = s.state.auth.as_ref().unwrap();
+    if at_queue {
+        // Single-session logout leaves account-wide revocation counts alone.
+        assert!(auth.logout(cookie.split_once('=').unwrap().1).unwrap());
+    } else if let Some(admin) = admin {
+        // The portal also cancels the active turn, which may race the writer.
+        json_request(
+            &s,
+            &admin,
+            Method::POST,
+            "/api/auth/users/alice/role",
+            json!({"role":"auditor"}),
+        )
+        .await;
+    } else {
+        auth.set_role("alice", "auditor").unwrap();
+    }
+    release.send(()).unwrap();
+    holder.await.unwrap();
+    let (status, body) = chat.await.unwrap();
+    let error: Value = if stream {
+        assert_eq!(status, 200);
+        let events: Vec<Value> = body
+            .lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(!events.iter().any(|e| e["type"] == "done"));
+        let last = events.last().unwrap();
+        assert_eq!(last["type"], "error");
+        assert_eq!(last["status"], 401);
+        last["error"].clone()
+    } else {
+        assert_eq!(status, 401);
+        serde_json::from_str(&body).unwrap()
+    };
+    assert_eq!(error["detail"]["code"], "AUTH_REQUIRED");
+    assert!(!error.to_string().contains("pong"));
+    assert!(!error.to_string().contains("nothing was saved"));
+    assert!(error.get("web_tools").is_none());
+    let stored = s.state.store.for_owner(&owner).get(sid).unwrap();
+    assert_eq!(stored.tally.exchanges, 1);
+    assert_eq!(stored.messages.last().unwrap().text, "pong");
+    let ledger = s.home.join("logs/spend.jsonl");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !std::fs::read_to_string(&ledger).is_ok_and(|s| !s.trim().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the pending spend writer completed");
+    assert_eq!(std::fs::read_to_string(ledger).unwrap().lines().count(), 1);
+    assert_eq!(memory.episode_count(&owner).unwrap(), usize::from(at_queue));
+    assert!(memory.list_consolidation_runs(&owner).unwrap().is_empty());
+    s.state.audit.flush_async().await;
+    let audit = std::fs::read_to_string(s.home.join("logs/audit.jsonl")).unwrap();
+    assert_eq!(audit.matches("\"chat_reply_withheld\"").count(), 1);
 }

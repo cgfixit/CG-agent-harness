@@ -25,7 +25,7 @@ use crate::common::auth_store::OwnerLapse;
 use crate::common::authz::Capability;
 use crate::common::errors::{HarnessError, Result};
 use crate::server::config_reload::LoopLimits;
-use crate::server::routes::core::{chat_inner, turn_completion, LoopTurn};
+use crate::server::routes::core::{chat_inner, turn_completion, ChatTurn, LoopTurn};
 use crate::server::schemas::ChatRequest;
 
 /// Mirror of the console `LOOP_GOAL_REMINDER_CHARS`: the goal restated next to
@@ -978,7 +978,7 @@ async fn run_turns(
             }),
             stop: &cancel,
         };
-        let result = chat_inner(state.clone(), peer, user, req, None, Some(loop_turn)).await;
+        let result = chat_inner(state.clone(), peer, user, req, None, ChatTurn::Loop(loop_turn)).await;
         run.stats.total_completion_tokens = run
             .stats
             .total_completion_tokens
