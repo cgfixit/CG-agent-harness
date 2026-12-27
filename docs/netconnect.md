@@ -76,8 +76,8 @@ enablement from invocation.
 
 Only diagnostics can go active. `passive_listen` joins no multicast.
 Discovery, port scanning, throughput, anomaly detection and device control
-are flags without implementations; a configured throughput endpoint may warn
-at load and is never contacted.
+are flags without implementations; a configured throughput endpoint makes the
+CLI warn and is never contacted.
 
 ## Diagnostics
 
