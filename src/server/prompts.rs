@@ -2,6 +2,7 @@
 //! Chat starts without a repository assignment. Optional skill context, persona,
 //! goal, web and notes do not grant execution authority.
 
+use super::structured_memory::{format_selected_facts, DroppedSelection, RecallResult};
 use serde::Serialize;
 use std::path::Path;
 
@@ -258,9 +259,7 @@ pub struct PromptInputs<'a> {
     pub style_name: Option<&'a str>,
     pub goal: Option<&'a str>,
     pub web_context: Option<&'a str>,
-    pub memory_context: Option<&'a str>,
-    pub selected_facts_context: Option<&'a str>,
-    pub memory_budget: MemoryBudget,
+    pub memory: Option<&'a AssembledMemory>,
     pub memory_enabled: bool,
     pub auto_suggest_chat: bool,
     pub auto_suggest_coding: bool,
@@ -279,7 +278,7 @@ pub struct PromptInputs<'a> {
     pub web_reads: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryBudget {
     pub total: usize,
     pub pinned_reserved: usize,
@@ -296,44 +295,69 @@ impl MemoryBudget {
     }
 }
 
+/// The receipt and both prompt layouts are produced together. A fact's
+/// provenance, label, revision and entire body must fit before we report it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssembledMemory {
     pub pinned: String,
     pub facts: String,
     pub combined: String,
-    pub pinned_chars: usize,
-    pub fact_chars: usize,
+    pub budget: MemoryBudget,
+    pub recalled: RecallResult,
 }
 
-/// Deterministic split of the 3000-character memory body.
-///
-/// When both pinned notes and selected facts are present, each is clipped to
-/// its reserved slice (`pinned_prompt_chars` / `selected_fact_prompt_chars`,
-/// default 1500/1500). Unused reserved capacity is not transferred. When only
-/// one source is present, it may use the full `MAX_MEMORY_CHARS` budget.
-pub fn assemble_memory_sections(pinned: &str, facts: &str, budget: MemoryBudget) -> AssembledMemory {
-    let pinned_raw = pinned.trim();
-    let facts_raw = facts.trim();
-    let (pinned_cap, facts_cap) = match (pinned_raw.is_empty(), facts_raw.is_empty()) {
-        (false, false) => (budget.pinned_reserved, budget.facts_reserved),
-        (false, true) => (budget.total, 0),
-        (true, false) => (0, budget.total),
-        (true, true) => (0, 0),
+pub fn assemble_memory_sections(pinned: &str, mut recalled: RecallResult, budget: MemoryBudget) -> AssembledMemory {
+    let pinned = pinned.trim();
+    let shared = !pinned.is_empty() && !recalled.injected.is_empty();
+    let pinned = clipped(Some(pinned), if shared { budget.pinned_reserved } else { budget.total });
+    // Reserve the join even when the chat puts these sections in separate
+    // messages. A loop and its preview must admit the same complete rows.
+    let separator = if pinned.is_empty() { "" } else { "\n\n" };
+    let cap = if shared {
+        budget
+            .facts_reserved
+            .min(budget.total.saturating_sub(pinned.chars().count() + separator.len()))
+    } else {
+        budget.total
     };
-    let pinned = clipped(Some(pinned_raw), pinned_cap);
-    let facts = clipped(Some(facts_raw), facts_cap);
-    let mut combined = pinned.clone();
-    if !pinned.is_empty() && !facts.is_empty() {
-        combined.push_str("\n\n");
+    let mut facts = String::new();
+    for fact in std::mem::take(&mut recalled.injected) {
+        // The turn fence would rewrite these strings after budgeting.
+        if [TURN_CONTEXT_OPEN, TURN_CONTEXT_CLOSE]
+            .iter()
+            .any(|marker| fact.content.contains(marker) || fact.category.contains(marker))
+        {
+            recalled.dropped.push(DroppedSelection {
+                id: fact.id,
+                reason: "reserved_marker",
+            });
+            continue;
+        }
+        // The first admitted search hit changes the header for the entire
+        // block. Reuse the formatter on the bounded selection in priority order.
+        recalled.injected.push(fact);
+        let block = format_selected_facts(&recalled.injected);
+        if block.chars().count() <= cap {
+            facts = block;
+        } else {
+            let fact = recalled.injected.pop().expect("just added a fact");
+            recalled.dropped.push(DroppedSelection {
+                id: fact.id,
+                reason: "over_budget",
+            });
+        }
     }
-    combined.push_str(&facts);
-    combined = clipped(Some(&combined), budget.total);
+    let mut combined = pinned.clone();
+    if !facts.is_empty() {
+        combined.push_str(separator);
+        combined.push_str(&facts);
+    }
     AssembledMemory {
-        pinned_chars: pinned.chars().count(),
-        fact_chars: facts.chars().count(),
         pinned,
         facts,
         combined,
+        budget,
+        recalled,
     }
 }
 
@@ -539,31 +563,28 @@ fn compose(inputs: &PromptInputs<'_>, split: bool, files: PromptFiles) -> (Compo
         WEB_READS_CLOSE,
         inputs.web_reads,
     ));
-    let assembled = assemble_memory_sections(
-        inputs.memory_context.unwrap_or(""),
-        inputs.selected_facts_context.unwrap_or(""),
-        inputs.memory_budget,
-    );
-    // Pinned notes change only when the operator edits them; facts are picked
-    // per message. Split, each keeps the slice of the shared budget it had.
-    if split {
-        if !assembled.pinned.is_empty() {
+    if let Some(assembled) = inputs.memory {
+        // Pinned notes change only when the operator edits them; facts are picked
+        // per message. Split, each keeps the slice of the shared budget it had.
+        if split {
+            if !assembled.pinned.is_empty() {
+                parts.push(format!(
+                    "\n## Operator memory (harness, read-only)\n\n{}",
+                    assembled.pinned
+                ));
+            }
+            if !assembled.facts.is_empty() {
+                turn.push(format!(
+                    "\n## Operator memory facts (harness, read-only)\n\n{}",
+                    assembled.facts
+                ));
+            }
+        } else if !assembled.combined.is_empty() {
             parts.push(format!(
                 "\n## Operator memory (harness, read-only)\n\n{}",
-                assembled.pinned
+                assembled.combined
             ));
         }
-        if !assembled.facts.is_empty() {
-            turn.push(format!(
-                "\n## Operator memory facts (harness, read-only)\n\n{}",
-                assembled.facts
-            ));
-        }
-    } else if !assembled.combined.is_empty() {
-        parts.push(format!(
-            "\n## Operator memory (harness, read-only)\n\n{}",
-            assembled.combined
-        ));
     }
     parts.extend(fenced(
         "Harness live state (read-only, untrusted)",
@@ -633,37 +654,65 @@ mod tests {
         assert_eq!(effective_soul_max_chars(&cfg("personality: {soul_max_chars: 0}")), 1);
     }
 
-    #[test]
-    fn reserved_budget_caps_adversarial_note_and_fact_bodies() {
-        let pinned = "N".repeat(8_000);
-        let facts = "F".repeat(8_000);
-        let assembled = assemble_memory_sections(&pinned, &facts, MemoryBudget::from_limits(1_500, 1_500));
-        assert_eq!(assembled.pinned_chars, 1_500);
-        assert_eq!(assembled.fact_chars, 1_500);
-        assert_eq!(assembled.combined.chars().count(), 3_000);
-        assert_eq!(assembled.combined.chars().filter(|c| *c == 'N').count(), 1_500);
-        assert_eq!(assembled.combined.chars().filter(|c| *c == 'F').count(), 1_498);
-        assert!(assembled.combined.contains("\n\n"));
+    fn memory(pinned: &str, body: &str) -> super::AssembledMemory {
+        let mut recall = super::RecallResult::empty();
+        if !body.is_empty() {
+            recall.injected.push(crate::server::structured_memory::RecalledFact {
+                id: "a".repeat(32),
+                revision: 1,
+                category: "archive".into(),
+                content: body.into(),
+                source: "selected",
+            });
+        }
+        assemble_memory_sections(pinned, recall, MemoryBudget::from_limits(1_500, 1_500))
     }
 
     #[test]
-    fn unused_side_does_not_steal_reserved_capacity_when_both_present() {
-        let assembled = assemble_memory_sections(
-            "short-note",
-            &"F".repeat(8_000),
-            MemoryBudget::from_limits(1_500, 1_500),
-        );
-        assert_eq!(assembled.pinned, "short-note");
-        assert_eq!(assembled.fact_chars, 1_500);
-        assert!(assembled.combined.chars().count() < MAX_MEMORY_CHARS);
+    fn whole_rows_count_headers_separators_and_unicode_before_delivery() {
+        let overhead = memory("", "界").facts.chars().count() - 1;
+        for (note, cap) in [("", 3000), ("short", 1500), (&"N".repeat(8000), 1498)] {
+            let body = "界".repeat(cap - overhead);
+            let exact = memory(note, &body);
+            assert_eq!(exact.pinned.chars().count(), note.chars().count().min(1500));
+            assert_eq!(exact.facts.chars().count(), cap);
+            assert!(exact.combined.chars().count() <= MAX_MEMORY_CHARS);
+            assert!(exact.combined.ends_with(&body));
+            assert_eq!(exact.recalled.injected.len(), 1);
+            assert!(exact.recalled.dropped.is_empty());
+            let over = memory(note, &(body + "界"));
+            assert!(over.recalled.injected.is_empty());
+            assert_eq!(over.recalled.dropped[0].reason, "over_budget");
+            assert!(over.facts.is_empty());
+            assert_eq!(over.combined, exact.pinned);
+        }
+        assert_eq!(memory(&"N".repeat(8000), "").pinned.chars().count(), MAX_MEMORY_CHARS);
     }
 
     #[test]
-    fn only_one_source_may_use_the_full_memory_budget() {
-        let notes_only = assemble_memory_sections(&"N".repeat(8_000), "", MemoryBudget::from_limits(1_500, 1_500));
-        assert_eq!(notes_only.combined.chars().count(), MAX_MEMORY_CHARS);
-        let facts_only = assemble_memory_sections("", &"F".repeat(8_000), MemoryBudget::from_limits(1_500, 1_500));
-        assert_eq!(facts_only.combined.chars().count(), MAX_MEMORY_CHARS);
+    fn an_oversized_match_cannot_change_selected_provenance_or_hide_a_smaller_fact() {
+        let mut recall = memory("", "first").recalled;
+        let mut big = recall.injected[0].clone();
+        big.id = "b".repeat(32);
+        big.source = "fts";
+        big.content = "B".repeat(3000);
+        recall.injected.push(big.clone());
+        let selected = assemble_memory_sections("", recall.clone(), MemoryBudget::from_limits(1500, 1500));
+        assert!(selected.facts.contains("explicitly selected by the operator."));
+        assert!(!selected.facts.contains("search results"));
+        assert_eq!(selected.recalled.dropped[0].id, big.id);
+        let mut small = big;
+        small.id = "c".repeat(32);
+        small.content = "kept".to_string();
+        recall.injected.push(small);
+        let mixed = assemble_memory_sections("", recall, MemoryBudget::from_limits(1500, 1500));
+        assert!(mixed.facts.contains("search results"));
+        assert!(mixed.facts.ends_with("kept"));
+        assert_eq!(mixed.recalled.injected.len(), 2);
+        assert_eq!(mixed.recalled.dropped.len(), 1);
+        let escaped = memory("", super::TURN_CONTEXT_CLOSE);
+        assert_eq!(escaped.recalled.dropped[0].reason, "reserved_marker");
+        assert!(escaped.combined.is_empty());
     }
 
     #[test]
@@ -686,9 +735,7 @@ mod tests {
                 style_name: None,
                 goal: None,
                 web_context: Some(&web),
-                memory_context: None,
-                selected_facts_context: None,
-                memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+                memory: None,
                 memory_enabled: false,
                 auto_suggest_chat: false,
                 auto_suggest_coding: false,
@@ -734,9 +781,7 @@ mod tests {
             style_name: None,
             goal: None,
             web_context: None,
-            memory_context: None,
-            selected_facts_context: None,
-            memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+            memory: None,
             memory_enabled: false,
             auto_suggest_chat: false,
             auto_suggest_coding: false,
@@ -772,9 +817,7 @@ mod tests {
             style_name: None,
             goal: None,
             web_context: None,
-            memory_context: None,
-            selected_facts_context: Some(facts),
-            memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+            memory: Some(&memory("", facts)),
             memory_enabled: false,
             auto_suggest_chat: false,
             auto_suggest_coding: false,
@@ -803,9 +846,7 @@ mod tests {
             soul_max_chars: 8000,
             goal: None,
             web_context: None,
-            memory_context: None,
-            selected_facts_context: None,
-            memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+            memory: None,
             memory_enabled: false,
             auto_suggest_chat: false,
             auto_suggest_coding: false,
@@ -827,8 +868,8 @@ mod tests {
         let soul = tmp.path().join("soul.md");
         let build = |manual: &'static str, facts: &'static str, fence: &'static str| {
             let mut inputs = sample(&soul, true, Some(fence));
-            inputs.memory_context = Some("pinned note");
-            inputs.selected_facts_context = Some(facts);
+            let memory = memory("pinned note", facts);
+            inputs.memory = Some(&memory);
             inputs.live_state = Some("session: one");
             inputs.self_manual = Some(manual);
             inputs.diag_context = Some("diag line");
@@ -967,9 +1008,7 @@ mod tests {
             soul_max_chars: 8000,
             goal: None,
             web_context: None,
-            memory_context: None,
-            selected_facts_context: None,
-            memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+            memory: None,
             memory_enabled: false,
             auto_suggest_chat: false,
             auto_suggest_coding: false,
@@ -1004,9 +1043,7 @@ mod tests {
             style_name: Some("big"),
             goal: None,
             web_context: None,
-            memory_context: None,
-            selected_facts_context: None,
-            memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+            memory: None,
             memory_enabled: false,
             auto_suggest_chat: false,
             auto_suggest_coding: false,
@@ -1092,9 +1129,7 @@ mod tests {
             style_name: Some("concise"),
             goal: None,
             web_context: None,
-            memory_context: None,
-            selected_facts_context: None,
-            memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+            memory: None,
             memory_enabled: false,
             auto_suggest_chat: false,
             auto_suggest_coding: false,
@@ -1128,9 +1163,7 @@ mod tests {
             style_name: None,
             goal: None,
             web_context: None,
-            memory_context: None,
-            selected_facts_context: None,
-            memory_budget: MemoryBudget::from_limits(1_500, 1_500),
+            memory: None,
             memory_enabled: false,
             auto_suggest_chat: false,
             auto_suggest_coding: false,

@@ -1103,6 +1103,16 @@ impl AuthManager {
         Ok(Ok(()))
     }
 
+    /// Compatibility view for callers that need only the session name. Use
+    /// `validated_account` for authorization so a name cannot be resolved twice.
+    pub fn validate_session(&self, session_id: &str) -> Option<SessionInfo> {
+        self.validated_account(session_id).map(|account| SessionInfo {
+            session_id: session_id.to_string(),
+            username: account.username,
+        })
+    }
+
+    /// Read the account and its session from one committed snapshot.
     /// Live means: exists, not revoked, within both the absolute expiry and the
     /// idle window. A valid lookup slides the idle window forward.
     ///
@@ -1110,7 +1120,7 @@ impl AuthManager {
     /// a write: it takes the connection, judges the session again against the
     /// state committed by then, and is visible only once committed. That path
     /// does SQLite I/O, so callers stay on the blocking pool.
-    pub fn validate_session(&self, session_id: &str) -> Option<SessionInfo> {
+    pub(crate) fn validated_account(&self, session_id: &str) -> Option<UserSummary> {
         if session_id.is_empty() {
             return None;
         }
@@ -1154,13 +1164,13 @@ impl AuthManager {
                 }
             }
         }
-        if seen.expired || db.users.get(&seen.username).is_none_or(|user| user.disabled) {
+        if seen.expired {
             return None;
         }
-        Some(SessionInfo {
-            session_id: session_id.to_string(),
-            username: seen.username,
-        })
+        // Use the snapshot that survived any writer wait and idle slide.
+        // Looking up the name again could return a different account.
+        let user = db.users.get(&seen.username).filter(|user| !user.disabled)?;
+        Some(Self::summary(&seen.username, user))
     }
 
     /// The session `key` as `db` holds it at `now`, or `None` when it is
@@ -1340,6 +1350,38 @@ mod tests {
         let cfg = AppConfig::from_str("{}", Path::new("config.yaml")).unwrap();
         let auth = AuthManager::open(&dir.path().join("auth.db"), &cfg).unwrap();
         (dir, auth)
+    }
+
+    #[test]
+    fn validated_account_keeps_the_owner_and_role_across_name_reuse() {
+        let (_dir, mut auth) = store();
+        let password = crate::common::random_hex(24);
+        auth.set_clock(Box::new(|| 1_000_000.0));
+        auth.create_user("alice", &password, "operator").unwrap();
+        let original = auth.get_user("alice").unwrap();
+        let token = auth.login("alice", &password).unwrap().session_id;
+        let before = auth.validated_account(&token).unwrap();
+
+        // Exercise the slower path that commits an idle slide, then replace
+        // the account before either returned identity is consumed.
+        let later = 1_000_000.0 + AuthManager::touch_interval_sec(auth.idle_timeout_sec) + 1.0;
+        auth.set_clock(Box::new(move || later));
+        let after = auth.validated_account(&token).unwrap();
+        let key = authn::hash_token(&token);
+        assert_eq!(auth.snapshot().sessions[&key].last_seen_ts, later);
+        auth.delete_user("alice").unwrap();
+        auth.create_user("alice", &password, "admin").unwrap();
+        let fresh = auth.login("alice", &password).unwrap().session_id;
+        let replacement = auth.validated_account(&fresh).unwrap();
+        assert_eq!(replacement.role, "admin");
+        assert_ne!(original.user_id, replacement.user_id);
+        for admitted in [before, after] {
+            assert_eq!(admitted.user_id, original.user_id);
+            assert_eq!(admitted.role, "operator");
+            assert!(!auth.account_unchanged(&admitted, None));
+        }
+        assert!(auth.validated_account(&token).is_none());
+        assert!(auth.validate_session(&token).is_none());
     }
 
     #[test]

@@ -1504,7 +1504,7 @@ pub(crate) async fn chat_inner(
         }));
     }
     // Fact recall and retrieval read SQLite: run them off the async worker.
-    let (pinned, facts, memory_budget, recalled, retrieval_error) = {
+    let (assembled, retrieval_error) = {
         let (state, owner, selections) = (state.clone(), owner.clone(), selections.clone());
         // A loop turn's message is framing ("Loop turn 2 of 5. Session goal: …"),
         // which would spend the retrieval token cap on "loop" and "turn".
@@ -1533,6 +1533,7 @@ pub(crate) async fn chat_inner(
         })
         .await
     };
+    let recalled = &assembled.recalled;
     // Earlier reads from the session's ledger, for web turns only (off unless
     // web.carry_forward_sources is above 0).
     let web_reads = if !cloud_selected && web_turn {
@@ -1557,9 +1558,7 @@ pub(crate) async fn chat_inner(
             style_name: session.style.as_deref(),
             goal: Some(&session.goal),
             web_context: Some(&web_context),
-            memory_context: Some(&pinned),
-            selected_facts_context: Some(&facts),
-            memory_budget,
+            memory: Some(&assembled),
             memory_enabled: settings.memory_enabled && chat_policy.memory,
             auto_suggest_chat: chat_policy.memory && crate::server::structured_memory_suggest::available(&state, crate::server::structured_memory_suggest::Source::Chat),
             auto_suggest_coding: chat_policy.memory && crate::server::structured_memory_suggest::available(&state, crate::server::structured_memory_suggest::Source::Coding),
@@ -2378,19 +2377,27 @@ pub(crate) async fn chat_inner(
         let episode_id = episode["id"].as_str().map(str::to_owned);
         let input = if req.loop_turn { session.goal.clone() } else { req.message.clone() };
         let output = reply.body_text.clone();
+        let used_facts = !recalled.injected.is_empty();
         super::structured_memory::off_worker(move || {
-            crate::server::structured_memory_suggest::enqueue_for_model(
+            use crate::server::structured_memory_suggest::{enqueue_with_output, CompletionOutput, Source};
+            let reply = if used_facts {
+                CompletionOutput::ScanOnly(&output)
+            } else {
+                CompletionOutput::Evidence(&output)
+            };
+            enqueue_with_output(
                 &state,
                 &owner,
-                crate::server::structured_memory_suggest::Source::Chat,
+                Source::Chat,
                 episode_id.as_deref(),
                 &input,
-                &output,
+                reply,
                 &model,
             )
         })
         .await
     };
+    let delivery = recalled.preview_json();
     Ok(Json(json!({
         "session_id": session.session_id,
         "reply": reply.body_text,
@@ -2426,8 +2433,8 @@ pub(crate) async fn chat_inner(
             "retrieve": req.retrieve,
             "retrieval_error": retrieval_error,
             "requested": selections.iter().map(|f| json!({"id": f.id, "expected_revision": f.expected_revision})).collect::<Vec<_>>(),
-            "injected": recalled.preview_json()["injected"],
-            "dropped": recalled.preview_json()["dropped"],
+            "injected": delivery["injected"],
+            "dropped": delivery["dropped"],
         },
     })))
         } => result,

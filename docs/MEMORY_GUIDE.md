@@ -6,7 +6,7 @@
 |---|---|
 | Session history | Account-owned; the selected session adds bounded recent messages. |
 | Pinned notes | Shared-home `memory/notes.json`, included when `/memory on`. |
-| Uploaded notes | Account-owned Markdown, text or PDF (**Memory → Manage uploaded notes**); local prompts retrieve excerpts, never over-limit notes. |
+| Uploaded notes | Markdown, text or PDF (**Memory → Manage uploaded notes**). Uploads recheck ownership. Local excerpts exclude over-limit notes. |
 | Persona | Shared-home `soul.md`, controlled by `/soul on\|off`. |
 | Structured memory | Account-owned facts, proposals and episodes; only eligible facts enter prompts. |
 
@@ -31,14 +31,12 @@ beat sub-gate YAML.
 
 ## Automatic suggestions and review
 
-Needs store, capture and the chat or coding source gate on, and a
-[supported](STRUCTURED_MEMORY.md#completion-suggestions) local model.
-
-In **Memory** or `/memory proposals`, review text, source, action and
-affected fact, then **Save memory** or **Dismiss** with a reason; a stale
-revision needs another review ([contract](STRUCTURED_MEMORY.md#proposal-contract)).
-**Suggestion activity** shows failures, expiry and empty results; queued
-input stays in RAM.
+Requires store, capture, source gate and a [supported](STRUCTURED_MEMORY.md#completion-suggestions)
+local model. **Memory** counts pending suggestions. Open it or
+`/memory proposals` to review text, source, action and affected fact.
+**Save memory** or **Dismiss** needs a reason. [Review](STRUCTURED_MEMORY.md#proposal-contract)
+stale revisions again. **Suggestion activity** shows failures, expiry,
+empty results and partial checks. Long inputs can lose the middle.
 
 ## Save a fact manually
 
@@ -56,13 +54,12 @@ Saving a proposal may create or change a fact.
 
 ## Retrieve and inspect
 
-- `/memory facts` lists facts; **Use in this session** pins an ID and
-  revision.
-- `/memory search <query>` lists FTS candidates, injecting none.
-- `/memory retrieve <query>` force-includes eligible matches once.
-- Gated auto retrieval matches meaningful terms in a local message
-  (lexical); owner, active state, revision and budget are rechecked.
-- `/prompt` previews `structured_facts.injected` and `dropped`.
+- `/memory facts` lists facts. **Use in this session** pins an ID and revision.
+- `/memory search <query>` lists candidates. `/memory retrieve <query>` requests matches once.
+- Automatic retrieval matches local message terms. Both paths recheck
+  ownership, activity and revision.
+- Chat, `/loop` and `/prompt` report whole facts included and reasons for omissions.
+  Preview cannot predict future queries.
 
 ## Turn automation or the store off
 

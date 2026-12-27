@@ -24,18 +24,20 @@ YAML gate → slash name (prerequisite): `episode_capture` → `capture`;
 
 ## Prompt budget
 
-Pinned notes and facts share 3,000 body characters; with both,
-`pinned_prompt_chars` and `selected_fact_prompt_chars` reserve their shares
-(shipped 1,500 each); one source alone may take all of it.
+Pins and facts share 3,000 characters including separators.
+`pinned_prompt_chars` and `selected_fact_prompt_chars` reserve 1,500 each
+by default. Either alone gets 3,000. Selections precede matches.
+Drops include `over_budget` and `reserved_marker`.
 
 ## Completion suggestions
 
-`completion-suggestions-v1` keeps bounded, redacted completion input in RAM.
-Chat stages after persistence; coding stages the instruction and projected
-metadata after an eligible shim result (even `pending_decision`), never
-file bodies, stdout or tool logs. In `/loop` only a reply with a standalone
-`GOAL_DONE`, paired with its human goal, qualifies; the marker verifies
-nothing.
+`completion-suggestions-v2` keeps bounded redacted evidence in RAM.
+After fact recall, chat scans both roles but suggests from user input alone.
+Coding stages instructions and projected
+`pending_decision` metadata, excluding files, stdout and logs. Coding
+insights must name the projected repository.
+`/loop` requires the human goal and a standalone `GOAL_DONE` line,
+which proves nothing.
 
 The exact local model and `suggestion_mode` must be in
 `suggestion_supported`: a missing list supports nothing, only Ollama
@@ -50,14 +52,15 @@ dropped. Full capacity refuses generation or trims a batch to free slots. A
 run yields pending `session_summary` or `insight` proposals, leaving the
 episode's human summary and consolidation state alone.
 
-Receipts are queued, running, done, failed or cancelled (accepting an entry
-records a metadata-only `idle`). Chat preempts and requeues generation.
-Clear, cancellation and expiry discard input; restart marks lost input or
-interrupted inference without replay; pending proposals persist. The
-[queue bound](../assets/config.default.yaml) counts waiting inputs plus at
-most one active generation, checked before model calls. Generation is
-temperature zero with bounded output; a valid empty list completes the run.
-Model, schema and storage errors never fail the originating work.
+After scanning and redaction, roles share `suggestion_max_input_chars`,
+lending unused space. Truncated roles send separate beginning and ending
+excerpts. Receipts count retained and total characters per role when known.
+
+One generation serves a [bounded queue](../assets/config.default.yaml)
+(`idle` → running → done, failed or cancelled). Chat preempts and requeues.
+Clear, cancellation and expiry discard inputs. Restart records interruptions
+without replay, preserving proposals. Temperature-zero JSON has bounded output.
+Empty lists succeed. Suggestion errors never fail originating work.
 
 ## Ownership
 

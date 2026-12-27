@@ -898,6 +898,81 @@ async fn a_busy_model_makes_a_loop_turn_wait_not_fail() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
 }
 
+#[tokio::test]
+async fn loop_exchange_reports_the_whole_facts_delivered_to_its_model() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("structured_memory.enabled", "true")
+            .with("structured_memory.retrieval", "true")
+            .with("structured_memory.auto_retrieval", "true"),
+    )
+    .await;
+    let store = s.state.structured_memory.as_ref().unwrap();
+    let facts = (0..4)
+        .map(|i| {
+            store
+                .add_fact(
+                    "local",
+                    &format!("Observatory record {i} {} end{i}", "文".repeat(920)),
+                    "archive",
+                    "operator entry",
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let sid = session_with_goal(&s).await;
+    // Subscribe before the first reply. An exchange is never replayed.
+    let held = s.state.generation_gate.claim("consolidation").unwrap();
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"goal":"Which observatory records apply?","max_turns":1,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200);
+    let run_id = started["run"]["run_id"].as_str().unwrap();
+    let mut stream = s
+        .req(reqwest::Method::GET, &format!("/api/loop/events/{run_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), reqwest::StatusCode::OK);
+    drop(held);
+    let frames = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.chunk().await.unwrap() {
+            bytes.extend_from_slice(&chunk);
+        }
+        String::from_utf8(bytes).unwrap()
+    })
+    .await
+    .unwrap();
+    let exchange = frames
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data: ")?).ok())
+        .find(|event| event["type"] == "exchange")
+        .unwrap();
+    let receipt = &exchange["structured_facts"];
+    let included = receipt["injected"].as_array().unwrap();
+    let omitted = receipt["dropped"].as_array().unwrap();
+    assert_eq!((included.len(), omitted.len()), (2, 2));
+    let wire = model.last_request().unwrap()["messages"].to_string();
+    for fact in facts {
+        let delivered = included.iter().any(|item| item["id"] == fact.id);
+        assert_eq!(wire.contains(&fact.id), delivered);
+        assert_eq!(wire.contains(&fact.content), delivered);
+        assert_eq!(
+            omitted
+                .iter()
+                .any(|item| item["id"] == fact.id && item["reason"] == "over_budget"),
+            !delivered
+        );
+        assert!(!receipt.to_string().contains(&fact.content));
+    }
+}
+
 /// The loop limiter paces a run, it does not fail it (#1225). This window
 /// admits two turns a second, so five turns cross it twice. Each refusal is
 /// waited out under the same turn number, and with `max_failures: 1` a single

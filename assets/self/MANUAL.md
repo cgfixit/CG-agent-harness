@@ -505,14 +505,14 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - structured_memory.auto_suggest_coding
   - structured_memory.suggestion_mode: summaries | insights | both; invalid values disable suggestions
   - structured_memory.suggestion_supported
-  - structured_memory.suggestion_max_input_chars: clamped to 256–32000; total across input/output, split equally
+  - structured_memory.suggestion_max_input_chars: clamped to 256–32000; share unused space across roles, keep both ends
   - structured_memory.suggestion_max_queue: clamped to 1–32; queued inputs across all accounts; one additional generation may be running
 
 ## config: sections and keys (values omitted) (part 14)
 
 - structured_memory.suggestion_queue_ttl_secs: clamped to 1–3600; volatile inputs expire; restart drops them
   - structured_memory.suggestion_idle_ms: clamped to 10–30000
-  - structured_memory.status_poll_ms: clamped to 250–30000; visible Memory pane only
+  - structured_memory.status_poll_ms: clamped to 250–30000; visible console polls count, open Memory also loads details
   - structured_memory.max_facts_per_owner: clamped to 1–256
   - structured_memory.max_fact_chars: clamped to 1–4000
   - structured_memory.max_category_chars: clamped to 1–64
@@ -524,11 +524,11 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - structured_memory.episode_ttl_secs: clamped to 60–31622400 (366 days)
   - structured_memory.max_export_bytes: clamped to 1 KiB–8 MiB
   - structured_memory.max_selected_facts: clamped to 1–32
-  - structured_memory.max_search_query_chars: clamped to 1–256; a longer typed query is refused, not trimmed
 
 ## config: sections and keys (values omitted) (part 15)
 
-- structured_memory.max_search_results: clamped to 1–64
+- structured_memory.max_search_query_chars: clamped to 1–256; a longer typed query is refused, not trimmed
+  - structured_memory.max_search_results: clamped to 1–64
   - structured_memory.max_retrieval_results: clamped to 1–16
   - structured_memory.max_retrieval_tokens: clamped to 1–16 search words, not model tokens
   - structured_memory.max_retrieval_token_chars: clamped to 1–64
@@ -541,14 +541,14 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - structured_memory.auto_consolidation_idle_ms: clamped to 20–60000
 - netconnect: LAN observation. Every gate ships false: a tier is effective only when `enabled` and its flag are both the literal boolean true (quoted "true" is off). `allowed_cidrs` ships empty, so every armed…
   - netconnect.enabled
-  - netconnect.passive_listen
-  - netconnect.discovery
-  - netconnect.port_scan
-  - netconnect.diagnostics
 
 ## config: sections and keys (values omitted) (part 16)
 
-- netconnect.throughput
+- netconnect.passive_listen
+  - netconnect.discovery
+  - netconnect.port_scan
+  - netconnect.diagnostics
+  - netconnect.throughput
   - netconnect.anomaly_detection
   - netconnect.home_automation
   - netconnect.allowed_cidrs
