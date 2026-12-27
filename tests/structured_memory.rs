@@ -837,12 +837,12 @@ async fn cloud_memory_receipt_skips_selected_and_automatic_recall() {
         query: Some("metric"),
         message: Some("metric"),
     };
-    let (pinned, facts, _, recalled, error) = prompt_memory(&s.state, "local", true, true, &selected, intent());
-    assert!(pinned.is_empty() && facts.is_empty());
-    assert!(recalled.injected.is_empty());
-    assert_eq!(recalled.dropped.len(), 1);
-    assert_eq!(recalled.dropped[0].id, selected[0].id);
-    assert_eq!(recalled.dropped[0].reason, "cloud_chat");
+    let (memory, error) = prompt_memory(&s.state, "local", true, true, &selected, intent());
+    assert!(memory.pinned.is_empty() && memory.facts.is_empty());
+    assert!(memory.recalled.injected.is_empty());
+    assert_eq!(memory.recalled.dropped.len(), 1);
+    assert_eq!(memory.recalled.dropped[0].id, selected[0].id);
+    assert_eq!(memory.recalled.dropped[0].reason, "cloud_chat");
     assert_eq!(error, None);
 
     // Automatic retrieval cannot claim local context in a cloud request either.
@@ -851,18 +851,18 @@ async fn cloud_memory_receipt_skips_selected_and_automatic_recall() {
         query: None,
         message: Some("metric"),
     };
-    let (pinned, facts, _, recalled, error) = prompt_memory(&s.state, "local", true, true, &[], automatic);
-    assert!(pinned.is_empty() && facts.is_empty());
-    assert!(recalled.injected.is_empty() && recalled.dropped.is_empty());
+    let (memory, error) = prompt_memory(&s.state, "local", true, true, &[], automatic);
+    assert!(memory.pinned.is_empty() && memory.facts.is_empty());
+    assert!(memory.recalled.injected.is_empty() && memory.recalled.dropped.is_empty());
     assert_eq!(error, None);
 
     // The same saved context remains available for the next local request.
-    let (pinned, facts, _, recalled, error) = prompt_memory(&s.state, "local", true, false, &selected, intent());
-    assert!(pinned.contains("shared pinned note"));
-    assert!(facts.contains("Prefer metric examples."));
-    assert_eq!(recalled.injected.len(), 1);
-    assert_eq!(recalled.injected[0].id, selected[0].id);
-    assert!(recalled.dropped.is_empty());
+    let (memory, error) = prompt_memory(&s.state, "local", true, false, &selected, intent());
+    assert!(memory.pinned.contains("shared pinned note"));
+    assert!(memory.facts.contains("Prefer metric examples."));
+    assert_eq!(memory.recalled.injected.len(), 1);
+    assert_eq!(memory.recalled.injected[0].id, selected[0].id);
+    assert!(memory.recalled.dropped.is_empty());
     assert_eq!(error, None);
 }
 
@@ -1086,6 +1086,87 @@ async fn recalled_text_cannot_change_tool_authorization() {
 }
 
 #[tokio::test]
+async fn whole_facts_match_chat_and_preview_receipts_with_and_without_pins() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        recall()
+            .with("structured_memory.retrieval", "true")
+            .with("structured_memory.auto_retrieval", "true"),
+    )
+    .await;
+    let mut facts = Vec::new();
+    for i in 0..4 {
+        let text = format!("Observatory {i} {} ending {i}.", "界".repeat(925));
+        facts.push(add_fact(&s, &text, "archive").await);
+    }
+    let picks: Vec<_> = facts
+        .iter()
+        .map(|f| json!({"id":f["id"],"expected_revision":f["revision"]}))
+        .collect();
+    for with_pin in [false, true] {
+        if with_pin {
+            assert_eq!(
+                s.post_json("/api/memory/add", json!({"text":"A short pin."})).await.0,
+                200
+            );
+            assert_eq!(s.post_json("/api/memory", json!({"enabled":true})).await.0, 200);
+        }
+        for picked in [0, 1, 4] {
+            let query = if picked == 4 { "unrelated" } else { "Observatory" };
+            let (code, preview) = s
+                .post_json(
+                    "/api/prompt/preview",
+                    json!({
+                        "selected_facts":picks[..picked], "retrieve_query":query
+                    }),
+                )
+                .await;
+            assert_eq!(code, 200);
+            let (code, chat) = s
+                .post_json(
+                    "/api/chat",
+                    json!({
+                        "selected_facts":picks[..picked], "message":query
+                    }),
+                )
+                .await;
+            assert_eq!(code, 200);
+            let wire = model.last_request().unwrap();
+            let sent = common::turn_message(&wire);
+            let receipt = &chat["structured_facts"];
+            let included = receipt["injected"].as_array().unwrap();
+            let omitted = receipt["dropped"].as_array().unwrap();
+            assert_eq!(included.len(), if with_pin { 1 } else { 2 });
+            assert_eq!(included.len() + omitted.len(), 4);
+            if picked > 0 {
+                assert_eq!(included[0]["id"], facts[0]["id"]);
+                assert_eq!(included[0]["source"], "selected");
+            }
+            for key in ["injected", "dropped"] {
+                assert_eq!(receipt[key], preview["structured_facts"][key]);
+            }
+            for fact in &facts {
+                let id = fact["id"].as_str().unwrap();
+                let content = fact["content"].as_str().unwrap();
+                let delivered = included.iter().find(|row| row["id"] == id);
+                if let Some(row) = delivered {
+                    assert_eq!(row["chars"], content.chars().count());
+                } else {
+                    assert!(omitted
+                        .iter()
+                        .any(|row| row == &json!({"id":id,"reason":"over_budget"})));
+                }
+                for prompt in [sent.as_str(), preview["prompt"].as_str().unwrap()] {
+                    assert_eq!(prompt.contains(id), delivered.is_some());
+                    assert_eq!(prompt.contains(content), delivered.is_some());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn adversarial_note_and_fact_share_exact_reserved_budget() {
     let model = start_mock_model().await;
     let s = spawn_server(
@@ -1109,28 +1190,19 @@ async fn adversarial_note_and_fact_share_exact_reserved_budget() {
         .await;
     assert_eq!(status, 200, "{preview}");
     assert_eq!(preview["structured_facts"]["budget"]["pinned_used"], 1500);
-    assert_eq!(preview["structured_facts"]["budget"]["facts_used"], 1500);
-    assert!(preview["structured_facts"]["budget"]["total"].as_u64().unwrap() <= 3000);
-    // Pinned notes stay in the system prompt and facts ride with the new
-    // message; each keeps its reserved slice of the shared 3000 characters.
+    assert_eq!(preview["structured_facts"]["budget"]["facts_used"], 0);
+    assert_eq!(preview["structured_facts"]["budget"]["total"], 1500);
+    assert_eq!(preview["structured_facts"]["injected"], json!([]));
+    assert_eq!(
+        preview["structured_facts"]["dropped"],
+        json!([{"id":fact["id"],"reason":"over_budget"}])
+    );
     let prompt = preview["prompt"].as_str().unwrap();
-    let (system, context) = prompt.split_once("<<<TURN_CONTEXT>>>").unwrap();
-    let pinned = system
-        .split("## Operator memory (harness, read-only)")
-        .nth(1)
-        .unwrap_or("");
-    let pinned = pinned
-        .split("Harness context for this turn")
-        .next()
-        .unwrap_or("")
-        .trim();
-    assert_eq!(pinned.chars().count(), 1500);
-    let facts = context
-        .split("## Operator memory facts (harness, read-only)")
-        .nth(1)
-        .unwrap_or("");
-    let facts = facts.split("<<<END_TURN_CONTEXT>>>").next().unwrap_or("").trim();
-    assert_eq!(facts.chars().count(), 1500);
+    assert!(!prompt.contains("## Operator memory facts"));
+    assert!(!prompt.contains("FFFFFFFF"));
+    let full_note = s.state.notes.context_text();
+    assert!(prompt.contains(&full_note.chars().take(1500).collect::<String>()));
+    assert!(!prompt.contains(&full_note.chars().take(1501).collect::<String>()));
 }
 
 #[tokio::test]

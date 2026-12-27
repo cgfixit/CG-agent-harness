@@ -502,14 +502,14 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - structured_memory.auto_suggest_coding
   - structured_memory.suggestion_mode: summaries | insights | both; invalid values disable suggestions
   - structured_memory.suggestion_supported
-  - structured_memory.suggestion_max_input_chars: clamped to 256–32000; total across input/output, split equally
+  - structured_memory.suggestion_max_input_chars: clamped to 256–32000; share unused space across roles, keep both ends
   - structured_memory.suggestion_max_queue: clamped to 1–32; queued inputs across all accounts; one additional generation may be running
   - structured_memory.suggestion_queue_ttl_secs: clamped to 1–3600; volatile inputs expire; restart drops them
 
 ## config: sections and keys (values omitted) (part 13)
 
 - structured_memory.suggestion_idle_ms: clamped to 10–30000
-  - structured_memory.status_poll_ms: clamped to 250–30000; visible Memory pane only
+  - structured_memory.status_poll_ms: clamped to 250–30000; visible console polls count, open Memory also loads details
   - structured_memory.max_facts_per_owner: clamped to 1–256
   - structured_memory.max_fact_chars: clamped to 1–4000
   - structured_memory.max_category_chars: clamped to 1–64

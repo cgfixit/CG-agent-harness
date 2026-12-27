@@ -12,7 +12,8 @@ const nodes = new Map(), messages = [], calls = [];
 let analyticsClears = 0, scheduleClears = 0, notificationClears = 0;
 const headerStates = [], clearedTimers = []; let headersAtLogoutRequest = null;
 const node = id => {
-  if (!nodes.has(id)) nodes.set(id, {value:'', files:[], textContent:'', close(){this.open=false;}, replaceChildren(){this.textContent='';}, addEventListener(event, handler){this[event]=handler;}});
+  if (!nodes.has(id)) nodes.set(id, {value:'', files:[], textContent:'', close(){this.open=false;}, replaceChildren(){this.textContent='';},
+    removeAttribute(name){delete this[name];}, addEventListener(event, handler){this[event]=handler;}});
   return nodes.get(id);
 };
 const createElement = tagName => ({
@@ -25,6 +26,7 @@ const context = vm.createContext({
   stream:node('stream'), hAuthLogout:node('logout'), CSRF_TOKEN:'fixture',
   reviewRevision:0, sessionRevision:1, netconnectRevision:0, sessionClearing:false, agentWatchGeneration:0,
   clearTimeout:timer=>clearedTimers.push(timer), memoryRefreshTimer:'pending-memory-poll', memoryViewRevision:0, memoryRefreshBusy:true,
+  memoryOwner:'previous-owner', suggestionNoticeSession:'fixture-session',
   pendingAgentRun:null, shownAgentDiffs:new Map(), reviewedSoulProposal:null,
   currentSession:'fixture-session', sessionGoal:'fixture goal', promptHistory:{},
   sessionSearchQuery:'private transcript query', sessionSearchSeq:7,
@@ -50,6 +52,7 @@ vm.runInContext([
   source('async function watchAgentJob(', 'function showPendingAgentRun('),
   source('function showPendingAgentRun(', "agentPlanInput.addEventListener('change'"),
   source('function resetAccountView(', 'function showSignIn('),
+  source('function paintPendingCount(', 'function sameMemoryOwner('),
   source('if (hAuthLogout) {', 'function openPasswordChange('),
 ].join('\n'), context);
 const run = code => vm.runInContext(code, context);
@@ -68,6 +71,8 @@ assert.equal(context.sessionSearchSeq, 8, 'logout invalidates pending transcript
 assert.deepEqual(clearedTimers, ['pending-memory-poll'], 'logout cancels the old account memory poll');
 assert.equal(context.memoryViewRevision, 1, 'logout invalidates in-flight memory replies');
 assert.equal(context.memoryRefreshBusy, false);
+assert.equal(context.memoryOwner, null);
+assert.equal(context.suggestionNoticeSession, null);
 assert.equal(analyticsClears, 1, 'logout must invalidate analytics');
 assert.equal(context.netconnectRevision, 1, 'logout must drop in-flight LAN panel replies');
 assert.deepEqual(headersAtLogoutRequest, [false], 'logout must hide header automation buttons before its request');

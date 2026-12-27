@@ -444,7 +444,7 @@ pub async fn preview(
             .unwrap_or_else(|| session.as_ref().map(|s| s.selected_facts.clone()).unwrap_or_default())
     };
     // Fact recall and retrieval read SQLite: run them off the async worker.
-    let (pinned, facts, memory_budget, recalled, retrieval_error) = {
+    let (assembled, retrieval_error) = {
         let (state, owner, selections) = (state.clone(), owner.clone(), selections.clone());
         let (force, query) = (req.retrieve, req.retrieve_query.clone());
         let memory_enabled = settings.memory_enabled && chat_policy.memory;
@@ -464,7 +464,7 @@ pub async fn preview(
         })
         .await
     };
-    let assembled = crate::server::prompts::assemble_memory_sections(&pinned, &facts, memory_budget);
+    let memory_budget = assembled.budget;
     let soul_path = state.home.soul_path();
     let selected = if !chat_policy.skills {
         Vec::new()
@@ -566,9 +566,7 @@ pub async fn preview(
         style_name: session.as_ref().and_then(|s| s.style.as_deref()),
         goal: session.as_ref().map(|s| s.goal.as_str()),
         web_context: Some(&web),
-        memory_context: Some(&pinned),
-        selected_facts_context: Some(&facts),
-        memory_budget,
+        memory: Some(&assembled),
         memory_enabled: settings.memory_enabled && chat_policy.memory,
         auto_suggest_chat: chat_policy.memory
             && crate::server::structured_memory_suggest::available(
@@ -643,12 +641,12 @@ pub async fn preview(
             "retrieve": req.retrieve,
             "retrieval_error": retrieval_error,
             "requested": selections.iter().map(|f| json!({"id": f.id, "expected_revision": f.expected_revision})).collect::<Vec<_>>(),
-            "injected": recalled.preview_json()["injected"],
-            "dropped": recalled.preview_json()["dropped"],
+            "injected": assembled.recalled.preview_json()["injected"],
+            "dropped": assembled.recalled.preview_json()["dropped"],
             "budget": {
                 "total": assembled.combined.chars().count(),
-                "pinned_used": assembled.pinned_chars,
-                "facts_used": assembled.fact_chars,
+                "pinned_used": assembled.pinned.chars().count(),
+                "facts_used": assembled.facts.chars().count(),
                 "pinned_reserved": memory_budget.pinned_reserved,
                 "facts_reserved": memory_budget.facts_reserved
             }

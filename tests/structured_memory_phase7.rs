@@ -7,7 +7,7 @@ use cgagentharness::common::config::AppConfig;
 use cgagentharness::common::injection::Scanner;
 use cgagentharness::server::prompts::{assemble_memory_sections, MemoryBudget, MAX_MEMORY_CHARS};
 use cgagentharness::server::structured_memory::{
-    format_selected_facts, EpisodeDraft, ProposalDraft, RecalledFact, StructuredMemoryStore,
+    EpisodeDraft, ProposalDraft, RecallResult, RecalledFact, StructuredMemoryStore,
 };
 use cgagentharness::server::structured_memory_consolidate::{
     bind_candidates, drafts_from_bound, parse_consolidator_output,
@@ -307,10 +307,20 @@ fn evaluate_prompt_budget(store: &StructuredMemoryStore, spec: &PromptBudgetSpec
             source: "selected",
         });
     }
-    let formatted = format_selected_facts(&recalled);
-    let assembled = assemble_memory_sections(&pinned, &formatted, MemoryBudget::from_limits(1_500, 1_500));
-    assert!(assembled.pinned_chars <= 1_500);
-    assert!(assembled.fact_chars <= 1_500);
+    let input = RecallResult {
+        injected: recalled,
+        dropped: Vec::new(),
+    };
+    let assembled = assemble_memory_sections(&pinned, input, MemoryBudget::from_limits(1_500, 1_500));
+    assert_eq!(
+        assembled.recalled.injected.len() + assembled.recalled.dropped.len(),
+        spec.fact_count
+    );
+    for fact in &assembled.recalled.injected {
+        assert!(assembled.combined.contains(&fact.content));
+    }
+    assert!(assembled.pinned.chars().count() <= 1_500);
+    assert!(assembled.facts.chars().count() <= 1_500);
     assert!(assembled.combined.chars().count() <= MAX_MEMORY_CHARS);
     assembled.combined.chars().count()
 }

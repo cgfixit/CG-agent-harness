@@ -93,21 +93,13 @@ pub fn prompt_memory(
     cloud_selected: bool,
     selections: &[FactSelection],
     intent: RetrievalIntent<'_>,
-) -> (
-    String,
-    String,
-    crate::server::prompts::MemoryBudget,
-    crate::server::structured_memory::RecallResult,
-    Option<String>,
-) {
+) -> (crate::server::prompts::AssembledMemory, Option<String>) {
+    use crate::server::prompts::{assemble_memory_sections, MemoryBudget};
     let limits = match state.structured_memory.as_ref() {
         Some(store) => store.limits(),
         None => Limits::from_config(&state.cfg),
     };
-    let budget = crate::server::prompts::MemoryBudget::from_limits(
-        limits.pinned_prompt_chars,
-        limits.selected_fact_prompt_chars,
-    );
+    let budget = MemoryBudget::from_limits(limits.pinned_prompt_chars, limits.selected_fact_prompt_chars);
     // Cloud chat sends only the current message. Do not read local context or
     // claim it was injected into a request that cannot carry it.
     if cloud_selected {
@@ -121,7 +113,7 @@ pub fn prompt_memory(
                 })
                 .collect(),
         };
-        return (String::new(), String::new(), budget, recalled, None);
+        return (assemble_memory_sections("", recalled, budget), None);
     }
     let pinned = if memory_enabled {
         state.notes.context_text()
@@ -134,8 +126,7 @@ pub fn prompt_memory(
         assemble_retrieval_facts(state.structured_memory.as_ref(), &state.cfg, owner, &intent, &gates);
     let max = limits.max_selected_facts.max(limits.max_retrieval_results);
     let recalled = merge_recall(selected, retrieved, max);
-    let facts = crate::server::structured_memory::format_selected_facts(&recalled.injected);
-    (pinned, facts, budget, recalled, retrieval_error)
+    (assemble_memory_sections(&pinned, recalled, budget), retrieval_error)
 }
 
 pub fn selections_from_items(items: &[crate::server::schemas::StructuredFactSelection]) -> Vec<FactSelection> {
