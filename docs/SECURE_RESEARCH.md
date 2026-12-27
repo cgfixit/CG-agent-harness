@@ -21,11 +21,11 @@ Roles: `admin`: accounts, credentials, web policy, guarded operations;
 coding, permitted MCP; `auditor`: own local chat, prompt preview, audit,
 `/diag`, but no memory, attachments, cloud, web or loops.
 
-Own-password changes need the old one and revoke old sessions. Password,
-role, disable and delete changes are audited; only a committed change
-clears the account's staged `/diag` state. Check a timed-out write before
-retrying. [Managed keys](INSTALL.md#supported-managed-keys) grant no
-account access.
+Self-service changes require your current password and revoke prior sessions.
+Audited password, role, disable and delete changes clear staged `/diag`
+and stop the owner's chat and browser jobs on commit.
+Verify timed-out writes before retrying. [Managed keys](INSTALL.md#supported-managed-keys)
+cannot sign in.
 
 ### Account storage and recovery
 

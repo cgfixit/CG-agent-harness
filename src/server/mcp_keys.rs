@@ -322,6 +322,24 @@ impl KeyStore {
         Self { path, max_keys: 1 }.disable_owner(owner)
     }
 
+    /// An account must not regain access through a key left behind by
+    /// failed retirement. A partially initialized store cannot prove retirement.
+    pub(super) fn ensure_retired(home: &Home, owner: &str) -> anyhow::Result<()> {
+        let path = home.root.join("mcp_keys.sqlite3");
+        let marker = home.root.join("mcp_keys.initialized");
+        match (present(&path)?, present(&marker)?) {
+            (false, false) => Ok(()),
+            (true, true) => {
+                let store = Self { path, max_keys: 1 };
+                if store.list()?.iter().any(|key| key.owner_id == owner && !key.disabled) {
+                    return Err(refused());
+                }
+                Ok(())
+            }
+            _ => Err(refused()),
+        }
+    }
+
     /// Disable every live key whose owner `retire` names. Boot uses it to
     /// finish a disable or delete whose key-store write failed: a deleted
     /// account's route answers 404, so nothing else retries it.

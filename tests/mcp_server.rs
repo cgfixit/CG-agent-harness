@@ -47,6 +47,7 @@ async fn fixture_from(
         }
         .to_string();
         let mut opts = ServerOptions::default()
+            .with("auth.enabled", "true")
             .with("mcp.server.enabled", "true")
             .with("mcp.server.port", &port)
             .with("mcp.server.tools", tools)
@@ -57,12 +58,17 @@ async fn fixture_from(
         let s = spawn_server(&model.base_url(), opts).await;
         private_home(&s.state.home);
         let keys = KeyStore::open(&s.state.home, 8).unwrap();
-        let owners = ["user_alice".to_string(), "user_bob".to_string()];
+        let auth = s.state.auth.as_ref().unwrap();
+        let owners = ["alice", "bob"].map(|name| {
+            auth.create_user(name, &cgagentharness::common::random_urlsafe(24), "operator")
+                .unwrap();
+            auth.get_user(name).unwrap().user_id
+        });
         let (_, alice) = keys
-            .mint("user_alice", "Alice fixture", OwnerCheck::EnabledOwners(&owners))
+            .mint(&owners[0], "Alice fixture", OwnerCheck::EnabledOwners(&owners))
             .unwrap();
         let (_, bob) = keys
-            .mint("user_bob", "Bob fixture", OwnerCheck::EnabledOwners(&owners))
+            .mint(&owners[1], "Bob fixture", OwnerCheck::EnabledOwners(&owners))
             .unwrap();
         match mcp_server::start(s.state.clone()).await {
             Ok(Some(gateway)) => return (s, gateway, keys, alice, bob),
@@ -109,14 +115,30 @@ async fn call(g: &mcp_server::Listener, key: &str, method: &str, params: Value) 
 }
 const ALL: &str = "[memory_list_facts, memory_get_fact, memory_search]";
 #[tokio::test]
+async fn gateway_checks_current_owner_even_if_key_retirement_is_pending() {
+    let (s, gateway, keys, alice, bob) = fixture(ALL, &[]).await;
+    let auth = s.state.auth.as_ref().unwrap();
+    let (_, local) = keys.mint("local", "local fixture", OwnerCheck::LocalOnly).unwrap();
+    assert_eq!(call(&gateway, &alice, "tools/list", json!({})).await.0, 200);
+    auth.disable_user("alice").unwrap();
+    assert_eq!(call(&gateway, &alice, "tools/list", json!({})).await.0, 401);
+    assert_eq!(call(&gateway, &bob, "tools/list", json!({})).await.0, 200);
+    auth.set_role("bob", "auditor").unwrap();
+    assert_eq!(call(&gateway, &bob, "tools/list", json!({})).await.0, 401);
+    assert_eq!(call(&gateway, &local, "tools/list", json!({})).await.0, 200);
+}
+
+#[tokio::test]
 async fn real_protocol_reads_only_key_namespace_and_never_writes() {
     let (s, g, keys, alice, bob) = fixture(ALL, &[]).await;
     let store = s.state.structured_memory.as_ref().unwrap();
+    let alice_id = keys.authenticate(&alice).unwrap().owner_id;
+    let bob_id = keys.authenticate(&bob).unwrap().owner_id;
     let a = store
-        .add_fact("user_alice", "Cedar orchard", "fixture", "gateway positive control")
+        .add_fact(&alice_id, "Cedar orchard", "fixture", "gateway positive control")
         .unwrap();
     let b = store
-        .add_fact("user_bob", "BIRCH_PRIVATE_CANARY", "fixture", "foreign namespace")
+        .add_fact(&bob_id, "BIRCH_PRIVATE_CANARY", "fixture", "foreign namespace")
         .unwrap();
     let (status, init) = call(
         &g,
@@ -138,7 +160,7 @@ async fn real_protocol_reads_only_key_namespace_and_never_writes() {
     .await;
     assert!(read.to_string().contains("Cedar orchard"), "{read}");
     assert!(!read.to_string().contains("BIRCH_PRIVATE_CANARY"));
-    assert!(!read.to_string().contains("user_alice"));
+    assert!(!read.to_string().contains(&alice_id));
     let (_, foreign) = call(
         &g,
         &alice,
@@ -177,14 +199,14 @@ async fn real_protocol_reads_only_key_namespace_and_never_writes() {
     assert!(found.to_string().contains(&a.id));
     for (name, args) in [
         ("memory_propose", json!({"content":"new fact"})),
-        ("memory_list_facts", json!({"owner_id":"user_bob"})),
+        ("memory_list_facts", json!({"owner_id":bob_id})),
         ("memory_list_facts", json!({"limit":999999})),
     ] {
         let (_, result) = call(&g, &alice, "tools/call", json!({"name":name,"arguments":args})).await;
         assert_eq!(result["result"]["isError"], true, "{result}");
     }
-    assert_eq!(store.counts("user_alice").unwrap(), (1, 0));
-    assert_eq!(store.counts("user_bob").unwrap(), (1, 0));
+    assert_eq!(store.counts(&alice_id).unwrap(), (1, 0));
+    assert_eq!(store.counts(&bob_id).unwrap(), (1, 0));
     let principal = keys.authenticate(&alice).unwrap();
     keys.revoke(&principal.key_id).unwrap();
     assert_eq!(call(&g, &alice, "tools/list", json!({})).await.0, 401);
@@ -293,7 +315,7 @@ async fn transport_refuses_console_cookie_wrong_host_origin_forwarding_and_large
 }
 #[tokio::test]
 async fn bounded_results_and_rates_preserve_service() {
-    let (s, g, _keys, alice, _) = fixture(
+    let (s, g, keys, alice, _) = fixture(
         ALL,
         &[
             ("mcp.server.max_result_bytes", "1024"),
@@ -305,7 +327,12 @@ async fn bounded_results_and_rates_preserve_service() {
         .structured_memory
         .as_ref()
         .unwrap()
-        .add_fact("user_alice", &"cedar ".repeat(150), "fixture", "result limit")
+        .add_fact(
+            &keys.authenticate(&alice).unwrap().owner_id,
+            &"cedar ".repeat(150),
+            "fixture",
+            "result limit",
+        )
         .unwrap();
     let (_, result) = call(
         &g,
@@ -560,13 +587,13 @@ async fn global_rate_limits_invalid_credentials_and_disabled_store_refuses() {
 
 #[tokio::test]
 async fn current_stateless_protocol_carries_authenticated_owner_on_every_request() {
-    let (s, g, _keys, alice, _) = fixture(ALL, &[]).await;
+    let (s, g, keys, alice, _) = fixture(ALL, &[]).await;
     s.state
         .structured_memory
         .as_ref()
         .unwrap()
         .add_fact(
-            "user_alice",
+            &keys.authenticate(&alice).unwrap().owner_id,
             "Current protocol fixture",
             "fixture",
             "protocol acceptance",

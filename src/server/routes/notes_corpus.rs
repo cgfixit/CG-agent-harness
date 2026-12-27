@@ -103,11 +103,19 @@ pub async fn ingest_notes(
             }
             Err(e) => return Err(e),
         };
-        st.notes_corpus
+        let stored = st
+            .notes_corpus
             .store_guarded(&task_owner, &files, &|| match st.auth.as_ref() {
                 Some(manager) => manager.owner_permits(&task_owner, crate::common::authz::Capability::OwnData),
                 None => task_owner == "local",
-            })
+            })?;
+        // Ids only. Logged here, so a client that left still has it on record.
+        st.audit.log(json!({
+            "event": "notes_corpus_stored",
+            "owner": task_owner,
+            "ids": stored.iter().map(|note| note.id.as_str()).collect::<Vec<_>>(),
+        }));
+        Ok(stored)
     })
     .await
     .map_err(|_| {
@@ -156,14 +164,20 @@ pub async fn delete_note(
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
     let task_id = id.clone();
-    tokio::task::spawn_blocking(move || state.notes_corpus.unlink_id(&owner, &task_id))
-        .await
-        .map_err(|_| {
-            notes_corpus::ingest_error(&crate::common::errors::HarnessError::new(
-                "IO_ERROR",
-                "notes delete worker failed",
-            ))
-        })?
-        .map_err(|e| notes_corpus::ingest_error(&e))?;
+    tokio::task::spawn_blocking(move || {
+        state.notes_corpus.unlink_id(&owner, &task_id)?;
+        state
+            .audit
+            .log(json!({"event": "notes_corpus_deleted", "owner": owner, "id": task_id}));
+        Ok(())
+    })
+    .await
+    .map_err(|_| {
+        notes_corpus::ingest_error(&crate::common::errors::HarnessError::new(
+            "IO_ERROR",
+            "notes delete worker failed",
+        ))
+    })?
+    .map_err(|e: crate::common::errors::HarnessError| notes_corpus::ingest_error(&e))?;
     Ok(Json(json!({"ok": true, "id": id})))
 }

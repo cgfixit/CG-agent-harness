@@ -650,6 +650,27 @@ async fn notes_corpus_lists_and_deletes_by_id() {
     let body = resp.json::<serde_json::Value>().await.unwrap();
     assert_eq!(code(&body), "NOTES_NOT_FOUND");
     assert_eq!(s.get_json("/api/notes-corpus").await.1["count"], 1);
+    // The upload and the one delete that removed a note are audited, by id.
+    let audit = s.audit_log();
+    let rows: Vec<serde_json::Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &serde_json::Value| row["event"].as_str().unwrap().starts_with("notes_corpus_"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (&rows[0]["event"], &rows[0]["owner"]),
+        (&json!("notes_corpus_stored"), &json!("local"))
+    );
+    assert_eq!(rows[0]["ids"], json!(ids));
+    assert_eq!(
+        (&rows[1]["event"], &rows[1]["owner"]),
+        (&json!("notes_corpus_deleted"), &json!("local"))
+    );
+    assert_eq!(rows[1]["id"], json!(ids[0]));
+    for private in ["KEEP_NOTE", "DROP_NOTE", "keep.md", "drop.md"] {
+        assert!(!audit.contains(private), "a note's text or name reached the audit log");
+    }
 }
 
 #[tokio::test]

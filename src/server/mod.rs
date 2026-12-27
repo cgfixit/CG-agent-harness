@@ -275,9 +275,8 @@ pub async fn build_app_with_sources(
             let disabled = old_role == crate::common::authn::RETIRED_AUDIT_ROLE;
             // Every fold lands on `auditor`, which holds no memory read, so it
             // retires the owner's machine keys before the report is
-            // acknowledged, as the admin role and disable routes do: MCP
-            // authentication reads only the key row, so a pre-upgrade key would
-            // outlive the fold. A key store that cannot be read also refuses
+            // acknowledged, as the admin role and disable routes do. A key
+            // store that cannot be read also refuses
             // every token, so boot goes on and the report waits for the next boot.
             if mcp_keys::KeyStore::disable_owner_if_initialized(&home, &user_id).is_err() {
                 tracing::warn!(
