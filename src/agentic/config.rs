@@ -288,7 +288,9 @@ fn bool_field(cfg: &AppConfig, key: &str, default: bool) -> Result<bool> {
 /// the constants the child uses: the `gh --version` check, the PR context
 /// reads (pr_view plus pr_diff, the largest fetched shape), the clone, each
 /// gh read retrying with backoff, then two validated git calls (the origin
-/// check and the acceptance-manifest HEAD). Saturating: an extreme operator
+/// check and the acceptance-manifest HEAD). The sandbox toolchain probe is left
+/// out: it fits the slack at the shipped values, and counting it here would
+/// refuse a `gh_timeout_sec` that already loads. Saturating: an extreme operator
 /// value must refuse, not wrap. Constant time in `gh_retries`: once the clone
 /// attempts alone reach the setup budget, that lower bound is returned without
 /// summing per-retry backoff, so a `u32::MAX` retry count cannot stall a load.

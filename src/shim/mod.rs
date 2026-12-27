@@ -28,12 +28,13 @@ pub const REAL_REPO_RUN_CHECK_SEC: u64 = 120;
 /// the repository context reads and the clone (each read retrying with
 /// backoff at the shipped `gh_timeout_sec`/`gh_retries`), the origin check and
 /// the acceptance manifest HEAD. The child's own bounds sum to 739 s with the
-/// shipped config; a smaller value turns a slow gh into a 504 with no child
-/// record. `tests/shim_and_agent_routes.rs` pins the sum.
+/// shipped config, plus 30 s for the sandbox toolchain probe; a smaller value
+/// turns a slow gh into a 504 with no child record.
+/// `tests/shim_and_agent_routes.rs` pins the sum.
 pub const REAL_REPO_RUN_OVERHEAD_SEC: u64 = 900;
 /// Per-iteration cost when repository retrieval is on: before each planner
 /// call the child lists the clone through one validated git call (30 s for
-/// the config read, 30 s for `git ls-files`). The fixed overhead has 161 s of
+/// the config read, 30 s for `git ls-files`). The fixed overhead has 131 s of
 /// slack, which three such iterations exceed, so it is budgeted separately.
 /// Zero when retrieval is off. `tests/shim_and_agent_routes.rs` pins it.
 pub const REAL_REPO_RUN_RETRIEVAL_SEC: u64 = 60;

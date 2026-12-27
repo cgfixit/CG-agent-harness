@@ -518,13 +518,14 @@ which ships false (#782). Only literal `true` selects `unshare --net`
 (`name()` is `linux-netns`): network isolation without filesystem confinement. Filesystem Unix sockets remain reachable, including
 user-service-manager, D-Bus/Secret Service and SSH-agent sockets; network namespaces
 do not remove that local-service authority. That opt-in is explicit in the backend name, a
-stderr warning naming the key (the shim's `stderr` field), agentic `status`, the self-test line, and
-the audit `sandbox` field. `/api/status` does not report the backend. Both backends missing is
-`HARD_SANDBOX_UNAVAILABLE` (exit 3). SIGKILL of the runner with a live grandchild is unverified. See `docs/CODING_PIPELINE.md#offline-cargo-verification` for preparation, required native tests,
-CI confinement evidence and remaining process/resource limitations.
+stderr warning naming the key (shim `stderr`), agentic `status`, the self-test line, and
+the audit `sandbox` field. `/api/status` does not report the backend. Both missing is
+`HARD_SANDBOX_UNAVAILABLE` (exit 3), as is a sandbox where Cargo cannot build an empty crate, refused
+before planning. SIGKILL of the runner with a live grandchild is unverified.
+Preparation: `docs/CODING_PIPELINE.md#offline-cargo-verification`.
 
 - Locked by: `tests/macos_cargo.rs` (no sandbox capability skip),
-  `tests/linux_bwrap.rs`,
+  `tests/linux_bwrap.rs`, `tests/exact_edits.rs`,
   `src/agentic/executor/sandbox.rs::prefer_linux_sandbox_falls_back_only_when_opted_in_then_fails_closed`,
   `tests/invariant_guard.rs` (ships false).
 

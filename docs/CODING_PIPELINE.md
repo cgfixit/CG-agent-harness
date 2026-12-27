@@ -13,15 +13,14 @@ false. Each mutation also needs a reason and confirmation
 
 ### 9.1 Install and authenticate the GitHub CLI
 
-For remote work, install `gh` and run `gh auth login`; that grants no
-harness writes.
+For remote work, install `gh` and run `gh auth login`; that grants no harness writes.
 
 ### 9.2 Edit the configuration file
 
-Merge the gates and explicit `agentic.repo` (`owner/name`) into the active
-`config.yaml`, and choose the exact installed tag, provider and endpoint
-under `agentic.deepagent_github`. Runs bind startup planner and retrieval
-settings (restart after changing them); the child refuses drift and an
+Merge the gates and `agentic.repo` (`owner/name`) into the active
+`config.yaml`; set the exact installed tag, provider and endpoint under
+`agentic.deepagent_github`. Runs bind startup planner and retrieval
+settings (restart to change them); the child refuses drift and an
 Ollama cloud model as the local planner. Cloud-provider flags
 (`allow_cloud_providers`, `providers.<name>.enabled`) ship true; an enabled
 provider without a string `model` refuses to load (exit 3); a cloud
@@ -90,9 +89,8 @@ workspace concurrently.
 ## Optional repository retrieval
 
 Literal `agentic.deepagent_github.retrieval.enabled` ships true. After
-explicit and model-requested reads, the local planner gets bounded Tantivy
-matches under the [clone jail](../INVARIANTS.md#the-clone-jail); cloud
-planners receive none. An oversized path listing disables retrieval for
+those reads, the local planner gets bounded Tantivy matches under the
+[clone jail](../INVARIANTS.md#the-clone-jail); cloud planners receive none. An oversized path listing disables retrieval for
 that step.
 
 ## Cloud planner data egress
@@ -111,30 +109,31 @@ than Grok `stop` or Claude `end_turn` fails without applying or retrying.
 committed lock into `data/agentic/cargo-prepared/<lock-sha256>`, offline
 unless given `--online`; snapshots are never overwritten. Keep the home
 outside the candidate; a changed lock, toolchain or SDK needs fresh
-preparation; pin the toolchain via `PATH` and, for rustup,
-`RUSTUP_TOOLCHAIN`. Preparation ignores candidate workspace configuration
+preparation; pin the toolchain via `PATH` (rustup:
+`RUSTUP_TOOLCHAIN`). Preparation ignores candidate workspace configuration
 and runs no build scripts or tests.
 
 ### Execution boundary
 
-Cargo runs in owned scratch with isolated HOME/CARGO_HOME, pinned inputs, `CARGO_NET_OFFLINE=true` and `--frozen` except fmt, under macOS
-Seatbelt or Linux bubblewrap. The opt-in Linux network-namespace fallback
-does not confine the filesystem; see the
-[Cargo boundary](../INVARIANTS.md#native-macos-cargo-boundary).
+Cargo runs offline in owned scratch with isolated HOME/CARGO_HOME, pinned
+inputs and `--frozen` except fmt, under Seatbelt or bubblewrap. An empty
+crate must build there before any planner call, or the run refuses
+(`HARD_SANDBOX_UNAVAILABLE`, exit 3): fix the compiler, linker or
+`.cargo/config.toml`. The opt-in Linux network-namespace fallback does not
+confine the filesystem ([boundary](../INVARIANTS.md#native-macos-cargo-boundary)).
 
 ### Required native gate
 
-On macOS with usable Seatbelt and cached dependencies, run `cargo test
---test macos_cargo --locked --offline` with cloud keys empty and
-`CARGO_NET_OFFLINE=true`. A skip is not confinement evidence.
+On macOS (cached dependencies), run `cargo test --test macos_cargo
+--locked --offline` with cloud keys empty. Skips prove nothing.
 
 ## Git approval and publication
 
 [Approval](../INVARIANTS.md#approval-is-bound-to-what-was-reviewed) binds
 the reviewed bytes, modes and base and refuses foreign staged changes. A
 candidate's includes, helpers, filters, transport rewrites and
-content-transforming attributes refuse. After a durable commit a failure
-may be indeterminate: inspect the commit and clone before discarding;
+content-transforming attributes refuse. A failure after a durable commit
+may be indeterminate: inspect commit and clone before discarding;
 approving again completes a killed approve.
 
 Push pins the recorded origin, destination and approved object ID; publish

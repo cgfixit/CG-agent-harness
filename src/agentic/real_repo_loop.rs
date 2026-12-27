@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::common::errors::{HarnessError, Result};
 
 use super::ctx::AgenticCtx;
-use super::executor::{production_sandbox, run_verification, Check, HardSandbox, VerificationReport};
+use super::executor::{probe_toolchain, production_sandbox, run_verification, Check, HardSandbox, VerificationReport};
 use super::governance::{inspect_candidate_text, inspect_code_shape, GovernanceFinding};
 use super::proposer::ProposerClient;
 use super::unslop::UnslopProbe;
@@ -606,12 +606,12 @@ pub fn run_real_repo_loop(
 ) -> Result<RealRepoLoopResult> {
     require_run_gates(ctx, client, p.reason, p.confirm)?;
     // Fail deterministic setup problems before the first model request.
-    if p.checks.iter().any(|c| c.argv.first().is_some_and(|v| v == "cargo")) {
+    if p.checks.iter().any(|c| c.cargo_subcommand().is_some()) {
         let inputs = super::executor::prepared::CargoInputs::load(
             tools.worktree(),
             Some(&ctx.home_root.join("data/agentic/cargo-prepared")),
         )?;
-        for check in p.checks.iter().filter(|c| c.argv.first().is_some_and(|v| v == "cargo")) {
+        for check in p.checks.iter().filter(|c| c.cargo_subcommand().is_some()) {
             inputs.argv(&check.argv)?;
         }
     }
@@ -647,11 +647,16 @@ pub fn run_real_repo_loop(
     // that can take `planner_timeout_sec` and, for a cloud provider, has
     // already sent the prompt. Built once: the Linux fallback probe is not
     // cached, and every iteration used to repeat it.
-    let owned_sandbox = match p.sandbox {
-        Some(_) => None,
-        None => Some(production_sandbox(ctx.acfg.allow_linux_netns_fallback)?),
+    let owned_sandbox;
+    let sandbox: &dyn HardSandbox = match p.sandbox {
+        Some(sandbox) => sandbox,
+        None => {
+            owned_sandbox = production_sandbox(ctx.acfg.allow_linux_netns_fallback)?;
+            owned_sandbox.as_ref()
+        }
     };
-    let sandbox = p.sandbox.or(owned_sandbox.as_deref());
+    let prepared_root = ctx.home_root.join("data/agentic/cargo-prepared");
+    probe_toolchain(tools.worktree(), p.checks, &ctx.audit, sandbox, Some(&prepared_root))?;
 
     let mut feedback = String::new();
     let mut rejection_history: Vec<String> = Vec::new();
@@ -822,8 +827,8 @@ pub fn run_real_repo_loop(
                 tools.worktree(),
                 p.checks,
                 &ctx.audit,
-                sandbox,
-                Some(&ctx.home_root.join("data/agentic/cargo-prepared")),
+                Some(sandbox),
+                Some(&prepared_root),
                 ctx.acfg.allow_linux_netns_fallback,
             )?)
         } else {
