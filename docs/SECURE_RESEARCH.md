@@ -44,10 +44,10 @@ Lockouts survive restarts, even for unknown valid names (HMAC-keyed, up to
 
 ### Session ownership and legacy adoption
 
-Sessions, transcript search/export, jobs and schedules bind to the stable
-account ID (`local` with auth off); administrators get no cross-owner
-access; a recreated username gets a new ID. Legacy sessions stay hidden
-until an administrator adopts one with confirmation and reason
+Sessions, transcript search/export, attachments, uploaded notes, jobs and
+schedules use stable account IDs (`local` with auth off). Administrators
+get no cross-owner access. Recreated usernames get fresh IDs. Legacy sessions
+stay hidden until administrator adoption with confirmation and reason
 ([contract](../INVARIANTS.md#session-export-and-transcript-search-stay-on-the-machine)).
 
 ## HTTPS and native trust

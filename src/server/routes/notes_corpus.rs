@@ -103,7 +103,11 @@ pub async fn ingest_notes(
             }
             Err(e) => return Err(e),
         };
-        st.notes_corpus.store(&task_owner, &files)
+        st.notes_corpus
+            .store_guarded(&task_owner, &files, &|| match st.auth.as_ref() {
+                Some(manager) => manager.owner_permits(&task_owner, crate::common::authz::Capability::OwnData),
+                None => task_owner == "local",
+            })
     })
     .await
     .map_err(|_| {

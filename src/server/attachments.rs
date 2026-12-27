@@ -8,6 +8,7 @@
 //! opened at the attachments root, so blob paths are always relative to that
 //! jail and cannot escape it (same idiom as `sessions.rs` and `persona.rs`).
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -346,6 +347,14 @@ impl AttachmentStore {
             );
         }
         Ok(removed)
+    }
+
+    /// Sample the accounts once, when the first manifest row is examined
+    /// under the upload lock. A set captured at deletion time could predate
+    /// an unrelated account whose upload already made it into this manifest.
+    pub(super) fn sweep_deleted_accounts(&self, owners: &dyn Fn() -> BTreeSet<String>) -> Result<usize> {
+        let live = std::cell::OnceCell::new();
+        self.sweep_dead_owners(&|owner| live.get_or_init(owners).contains(owner))
     }
 
     /// Removes every blob whose owner `live` rejects. This is the retry path
@@ -1495,6 +1504,34 @@ mod tests {
         assert_eq!(store.sweep_dead_owners(&|o| o == "alive").unwrap(), 2);
         assert_eq!(store.blob_count(), 1);
         assert_eq!(store.sweep_dead_owners(&|o| o == "alive").unwrap(), 0);
+    }
+
+    #[test]
+    fn account_sweep_observes_new_uploads_under_the_store_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = AttachmentStore::open(tmp.path()).unwrap();
+        store.store("gone", &[part("old.txt", "old")]).unwrap();
+        let live = std::cell::RefCell::new(BTreeSet::from(["local".to_string()]));
+        let calls = std::cell::Cell::new(0);
+        let owners = || {
+            assert!(store.lock.try_lock().is_err());
+            calls.set(calls.get() + 1);
+            live.borrow().clone()
+        };
+
+        // A different account and its upload commit before the sweep gets
+        // the lock. The cleanup task must use the new account list.
+        live.borrow_mut().insert("late".into());
+        let fresh = store.store("late", &[part("new.txt", "new")]).unwrap();
+        let local = store.store("local", &[part("keep.txt", "keep")]).unwrap();
+        assert_eq!(store.sweep_deleted_accounts(&owners).unwrap(), 1);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(store.blob_count(), 2);
+        assert!(store.fence_for("late", &[fresh[0].id.clone()]).unwrap().contains("new"));
+        assert!(store
+            .fence_for("local", &[local[0].id.clone()])
+            .unwrap()
+            .contains("keep"));
     }
 
     #[test]
