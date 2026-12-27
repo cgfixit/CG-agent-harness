@@ -50,6 +50,9 @@ OLLAMA = 'http://127.0.0.1:11434'
 CHROME = Path('/Applications/Google Chrome.app')
 STAGES = {'structured', 'arxiv', 'browse'}
 ARXIV_ID = re.compile(r'(?<![\w.])(\d{4}\.\d{4,5})(?:v\d+)?(?!\w|\.\d)')
+# A label for one paper's study description. It matches both raw text and words().
+SUMMARY_LABEL = (r'(?:(?:one[- ])?(?:plain[- ])?sentence(?: (?:summary|description))?'
+                 r'|(?:paper )?summary|description|what it studies)')
 LISTING_ENTRY = re.compile(r'(?m)^[ \t]*\[\d+\][ \t]+arXiv:(\d{4}\.\d{4,5})\b')
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -476,13 +479,16 @@ def missing(text):
     if value in ('', 'n a', 'na', 'none', 'unknown', 'missing', 'unavailable', 'not available',
                  'not provided', 'not shown', 'tbd', 'placeholder', 'title', 'channel', 'untitled'):
         return True
-    return bool(re.fullmatch(r'(?:unknown|missing|no) (?:title|channel|summary|description|reaction|comment|information)\b.*'
+    return bool(re.fullmatch(r'(?:unknown|missing|no) (?:title|channel|summary|sentence|description|reaction|comment|information)\b.*'
                              r'|(?:video|title|channel|placeholder) \d+', value))
 
 
 def has_prose(text):
     # A presence check only. Three distinct words exclude empty labels and one-word reactions.
-    text = re.sub(r'^(?:paper summary|summary|reaction|description|what it studies)\b *', '', words(text))
+    text = re.sub(rf'^(?:{SUMMARY_LABEL}|reaction)\b *', '', words(text))
+    # A stated gap is not prose, however long its explanation.
+    if re.match(r'(?:n a|unavailable|not (?:available|provided|shown|delivered|supplied|stated|given))\b', text):
+        return False
     return not missing(text) and len(set(re.findall(r'[^\W\d_]+', text))) >= 3
 
 
@@ -543,9 +549,10 @@ def paper_lines(answer, listing):
 def paper_entries(answer, listing):
     """Keep each paper's continuation lines, even when later notes use another list style."""
     marker = re.compile(r'(?i)^(?:#{1,6}\s+|\||(?:\[\d+\][.:]?|\d+[.):]|[-*+])\s+'
-                        r'|(?:entry|paper)\s+(?:\[\d+\]|#?\d+\b)\s*)+')
+                        r'|(?:entry|paper|position|item)\s+(?:\[\d+\]|#?\d+\b)\s*)+')
     item = []
     has_id = False
+    has_title = False
     under_heading = False
     for raw in paper_lines(answer, listing):
         line = raw.strip()
@@ -553,7 +560,10 @@ def paper_entries(answer, listing):
             under_heading = False
             continue
         # A title can precede its ID. Labeled fields belong to the current item.
-        line = re.sub(r'(?i)^[-*+]\s+(?=(?:title|summary|description|(?:arxiv )?id)\s*:)', '', line)
+        line = re.sub(rf'(?i)^[-*+]\s+(?=(?:title|{SUMMARY_LABEL}|(?:arxiv )?id)\s*:)', '', line)
+        # A second labeled title opens the next paper when titles precede IDs.
+        titled = re.match(r'(?i)title\s*:', line)
+        next_title = titled and (has_title or not item)
         identifier = ARXIV_ID.search(line)
         # A single bullet directly under an ID/title heading can be its summary.
         if under_heading and not identifier:
@@ -575,13 +585,15 @@ def paper_entries(answer, listing):
             prefix = words(before).removeprefix('title ')
             prefix = re.sub(r'\b(?:arxiv(?: id)?|id)$', '', prefix).strip()
             mention = bool(prefix) and not title_first and prefix != words(listing.get(identifier[1], ''))
-        if boundary or (identifier and has_id) or mention:
+        if boundary or next_title or (identifier and has_id) or mention:
             if has_id:
                 yield ' '.join(item)
             item = []
             has_id = False
-        if not mention and (item or boundary or identifier):
+            has_title = False
+        if not mention and (item or boundary or next_title or identifier):
             item.append(line)
+            has_title = has_title or bool(titled)
             if identifier:
                 has_id = True
                 title = listing.get(identifier[1])
@@ -664,7 +676,8 @@ def video_coverage(answer):
             fields = [quoted[1] or quoted[2],
                       *re.split(r'[ \t]+[-–—][ \t]+|\n|\.[ \t]+', quoted[3], maxsplit=1)]
         elif '|' in item:
-            fields = item.split('|')
+            # A leading row number is not a title.
+            fields = re.sub(r'^\d{1,2}[ \t]*\|', '', item).split('|')
         elif re.search(r'(?i)\bchannel\s*:', item):
             fields = re.split(r'(?i)\b(?:channel|reaction)\s*:', item)
         else:
@@ -718,8 +731,10 @@ def youtube(run, backend, url):
     task = (f'Open {url} and read the first ten videos on the landing page (title and channel). '
             'If the page shows fewer than ten videos, say so, then open '
             'https://www.youtube.com/results?search_query=today and use the first ten there instead. '
-            'This task is read-only: nothing you do changes the site, so you may scroll or observe with '
-            'page to read further down. Do not type or press Enter. '
+            # A scroll returns page 1 of the document again, so a model told it may
+            # scroll repeats that until its turns run out (#1432).
+            'This task is read-only. To read further down, observe with page 2, then 3, instead of '
+            'scrolling. Do not type or press Enter. '
             'Finish with a numbered list: title, channel, then your immediate one-sentence reaction to each.')
     # The model gate may still be held by a memory suggestion from an earlier
     # turn (BROWSER_BUSY): nothing started, so wait for it as chat does.

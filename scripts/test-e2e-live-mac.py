@@ -42,10 +42,35 @@ class Coverage(unittest.TestCase):
         table = '\n'.join(f'| arXiv:{i}v2 | {t.upper()} | {SUMMARY} |' for i, t in TOP)
         self.assertEqual(e2e.paper_coverage(TOP, table), (5, 5, 5))
 
+    def test_labeled_fields_stay_with_their_own_paper(self):
+        def grade(label, texts=(SUMMARY,) * 5, head='**Position {}**', title_first=False):
+            rows = []
+            for n, ((paper, title), text) in enumerate(zip(TOP, texts), 1):
+                fields = [f'- arXiv ID: {paper}', f'- Title: {title}']
+                rows += [head.format(n), *(fields[::-1] if title_first else fields)]
+                rows += [f'- {label}: {text}'] if text else []
+            return e2e.paper_coverage(TOP, '\n'.join(rows))
+
+        for label in ('One sentence', 'One plain sentence', 'One-sentence summary', 'What it studies', 'Summary'):
+            for title_first in (False, True):
+                with self.subTest(label=label, title_first=title_first):
+                    self.assertEqual(grade(label, title_first=title_first), (5, 5, 5))
+                    for text in ('', 'N/A', 'Not shown in the text.', 'No sentence supplied'):
+                        self.assertEqual(grade(label, (text,) * 5, title_first=title_first), (5, 5, 0), text)
+        self.assertEqual(grade('One sentence', (SUMMARY, 'N/A', SUMMARY, '', SUMMARY)), (5, 5, 3))
+        for head in ('', '{}.', 'Item {}:', '### Paper {}'):
+            self.assertEqual(grade('One sentence', head=head, title_first=True), (5, 5, 5), head)
+            self.assertEqual(grade('One sentence', ('N/A',) * 5, head), (5, 5, 0), head)
+        repeated = f'- arXiv ID: {TOP[0][0]}\n- Title: {TOP[0][1]}\n- One sentence: {SUMMARY}\n' * 5
+        self.assertEqual(e2e.paper_coverage(TOP, repeated), (1, 1, 1))
+
     def test_videos_need_distinct_entries_including_channel_and_reaction(self):
         counted = e2e.video_coverage
         self.assertEqual(counted('\n'.join(f'{n}) {v}' for n, v in enumerate(VIDEOS, 1))), 10)
         self.assertEqual(counted('\n'.join(f'| {v} |' for v in VIDEOS)), 10)
+        numbered = '\n'.join(f'| {n} | {v} |' for n, v in enumerate(VIDEOS, 1))
+        self.assertEqual(counted('| # | Title | Channel | Reaction |\n|---|---|---|---|\n' + numbered), 10)
+        self.assertEqual(counted('| 1 | A walk | Three word channel |'), 0)
         self.assertEqual(counted('- ' + '\n- '.join(VIDEOS[:7])), 7)
         self.assertEqual(counted('- unknown\n' * 10), 0)
         self.assertEqual(counted(('- ' + VIDEOS[0] + '\n') * 10), 1)
@@ -67,6 +92,7 @@ class Coverage(unittest.TestCase):
         self.assertEqual(counted('1. "A walk - Dec. 18" — City View. I enjoyed the snow.\n'
                                  '2. "A walk - Dec. 18" — Outdoors. A lovely winter scene.'), 2)
         self.assertEqual(counted('1. “A walk by the sea” — Outdoors — I enjoyed the view.'), 1)
+        self.assertEqual(counted('1. "A walk by the sea" — Channel: Outdoors. I enjoyed the view.'), 1)
         for row in ('"A walk - Dec. 18" — Channel Without Reaction',
                     '"A walk - Dec. 18" — Unknown. I enjoyed the snow.',
                     '"A walk - Dec. 18" — City View. N/A',
