@@ -103,12 +103,12 @@ also follows permitted links), `/web pages` searches permitted pages,
 
 ### Chat web tools
 
-Local chat and loops use `web_search` and `web_fetch` under
-[read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback),
-empty-allowlist, block and private-address checks. Pages decode by byte-order
-mark, declared charset or early `<meta>`, else UTF-8. A busy search slot
-returns `WEB_BUSY` to `/web`; chat waits up to `web.request_seconds`
-(research frees it at synthesis).
+Chat rechecks sign-in before delivering tool results. Local chat and loops
+enforce [read authority](WEB_DECISION_ROUTER.md#read-authority-and-fallback), empty-allowlist,
+block and private-address checks for `web_search` and `web_fetch`. Decoding
+tries BOM, declared charset, early `<meta>`, then UTF-8. Busy search returns
+`WEB_BUSY` to `/web`. Chat waits up to `web.request_seconds`.
+Research releases search at synthesis.
 
 `/web inject` stages the owner's last eligible extract for local chat,
 `/web forget` clears it. Listings never become extracts; selections

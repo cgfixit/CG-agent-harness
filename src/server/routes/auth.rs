@@ -60,7 +60,11 @@ fn manager(state: &AppState) -> ApiResult<&AuthManager> {
 }
 
 fn cookie_value(req: &Request<Body>) -> Option<String> {
-    let raw = req.headers().get(header::COOKIE)?.to_str().ok()?;
+    session_cookie(req.headers())
+}
+
+pub(super) fn session_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     for part in raw.split(';') {
         // A segment with no `=` is skipped, not fatal. `?` here would return
         // from the whole function, so one nameless cookie ahead of ours -- a

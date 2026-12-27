@@ -32,10 +32,10 @@ Drops include `over_budget` and `reserved_marker`.
 ## Completion suggestions
 
 `completion-suggestions-v2` keeps bounded redacted evidence in RAM.
-After fact recall, chat scans both roles but suggests from user input alone.
-Coding stages instructions and projected
-`pending_decision` metadata, excluding files, stdout and logs. Coding
-insights must name the projected repository.
+After recall, chat scans both roles but uses only user evidence.
+Chat rechecks permission before capture and enqueue. Coding uses instructions
+and projected `pending_decision` metadata without files, stdout or logs.
+Coding insights name the projected repository.
 `/loop` requires the human goal and a standalone `GOAL_DONE` line,
 which proves nothing.
 

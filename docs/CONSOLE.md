@@ -196,11 +196,11 @@ notes and web add byte bounds
 
 `POST /api/chat` returns JSON, or SSE with `Accept: text/event-stream`:
 `delta` events are provisional, `done` carries the committed answer and
-usage, `error` the application status after HTTP 200 headers. Failed or
-cancelled text is removed and kept out of history; malformed or truncated
-model streams fail. A finished reply shows fenced code with **Copy**, inline
-code and lists; other markup stays text. Owner and URL permissions are rechecked before
-evidence delivery; revocation cannot retract sent text.
+usage, `error` reports failures after HTTP 200. Cancelled, malformed or
+truncated streams discard partial text. Finished replies show fenced code with **Copy**,
+inline code and lists. Other markup stays text. Delivery rechecks sign-in and URL
+permissions. Late revocation withholds the answer (401 `AUTH_REQUIRED`).
+Saved exchanges, usage and previously sent text remain.
 
 **STOP** posts `/api/chat/cancel` for a local or browser loop turn,
 `/api/loop/stop` for a server run mid-turn. Closing a chat stream aborts it and
