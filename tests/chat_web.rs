@@ -2883,9 +2883,10 @@ async fn a_failed_sole_source_keeps_the_requested_fallback_and_no_read_credit() 
     task.abort();
 }
 
-/// A `/web fetch` refusal carries the site's status and the fallback's code to
-/// the console, so it can say "HTTP 403" instead of a generic error; numbers
-/// and code names only, never the site's body.
+/// A `/web fetch` refusal carries the site's status to the console, so it can
+/// say "HTTP 403" instead of a generic error; numbers and code names only,
+/// never the site's body. The Firecrawl switch ships on and no key is saved
+/// here, so the refusal carries no fallback mark, as with the switch off.
 #[tokio::test]
 async fn a_web_fetch_refusal_names_the_site_status_and_nothing_else() {
     let origin = Router::new().route(
@@ -2900,7 +2901,7 @@ async fn a_web_fetch_refusal_names_the_site_status_and_nothing_else() {
         &model.base_url(),
         common::ServerOptions {
             web_resolve: Some(("docs.example".into(), address)),
-            ..common::ServerOptions::default().with("web.firecrawl.enabled", "true")
+            ..common::ServerOptions::default()
         },
     )
     .await;
@@ -2909,17 +2910,13 @@ async fn a_web_fetch_refusal_names_the_site_status_and_nothing_else() {
     let (status, body) = server.post_json("/api/web/fetch", json!({"url":url})).await;
     assert_eq!(status, 502, "{body}");
     assert_eq!(body["detail"]["code"], "WEB_FETCH_FAILED", "{body}");
-    assert_eq!(
-        body["detail"]["details"],
-        json!({"status":403,"fallback":"WEB_FALLBACK_KEY_MISSING"}),
-        "{body}"
-    );
+    assert_eq!(body["detail"]["details"], json!({"status":403}), "{body}");
     assert!(!body.to_string().contains("upstream-body-marker"), "{body}");
     origin_task.abort();
 }
 
 #[tokio::test]
-async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
+async fn loop_fetch_reports_the_site_status_and_no_keyless_fallback() {
     let origin = Router::new().route(
         "/release",
         get(|| async { (axum::http::StatusCode::FORBIDDEN, "upstream-body-marker") }),
@@ -2932,7 +2929,7 @@ async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
         &model.base_url(),
         common::ServerOptions {
             web_resolve: Some(("docs.example".into(), address)),
-            ..common::ServerOptions::default().with("web.firecrawl.enabled", "true")
+            ..common::ServerOptions::default()
         },
     )
     .await;
@@ -2971,8 +2968,8 @@ async fn loop_fetch_reports_the_site_status_and_fallback_refusal() {
     let message = failure["message"].as_str().unwrap();
     assert!(message.contains("HTTP 403"), "expected the origin status in {message}");
     assert!(
-        message.contains("WEB_FALLBACK_KEY_MISSING"),
-        "expected the fallback refusal in {message}"
+        !message.contains("Firecrawl"),
+        "no key is saved, so no fallback ran: {message}"
     );
     assert!(!request.to_string().contains("upstream-body-marker"));
     assert!(!reply.to_string().contains("upstream-body-marker"));

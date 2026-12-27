@@ -52,7 +52,7 @@ The enforcement contracts live in [INVARIANTS.md](INVARIANTS.md):
   Approve in a live console turn and is refused elsewhere (#901). This is not an
   OS firewall or permission for model/GitHub connections.
 - Web providers see only what a request needs: search sends the query to the
-  selected provider, and opt-in Firecrawl (ships off) receives one authorized
+  selected provider, and key-gated Firecrawl (ships on) receives one authorized
   URL. Keys go only to their provider's fixed endpoint and never reach model
   context.
 - Browser tasks (`/browse`, ship on) need accounts and run in their own child

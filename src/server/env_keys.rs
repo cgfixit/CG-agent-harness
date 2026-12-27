@@ -63,7 +63,7 @@ pub const MANAGED_KEYS: [KeySpec; 9] = [
     KeySpec {
         name: "FIRECRAWL_API_KEY",
         label: "Firecrawl page reader",
-        detail: "Used only when web.firecrawl.enabled is true (restart-only): re-reads a permitted page the built-in fetch could not, and sends that URL to Firecrawl. Saved changes apply on the next read.",
+        detail: "Saving this key turns the Firecrawl reader on (web.firecrawl.enabled ships true; literal false, restart-only, keeps it off): it re-reads a permitted page the built-in fetch could not, and sends that URL to Firecrawl. Saved changes apply on the next read.",
         self_auth: false,
     },
     KeySpec {

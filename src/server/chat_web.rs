@@ -2117,9 +2117,13 @@ async fn run_inner(
                                 };
                                 // #1346: a URL this run was refused for good is
                                 // not sent again; read checks policy and cache first.
-                                let known = canonical
-                                    .as_deref()
-                                    .and_then(|url| run_evidence.refusal(url, web.firecrawl.enabled));
+                                // The key is looked up only for a URL already refused.
+                                let known = match canonical.as_deref() {
+                                    Some(url) if run_evidence.refusal(url, false).is_some() => {
+                                        run_evidence.refusal(url, web.firecrawl_ready().await)
+                                    }
+                                    _ => None,
+                                };
                                 evidence::read(
                                     web,
                                     &args.url,
@@ -2291,13 +2295,15 @@ async fn run_inner(
                     let mut message = failure.message.clone();
                     if name == "web_fetch" {
                         message = fetch_failure_message(&failure);
-                        if failure.details["repeat"] != true
-                            && super::web_policy::canonical_url(&target)
-                                .is_ok_and(|url| run_evidence.refused(url.as_str(), &failure, web.firecrawl.enabled))
-                        {
-                            notice = "This call returned no evidence. This URL will give the same answer in this run. Do not retry it.";
-                            if let Some(id) = run_id {
-                                state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
+                        if failure.details["repeat"] != true {
+                            if let Ok(url) = super::web_policy::canonical_url(&target) {
+                                let fallback_on = web.firecrawl_ready().await;
+                                if run_evidence.refused(url.as_str(), &failure, fallback_on) {
+                                    notice = "This call returned no evidence. This URL will give the same answer in this run. Do not retry it.";
+                                    if let Some(id) = run_id {
+                                        state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
+                                    }
+                                }
                             }
                         }
                     }

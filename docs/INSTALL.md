@@ -170,7 +170,7 @@ zero warns as unbounded; a missing cap uses its shipped value.
 | `GROK_API_KEY`, `ANTHROPIC_API_KEY` | Explicit cloud chat or governed planner |
 | `DEEPAGENT_API_KEY` | Compatible local planner bearer |
 | `SERPAPI_API_KEY`, `TAVILY_API_KEY` | Search |
-| `FIRECRAWL_API_KEY` | Opt-in exact-URL rereads |
+| `FIRECRAWL_API_KEY` | Enables exact-URL rereads |
 
 Use **API Keys** or `/api set <KEY> <value>` privately; clear with
 `/api clear <KEY>`. Keys default to macOS Keychain or Linux Secret Service.

@@ -18,7 +18,7 @@ This manual is static text bundled with the build and indexed at startup. It is 
 
 ## readme: capability overview (part 2)
 
-- Off by default: Reviewed coding in isolated clones, MCP, Netconnect, Firecrawl, webhooks; native computer use is a closed gate (#996). Starts: Configure each.
+- Off by default: Reviewed coding in isolated clones, MCP, Netconnect, webhooks; native computer use is a closed gate (#996). Starts: Configure each.
 
 ## agents: process and home map
 
@@ -345,7 +345,7 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
   - web.carry_forward_sources: 0 (off) or 1–50 earlier reads (URL/query only, no page text) listed in web turns, cited when used; at most…
   - web.goal_web_default: off|fetch|all; restart-only; an invalid value fails boot
   - web.fetch_provenance: restart-only; a missing key is also on; false reads a composed URL without asking wherever the URL policy…
-  - web.follow_permitted_redirects: restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs
+  - web.follow_permitted_redirects: restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs. Literal true only: a missing key is…
   - web.response_bytes: 1024–1048576 for one HTML body; compressed bodies refused. Passage selection keeps a large page out of the…
   - web.pdf_response_bytes: 1024–15728640; an application/pdf body (text layer read locally). A budgeted run reads at most what…
 
@@ -386,8 +386,8 @@ Bounds and failures: `mcp.server` in shipped configuration bounds request, respo
 - browser
   - browser.enabled
   - browser.sidecar
-  - browser.max_turns: model turns per task, clamped to 1–40; high 24 with timeout_sec 900
-  - browser.timeout_sec: whole task, 20 s of it kept for teardown; the child tree is killed after it, clamped to 30–1800; high 900
+  - browser.max_turns: model turns per task, clamped to 1–40
+  - browser.timeout_sec: whole task, 20 s of it kept for teardown; the child tree is killed after it, clamped to 30–1800
   - browser.takeover
 - computer: Native computer use (docs/Browser-Use.md#roadmap-computer-use). Nothing reads this key yet: no route, child or driver exists, only an unwired skeleton (src/common/computer.rs). It ships so the gate…
   - computer.enabled

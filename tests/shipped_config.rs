@@ -224,7 +224,17 @@ async fn a_home_missing_a_numeric_key_gets_the_shipped_value() {
         format!("{:?}", missing.loop_limits),
         format!("{:?}", seeded.loop_limits),
     );
-    check("web", format!("{:?}", missing.web), format!("{:?}", seeded.web));
+    // why: operator decision (2026-12-26): web.follow_permitted_redirects ships on, but it
+    // is a literal-true switch, not a number: a home whose file lacks the key keeps it off
+    // (`permitted_redirects_ship_on_and_a_missing_key_stays_off`). Every other web limit
+    // must still read the shipped value when its key is missing.
+    assert!(seeded.web.follow_permitted_redirects && !missing.web.follow_permitted_redirects);
+    let numeric_web = |limits: &cgagentharness::server::web_search::Limits| {
+        let mut limits = limits.clone();
+        limits.follow_permitted_redirects = false;
+        format!("{limits:?}")
+    };
+    check("web", numeric_web(&missing.web), numeric_web(&seeded.web));
     let auth = |cfg: &AppConfig| state::auth_operation_concurrency(cfg).unwrap().to_string();
     check("auth.max_concurrent_operations", auth(&empty), auth(&shipped));
     let uploads = |cfg: &AppConfig| state::upload_concurrency(cfg).unwrap().to_string();

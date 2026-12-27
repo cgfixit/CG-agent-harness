@@ -270,7 +270,7 @@ pub struct Page {
     pub policy_revision: String,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
-    /// `firecrawl` when the opt-in Firecrawl fallback read the page; absent for the
+    /// `firecrawl` when the key-gated Firecrawl fallback read the page; absent for the
     /// pinned fetch, so saved pages from earlier builds still load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
@@ -712,7 +712,7 @@ pub struct WebTool {
     pub(super) tavily_key_from_file: bool,
     /// Whether this process loaded `FIRECRAWL_API_KEY` from the saved store itself.
     pub(super) firecrawl_key_from_file: bool,
-    /// `web.firecrawl.*`, restart-only: the opt-in fallback reader for exact reads.
+    /// `web.firecrawl.*`, restart-only: the key-gated fallback reader for exact reads.
     pub(super) firecrawl: super::web_firecrawl::FirecrawlConfig,
     /// Firecrawl reads this clock hour, shared by every snapshot; lost on restart.
     pub(super) firecrawl_spent: Arc<super::web_firecrawl::HourlyCap>,
@@ -1959,14 +1959,17 @@ mod tests {
     }
 
     #[test]
-    fn permitted_redirects_require_explicit_literal_true() {
+    fn permitted_redirects_ship_on_and_a_missing_key_stays_off() {
         let read = |raw: &str| {
             let cfg = AppConfig::from_str(raw, Path::new("config.yaml")).unwrap();
             Limits::load(&cfg).map(|limits| limits.follow_permitted_redirects)
         };
-        assert!(!read("{}").unwrap());
-        assert!(!read(AppConfig::embedded_default()).unwrap());
-        assert!(read("web:\n  follow_permitted_redirects: true").unwrap());
+        assert!(!read("{}").unwrap(), "an older home without the key stays off");
+        assert!(
+            read(AppConfig::embedded_default()).unwrap(),
+            "the shipped default is on"
+        );
+        assert!(!read("web:\n  follow_permitted_redirects: false").unwrap());
         for value in ["null", "'true'", "1", "[]", "{}"] {
             let message = read(&format!("web:\n  follow_permitted_redirects: {value}"))
                 .unwrap_err()

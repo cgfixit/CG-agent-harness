@@ -33,7 +33,7 @@ pub const MAX_TASK_CHARS: usize = 2_000;
 const MAX_REPLY_BYTES: u64 = 4 * 1024 * 1024;
 /// Longest wait for one sidecar reply. The slowest op (navigate: 10 s load,
 /// up to 14 s to settle, then an observation with 5 s steps) fits well inside,
-/// and three failures in a row still end before the default 300 s task deadline.
+/// and three failures in a row still end before the default 900 s task deadline.
 const SIDECAR_CALL_TIMEOUT: Duration = Duration::from_secs(75);
 /// One model call when no task deadline was given (a direct CLI run).
 const MODEL_CALL_TIMEOUT: Duration = Duration::from_secs(180);
