@@ -166,9 +166,9 @@ quota until cleanup; switching session or account clears the picker.
 
 **Memory → Manage uploaded notes** ([guide](MEMORY_GUIDE.md)) takes
 owner-scoped `.md`, `.txt` and `.pdf` batches for local BM25 excerpts.
-`notes_corpus.enabled: false` refuses ingest and withholds excerpts; list
-and delete still work. Cleanup (`notes_cleanup`) can be partial and leave
-quota charged until a retry; unreadable or changed blobs refuse.
+`notes_corpus.enabled: false` permits listing and deletion only.
+Revoked access at upload commit returns `NOTES_OWNER_GONE` (403). Partial `notes_cleanup`
+retains quota until retry. Unreadable or changed blobs fail closed.
 
 ### DOCX attachments
 

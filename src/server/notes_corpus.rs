@@ -139,6 +139,18 @@ impl NotesCorpus {
     }
 
     pub fn store(&self, owner: &str, files: &[IncomingFile]) -> Result<Vec<NoteBlob>> {
+        self.store_guarded(owner, files, &|| true)
+    }
+
+    /// Classification can outlast account deletion. Serialize the final
+    /// account check and the write with owner cleanup so that either the
+    /// cleanup sees these files or the upload leaves no files or quota.
+    pub(super) fn store_guarded(
+        &self,
+        owner: &str,
+        files: &[IncomingFile],
+        owner_live: &dyn Fn() -> bool,
+    ) -> Result<Vec<NoteBlob>> {
         if files.is_empty() {
             return Err(HarnessError::new("NOTES_EMPTY", "no notes files were provided"));
         }
@@ -160,6 +172,12 @@ impl NotesCorpus {
             })
             .collect::<Result<_>>()?;
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if !owner_live() {
+            return Err(HarnessError::new(
+                "NOTES_OWNER_GONE",
+                "the account no longer permits this upload",
+            ));
+        }
         let mut manifest = self.load_manifest()?;
         let owner_count = manifest.notes.iter().filter(|n| n.owner == owner).count();
         if owner_count + classified.len() > self.limits.max_files_per_owner {
@@ -520,6 +538,7 @@ pub fn ingest_error(err: &HarnessError) -> crate::server::errors::ApiError {
         "NOTES_NOT_FOUND" => axum::http::StatusCode::NOT_FOUND,
         "IO_ERROR" => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         "NOTES_DISABLED" => axum::http::StatusCode::CONFLICT,
+        "NOTES_OWNER_GONE" => axum::http::StatusCode::FORBIDDEN,
         "ATTACHMENT_SURFACE_FORBIDDEN" => axum::http::StatusCode::BAD_REQUEST,
         _ => axum::http::StatusCode::BAD_REQUEST,
     };
@@ -785,6 +804,40 @@ mod tests {
         assert!(store.list_for_owner("gone").unwrap().is_empty());
         assert!(gone.iter().all(|note| !root.join(note_rel(note).unwrap()).exists()));
         assert_eq!(store.sweep_dead_owners(&only_alice).unwrap(), 0);
+    }
+
+    #[test]
+    fn queued_notes_cannot_restore_files_or_quota_after_owner_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("notes");
+        let store = NotesCorpus::open(
+            &root,
+            NotesLimits {
+                max_home_bytes: 4,
+                ..limits()
+            },
+        )
+        .unwrap();
+        let old = store.store("gone", &[file("old.md", "old")]).unwrap();
+        let pending = [file("pending.md", "late")];
+        assert_eq!(store.unlink_owner("gone").unwrap(), 1);
+        assert!(!root.join(note_rel(&old[0]).unwrap()).exists());
+        let before = std::fs::read(root.join(INDEX_NAME)).unwrap();
+        let refused = store
+            .store_guarded("gone", &pending, &|| {
+                assert!(store.lock.try_lock().is_err());
+                false
+            })
+            .unwrap_err();
+        assert_eq!(refused.code, "NOTES_OWNER_GONE");
+        assert_eq!(ingest_error(&refused).status, axum::http::StatusCode::FORBIDDEN);
+        assert!(store.list_for_owner("gone").unwrap().is_empty());
+        assert_eq!(std::fs::read(root.join(INDEX_NAME)).unwrap(), before);
+        assert!(walkdir::WalkDir::new(&root)
+            .into_iter()
+            .map(|e| e.unwrap())
+            .all(|e| !e.file_type().is_file() || e.file_name() == INDEX_NAME));
+        assert_eq!(store.store_guarded("live", &pending, &|| true).unwrap().len(), 1);
     }
 
     #[test]

@@ -824,22 +824,11 @@ pub async fn delete_user(
         state.store.for_owner(owner).forget_search_index();
         let _ = state.store.drop_attachment_pins_for_owner(owner);
         let notes_cleanup = super::notes_corpus::cleanup_owner(&state, owner);
-        let live: std::collections::BTreeSet<String> = manager.list_users().into_iter().map(|u| u.user_id).collect();
-        let swept = state
-            .attachments
-            .sweep_dead_owners(&|candidate| candidate == "local" || live.contains(candidate))
-            .unwrap_or(0);
-        // Not the set above: the notes sweep reads the accounts itself once it holds
-        // its store lock, so one created while this request ran is not taken for deleted.
-        let notes_swept = state
-            .notes_corpus
-            .sweep_dead_owners(&|| {
-                let mut owners: std::collections::BTreeSet<String> =
-                    manager.list_users().into_iter().map(|u| u.user_id).collect();
-                owners.insert("local".into());
-                owners
-            })
-            .unwrap_or(0);
+        // Each store takes a fresh snapshot under its own lock. A new account
+        // may already have uploaded files while this deletion was waiting.
+        let owners = || crate::server::storage_owners(manager);
+        let swept = state.attachments.sweep_deleted_accounts(&owners).unwrap_or(0);
+        let notes_swept = state.notes_corpus.sweep_dead_owners(&owners).unwrap_or(0);
         retire_disabled_owner(&state, owner)?;
         Ok(Json(json!({
             "ok": true,
