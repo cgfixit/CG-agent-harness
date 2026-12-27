@@ -1320,26 +1320,19 @@ async fn approving_a_held_request_rechecks_policy_and_expiry_after_the_wait() {
     let password = cgagentharness::common::random_hex(24);
     auth.create_user("orders", &password, "admin").unwrap();
     let owner = auth.get_user("orders").unwrap().user_id;
-    let login = server
-        .client
-        .post(server.url("/api/auth/login"))
-        .json(&json!({"username":"orders","password":password}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(login.status(), 200);
-    let session = cookie(&login);
+    let session = login(&server, "orders", &password).await;
 
     let job_id = "0a1b2c3d4e5f6789".repeat(2);
     let approve = format!("/api/browser/jobs/{job_id}/approve");
     let (input, child) = std::sync::mpsc::channel::<Vec<u8>>();
+    let token = tokio_util::sync::CancellationToken::new();
     server.state.browser_jobs.insert(
         &job_id,
         &owner,
         &["https://example.com:443".to_string()],
         cgagentharness::server::browser_jobs::CancelHandle {
             input,
-            token: Default::default(),
+            token: token.clone(),
         },
     );
     let sha256 = "5e".repeat(32);
@@ -1441,6 +1434,93 @@ async fn approving_a_held_request_rechecks_policy_and_expiry_after_the_wait() {
     );
     assert!(sent().is_empty(), "an expired wait sends no verdict");
     assert_eq!(approvals().len(), audited, "an expired wait audits no approval");
+
+    // Pause the real policy read. The handler has accepted the job and
+    // request. Losing the original sign-in now must queue no verdict.
+    use axum::extract::{Path, State};
+    use cgagentharness::server::routes::browser::{job_approve, BrowserApproveRequest};
+    use cgagentharness::server::schemas::ValidJson;
+    use std::future::Future;
+    use std::task::{Context, Waker};
+    hold(4, 60);
+    for demote in [false, true] {
+        let admin = auth.get_user("orders").unwrap();
+        let current = login(&server, "orders", &password).await;
+        let mut pending = std::pin::pin!(job_approve(
+            State(server.state.clone()),
+            Some(axum::Extension(admin)),
+            Path(job_id.clone()),
+            axum::http::HeaderMap::from_iter([(axum::http::header::COOKIE, current.parse().unwrap())]),
+            ValidJson(serde_json::from_value::<BrowserApproveRequest>(answer(4)).unwrap()),
+        ));
+        {
+            // current_policy reads web_snapshot's runtime limits off-worker.
+            // Poll up to that wait, with no sleeps or race against a timer.
+            let _hold = server.state.runtime.write().unwrap();
+            assert!(pending
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+            if demote {
+                auth.set_role("orders", "operator").unwrap();
+            } else {
+                assert!(auth.logout(current.split_once('=').unwrap().1).unwrap());
+            }
+        }
+        let refused = pending.await.unwrap_err();
+        assert_eq!(refused.status.as_u16(), 401);
+        assert_eq!(refused.code, "AUTH_REQUIRED");
+        assert!(sent().is_empty());
+        assert_eq!(approvals().len(), audited);
+        assert_eq!(
+            server.state.browser_jobs.pending(&owner, &job_id).unwrap()["request"],
+            4
+        );
+    }
+
+    // A self-service password change revokes the old sessions even though
+    // the account can sign in again. It must also retire the held job.
+    auth.set_role("orders", "admin").unwrap();
+    let current = login(&server, "orders", &password).await;
+    let refused = request(
+        &server,
+        &current,
+        Method::POST,
+        "/api/auth/password",
+        json!({"current_password": password, "password": "short"}),
+    )
+    .await;
+    assert_eq!(refused.status(), 422);
+    assert_eq!(refused.json::<Value>().await.unwrap()["detail"]["code"], "AUTH_POLICY");
+    assert_eq!(
+        server.state.browser_jobs.pending(&owner, &job_id).unwrap()["request"],
+        4
+    );
+    assert!(!token.is_cancelled());
+    assert!(sent().is_empty());
+
+    let reply = request(
+        &server,
+        &current,
+        Method::POST,
+        "/api/auth/password",
+        json!({"current_password": password, "password": cgagentharness::common::random_hex(24)}),
+    )
+    .await;
+    assert_eq!(reply.status(), 200);
+    let job = server.state.browser_jobs.get(&owner, &job_id).unwrap();
+    assert_eq!(job["status"], "cancelling");
+    assert!(server.state.browser_jobs.pending(&owner, &job_id).is_err());
+    assert!(token.is_cancelled());
+    assert_eq!(child.try_recv().unwrap(), b"cancel\n");
+    let stopped = server
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["event"] == "account.work_stopped" && line["owner"] == owner)
+        .collect::<Vec<_>>();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["browser_jobs"], 1);
 }
 
 #[tokio::test]
