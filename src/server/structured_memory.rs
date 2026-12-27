@@ -189,6 +189,17 @@ PRAGMA user_version=4;
 /// facts (`backfill_facts_fts`) in the same transaction.
 const STEMMED_FTS_V5_DDL: &str = "PRAGMA user_version=5;";
 
+// Optional v5 receipt metadata. Old writers can still insert receipts without
+// coverage. Pruning a run or erasing an owner also erases these counts.
+const SUGGESTION_COVERAGE_DDL: &str = "
+CREATE TABLE IF NOT EXISTS suggestion_coverage (
+  run_id TEXT PRIMARY KEY REFERENCES consolidation_runs(public_id) ON DELETE CASCADE,
+  input_total INTEGER NOT NULL,
+  input_kept INTEGER NOT NULL CHECK(input_kept BETWEEN 0 AND input_total),
+  output_total INTEGER NOT NULL,
+  output_kept INTEGER NOT NULL CHECK(output_kept BETWEEN 0 AND output_total)
+) STRICT;";
+
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub max_facts_per_owner: usize,
@@ -552,6 +563,19 @@ impl Episode {
     }
 }
 
+/// Unicode character counts after redaction. No excerpt or omitted text is persisted here.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct RoleCoverage {
+    pub total_chars: usize,
+    pub kept_chars: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct SuggestionCoverage {
+    pub input: RoleCoverage,
+    pub output: RoleCoverage,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConsolidationRun {
     pub id: String,
@@ -565,6 +589,7 @@ pub struct ConsolidationRun {
     pub proposal_count: i64,
     pub candidate_count: i64,
     pub rejected_count: i64,
+    pub coverage: Option<SuggestionCoverage>,
     pub created_ts: f64,
     pub ended_ts: Option<f64>,
     pub error_class: Option<String>,
@@ -584,6 +609,7 @@ impl ConsolidationRun {
             "proposal_count": self.proposal_count,
             "candidate_count": self.candidate_count,
             "rejected_count": self.rejected_count,
+            "coverage": self.coverage,
             "created_ts": self.created_ts,
             "ended_ts": self.ended_ts,
             "error_class": self.error_class,
@@ -1025,6 +1051,7 @@ impl StructuredMemoryStore {
             write_atomic(&marker, MARKER_BODY, Some(0o600))?;
             connect(&path)?
         };
+        conn.execute_batch(SUGGESTION_COVERAGE_DDL).map_err(sql)?;
         recover_interrupted_runs(&conn)?;
         let index_ready = fts_table_exists(&conn).unwrap_or(false);
         Ok(Self {
@@ -2692,22 +2719,44 @@ impl StructuredMemoryStore {
         owner: &str,
         episode_ids: &[String],
         summarizer_version: &str,
+        coverage: SuggestionCoverage,
     ) -> Result<ConsolidationRun> {
         Self::require_owner(owner)?;
         let key = Self::consolidation_idempotency_key(owner, episode_ids, summarizer_version);
-        let conn = self.lock();
-        conn.execute(
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let id = crate::common::random_hex(16);
+        let inserted = tx.execute(
             "INSERT OR IGNORE INTO consolidation_runs(public_id,owner_id,state,episode_ids,summarizer_version,created_ts,idempotency_key,model_id,proposal_ids,proposal_count,candidate_count,rejected_count)
              VALUES(?1,?2,'idle',?3,?4,?5,?6,'','[]',0,0,0)",
-            params![crate::common::random_hex(16), owner, encode_ids(episode_ids), summarizer_version, crate::common::now_ts(), key],
+            params![id, owner, encode_ids(episode_ids), summarizer_version, crate::common::now_ts(), key],
         )
         .map_err(sql)?;
-        conn.query_row(
-            &format!("{} WHERE owner_id=?1 AND idempotency_key=?2", Self::run_select()),
-            params![owner, key],
-            Self::map_run,
-        )
-        .map_err(sql)
+        if inserted == 1 {
+            tx.execute(
+                "INSERT INTO suggestion_coverage(run_id,input_total,input_kept,output_total,output_kept)
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    id,
+                    coverage.input.total_chars as i64,
+                    coverage.input.kept_chars as i64,
+                    coverage.output.total_chars as i64,
+                    coverage.output.kept_chars as i64
+                ],
+            )
+            .map_err(sql)?;
+        }
+        let run = tx
+            .query_row(
+                &format!("{} WHERE owner_id=?1 AND idempotency_key=?2", Self::run_select()),
+                params![owner, key],
+                Self::map_run,
+            )
+            .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(run)
     }
 
     /// Start a suggestion's run, or resume it after a chat turn preempted it.
@@ -3071,7 +3120,10 @@ impl StructuredMemoryStore {
     }
 
     fn run_select() -> &'static str {
-        "SELECT public_id,owner_id,state,episode_ids,summarizer_version,created_ts,ended_ts,error_class,idempotency_key,model_id,proposal_ids,proposal_count,candidate_count,rejected_count FROM consolidation_runs"
+        "SELECT public_id,owner_id,state,episode_ids,summarizer_version,created_ts,ended_ts,error_class,
+                idempotency_key,model_id,proposal_ids,proposal_count,candidate_count,rejected_count,
+                input_total,input_kept,output_total,output_kept
+           FROM consolidation_runs LEFT JOIN suggestion_coverage ON run_id=public_id"
     }
 
     fn map_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConsolidationRun> {
@@ -3090,6 +3142,19 @@ impl StructuredMemoryStore {
             proposal_count: row.get(11)?,
             candidate_count: row.get(12)?,
             rejected_count: row.get(13)?,
+            coverage: match row.get::<_, Option<i64>>(14)? {
+                None => None,
+                Some(total_chars) => Some(SuggestionCoverage {
+                    input: RoleCoverage {
+                        total_chars: total_chars as usize,
+                        kept_chars: row.get::<_, i64>(15)? as usize,
+                    },
+                    output: RoleCoverage {
+                        total_chars: row.get::<_, i64>(16)? as usize,
+                        kept_chars: row.get::<_, i64>(17)? as usize,
+                    },
+                }),
+            },
         })
     }
 
@@ -4541,7 +4606,9 @@ mod tests {
             .set_episode_summary("user_alice", &e.id, "Prefer metric units.", "operator summary")
             .unwrap();
         let ids = std::slice::from_ref(&e.id);
-        let queued = store.queue_suggestion_run("user_alice", ids, SUGGEST).unwrap();
+        let queued = store
+            .queue_suggestion_run("user_alice", ids, SUGGEST, Default::default())
+            .unwrap();
         let run = store.begin_suggestion_run("user_alice", ids, SUGGEST).unwrap();
         assert_eq!(run.id, queued.id);
         store
@@ -4574,7 +4641,9 @@ mod tests {
             store.get_episode("user_alice", &e.id).unwrap().consolidation_state,
             "done"
         );
-        store.queue_suggestion_run("user_alice", ids, SUGGEST).unwrap();
+        store
+            .queue_suggestion_run("user_alice", ids, SUGGEST, Default::default())
+            .unwrap();
         let run = store.begin_suggestion_run("user_alice", ids, SUGGEST).unwrap();
         store.fail_consolidation_run("user_alice", &run.id, "bad_json").unwrap();
         assert_eq!(
@@ -5719,6 +5788,56 @@ mod tests {
     }
 
     #[test]
+    fn suggestion_coverage_follows_only_the_original_receipt() {
+        use crate::server::structured_memory_suggest::VERSION;
+        let dir = tempfile::tempdir().unwrap();
+        let memory = store(dir.path());
+        let episode = staged(&memory, "user_alice", 1);
+        let ids = std::slice::from_ref(&episode.id);
+        let counts = SuggestionCoverage {
+            input: RoleCoverage {
+                total_chars: 900,
+                kept_chars: 250,
+            },
+            output: RoleCoverage {
+                total_chars: 6,
+                kept_chars: 6,
+            },
+        };
+        let queued = memory.queue_suggestion_run("user_alice", ids, VERSION, counts).unwrap();
+        let replay = memory
+            .queue_suggestion_run("user_alice", ids, VERSION, Default::default())
+            .unwrap();
+        assert_eq!(replay.id, queued.id);
+        assert_eq!(replay.coverage, Some(counts));
+        drop(memory);
+        let memory = store(dir.path());
+        let lost = memory.get_consolidation_run("user_alice", &queued.id).unwrap();
+        assert_eq!(lost.error_class.as_deref(), Some("input_lost_on_restart"));
+        assert_eq!(lost.coverage, Some(counts));
+        memory.purge_owner("user_alice", "erase owner").unwrap();
+        assert_eq!(
+            memory
+                .lock()
+                .query_row("SELECT COUNT(*) FROM suggestion_coverage", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        // Older v5 writers did not have the optional counts. Never infer full coverage.
+        let episode = staged(&memory, "user_bob", 2);
+        let old = memory
+            .queue_suggestion_run("user_bob", &[episode.id], VERSION, counts)
+            .unwrap();
+        memory.lock().execute_batch("DROP TABLE suggestion_coverage").unwrap();
+        drop(memory);
+        let memory = store(dir.path());
+        assert_eq!(
+            memory.get_consolidation_run("user_bob", &old.id).unwrap().coverage,
+            None
+        );
+    }
+
+    #[test]
     fn reopening_records_lost_queued_and_preempted_suggestion_input() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("structured.sqlite3");
@@ -5745,7 +5864,12 @@ mod tests {
                     .unwrap();
                 let ids = std::slice::from_ref(&episode.id);
                 let run = memory
-                    .queue_suggestion_run(owner, ids, crate::server::structured_memory_suggest::VERSION)
+                    .queue_suggestion_run(
+                        owner,
+                        ids,
+                        crate::server::structured_memory_suggest::VERSION,
+                        Default::default(),
+                    )
                     .unwrap();
                 assert_eq!(run.state, "idle");
                 if state != "idle" {
@@ -5796,7 +5920,12 @@ mod tests {
                 .unwrap();
             runs.push(
                 memory
-                    .queue_suggestion_run(owner, &[episode.id], crate::server::structured_memory_suggest::VERSION)
+                    .queue_suggestion_run(
+                        owner,
+                        &[episode.id],
+                        crate::server::structured_memory_suggest::VERSION,
+                        Default::default(),
+                    )
                     .unwrap(),
             );
         }
@@ -5836,7 +5965,12 @@ mod tests {
                 .unwrap();
             let ids = std::slice::from_ref(&episode.id);
             let queued = memory
-                .queue_suggestion_run("local", ids, crate::server::structured_memory_suggest::VERSION)
+                .queue_suggestion_run(
+                    "local",
+                    ids,
+                    crate::server::structured_memory_suggest::VERSION,
+                    Default::default(),
+                )
                 .unwrap();
             memory
                 .set_episode_summary("local", &episode.id, "Prefer metric units.", "operator summary")

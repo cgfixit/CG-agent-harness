@@ -14,6 +14,7 @@ function between(start, end) {
 const nodes = new Map();
 const node = id => {
   if (!nodes.has(id)) nodes.set(id, {id, value:'', textContent:'', hidden:false, disabled:false, open:false, listeners:{},
+    removeAttribute(name) { delete this[name]; },
     addEventListener(event, listener) { this.listeners[event] = listener; },
     focus() { page.activeElement = this; }, contains() { return false; }, replaceChildren() { this.textContent = ''; },
     showModal() { this.open = true; }, close() { this.open = false; this.listeners.close?.(); },
@@ -31,7 +32,7 @@ let accountUsername = 'admin';
 let pending = true, session = null, savedPassword = setupCode, failProbe = false;
 const requests = [];
 const response = (status, body) => new Response(JSON.stringify(body), {status, headers:{'Content-Type':'application/json'}});
-const account = () => ({username:accountUsername, role:'admin', must_change_password:pending});
+const account = () => ({username:accountUsername, user_id:'fixture-owner', role:'admin', capabilities:['own_data'], must_change_password:pending});
 async function request(path, options = {}) {
   const body = options.body ? JSON.parse(options.body) : undefined;
   requests.push({path, method:options.method || 'GET', body, headers:options.headers});
@@ -66,6 +67,7 @@ const context = vm.createContext({
   paintSessionTokens() {}, paintStyle() {}, abortInflightSearch() {}, sys() {},
   refreshStatus:async () => {}, refreshSessions:async () => {}, refreshMemoryProposals:async () => {},
   memoryRefreshTimer:null, memoryViewRevision:0, memoryRefreshBusy:false, netconnectRevision:0,
+  memoryOwner:null, suggestionNoticeSession:null,
   currentSession:null, sessionGoal:'', loopAuto:false, retryAttachmentIds:null, promptHistory:{},
   sessionSearchQuery:'', sessionSearchSeq:0,
   currentStyle:'off', currentStyleIssue:null, sessionRevision:0, sendBtn:{disabled:false}, input:node('input'),
@@ -73,7 +75,8 @@ const context = vm.createContext({
 vm.runInContext(between('let apiRetryUntil = 0;', 'async function readChatStream(') + '\n' +
   between('let notesViewRevision =', 'async function withNotesDialog(') + '\n' +
   between('function setCurrentSession(', 'let promptHistory =') + '\n' +
-  between('const hAuthLogin = document.getElementById(', 'refreshHarnessAuth();\nlet memoryRefreshTimer'), context);
+  between('const hAuthLogin = document.getElementById(', 'let memoryRefreshTimer =') + '\n' +
+  between('function paintPendingCount(', 'function sameMemoryOwner('), context);
 const settle = () => new Promise(setImmediate);
 const submit = async (password, confirmation = password) => {
   if (pending || session === 'normal' && node('passwordCurrentLabel').textContent === 'Setup code') node('passwordCurrent').value = setupCode;
@@ -99,6 +102,7 @@ await submit('short');
 assert.deepEqual(requests.slice(2).map(r => r.path), ['/api/auth/login', '/api/auth/password']);
 assert.deepEqual(requests[2].body, {username:'admin', password:setupCode});
 assert.equal(session, 'restricted');
+assert.equal(context.memoryOwner, null, 'a restricted session cannot own a pending count');
 assert.match(node('passwordFeedback').textContent, /at least 12/);
 assert.ok(page.body.classList.contains('password-required'));
 assert.ok(node('reloadLimits').hidden && node('webModeToggle').hidden);
@@ -110,6 +114,7 @@ assert.equal(node('passwordCurrentLabel').textContent, 'Setup code', 'retry requ
 await submit('first-password-123');
 assert.equal(requests.filter(r => r.path === '/api/auth/login').length, 1, 'policy retry reuses the restricted session');
 assert.equal(session, 'normal');
+assert.equal(context.memoryOwner, 'fixture-owner', 'a completed setup establishes the owner from whoami');
 assert.ok(!node('passwordDialog').open);
 assert.ok(!page.body.classList.contains('password-required'));
 assert.ok(!page.body.classList.contains('signed-out'));
@@ -118,6 +123,8 @@ assert.ok(!node('passwordSave').disabled);
 // Reloading/signing out after completion presents ordinary login.
 session = null;
 await context.refreshHarnessAuth(); await settle();
+assert.equal(context.memoryOwner, null);
+assert.ok(node('memoryPending').hidden);
 assert.ok(!node('hAuthLoginBox').hidden);
 assert.ok(!node('passwordDialog').open && node('passwordLockScreen').hidden);
 assert.ok(!html.includes('id="hAuthHint"') && !html.includes('setupCodePending'), 'no retired shortcut hint survives');

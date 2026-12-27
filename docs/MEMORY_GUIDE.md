@@ -31,14 +31,12 @@ beat sub-gate YAML.
 
 ## Automatic suggestions and review
 
-Needs store, capture and the chat or coding source gate on, and a
-[supported](STRUCTURED_MEMORY.md#completion-suggestions) local model.
-
-In **Memory** or `/memory proposals`, review text, source, action and
-affected fact, then **Save memory** or **Dismiss** with a reason; a stale
-revision needs another review ([contract](STRUCTURED_MEMORY.md#proposal-contract)).
-**Suggestion activity** shows failures, expiry and empty results; queued
-input stays in RAM.
+Requires store, capture, source gate and a [supported](STRUCTURED_MEMORY.md#completion-suggestions)
+local model. **Memory** counts pending suggestions. Open it or
+`/memory proposals` to review text, source, action and affected fact.
+**Save memory** or **Dismiss** needs a reason. [Review](STRUCTURED_MEMORY.md#proposal-contract)
+stale revisions again. **Suggestion activity** shows failures, expiry,
+empty results and partial checks. Long inputs can lose the middle.
 
 ## Save a fact manually
 
