@@ -22,9 +22,9 @@ async fn fixture() -> (String, Arc<Mutex<Vec<Value>>>) {
                     return (axum::http::StatusCode::NOT_FOUND, axum::Json(json!({"error":"model not found"})));
                 }
                 let system = body["messages"][0]["content"].as_str().unwrap_or("");
-                let content = if system == suggest::SYSTEM_PROMPT || system.contains("local structured-memory consolidator") {
+                let content = if system.starts_with(suggest::SYSTEM_PROMPT) || system.contains("local structured-memory consolidator") {
                     let payload: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-                    let id = if system == suggest::SYSTEM_PROMPT { &payload["episode_id"] } else { &payload["episodes"][0]["id"] };
+                    let id = if system.starts_with(suggest::SYSTEM_PROMPT) { &payload["episode_id"] } else { &payload["episodes"][0]["id"] };
                     json!({"candidates":[{"action":"add","content":"The operator prefers metric units.","category":"insight","confidence":0.9,"sensitivity":"normal","source_refs":[id]}]}).to_string()
                 } else {
                     "Acknowledged the operator's metric preference.".to_string()

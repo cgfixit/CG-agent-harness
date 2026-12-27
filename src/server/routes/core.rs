@@ -2378,14 +2378,21 @@ pub(crate) async fn chat_inner(
         let episode_id = episode["id"].as_str().map(str::to_owned);
         let input = if req.loop_turn { session.goal.clone() } else { req.message.clone() };
         let output = reply.body_text.clone();
+        let used_facts = !recalled.injected.is_empty();
         super::structured_memory::off_worker(move || {
-            crate::server::structured_memory_suggest::enqueue_for_model(
+            use crate::server::structured_memory_suggest::{enqueue_with_output, CompletionOutput, Source};
+            let reply = if used_facts {
+                CompletionOutput::ScanOnly(&output)
+            } else {
+                CompletionOutput::Evidence(&output)
+            };
+            enqueue_with_output(
                 &state,
                 &owner,
-                crate::server::structured_memory_suggest::Source::Chat,
+                Source::Chat,
                 episode_id.as_deref(),
                 &input,
-                &output,
+                reply,
                 &model,
             )
         })

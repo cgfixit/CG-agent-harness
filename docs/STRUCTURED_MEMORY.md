@@ -30,12 +30,13 @@ Pinned notes and facts share 3,000 body characters; with both,
 
 ## Completion suggestions
 
-`completion-suggestions-v1` keeps bounded, redacted completion input in RAM.
-Chat stages after persistence; coding stages the instruction and projected
-metadata after an eligible shim result (even `pending_decision`), never
-file bodies, stdout or tool logs. In `/loop` only a reply with a standalone
-`GOAL_DONE`, paired with its human goal, qualifies; the marker verifies
-nothing.
+`completion-suggestions-v2` keeps bounded redacted evidence in RAM.
+After fact recall, chat scans both roles but suggests from user input alone.
+Coding stages instructions and projected
+`pending_decision` metadata, excluding files, stdout and logs. Coding
+insights must name the projected repository.
+`/loop` requires the human goal and a standalone `GOAL_DONE` line,
+which proves nothing.
 
 The exact local model and `suggestion_mode` must be in
 `suggestion_supported`: a missing list supports nothing, only Ollama

@@ -7583,14 +7583,15 @@ async function refreshMemoryProposals() {
       const history = await api('/api/structured-memory/consolidation');
       if (!current()) return;
       const runs = history.runs || [];
-      const latestSummary = runs.find(run => run.summarizer_version !== 'completion-suggestions-v1');
+      const isSuggestion = run => (run.summarizer_version || '').startsWith('completion-suggestions-');
+      const latestSummary = runs.find(run => !isSuggestion(run));
       const newerSummary = attempt && latestSummary && latestSummary.created_ts > attempt.created_ts;
       latestIsCompletion = !!attempt && !newerSummary;
       // A newer summary run is real activity too. Otherwise keep the exact
       // completion/skip correlation; an unrelated old success explains nothing.
       recentRun = newerSummary ? latestSummary : attempt ? runs.find(run => run.id === attempt.run_id) : runs[0];
       for (const run of history.runs || []) {
-        lines.push((run.summarizer_version === 'completion-suggestions-v1' ? 'Completion suggestion' : 'Summary consolidation') + ' · ' + new Date(run.created_ts * 1000).toLocaleString() + '\nRun ' + run.id + ' · episodes ' + (run.episode_ids || []).join(', ') + '\n' + (attempt && attempt.run_id === run.id && attempt.reason === 'receipt_store_failed' ? 'Input discarded; stored state could not be updated.' : memoryRunOutcome(run)) + '\nStatus: ' + run.state + (run.error_class ? ' · ' + run.error_class : '') + '\nModel: ' + (run.model_id || 'not started') + ' · candidates ' + run.candidate_count + ' · rejected ' + run.rejected_count + ' · proposals ' + (run.proposal_ids || []).join(', '));
+        lines.push((isSuggestion(run) ? 'Completion suggestion' : 'Summary consolidation') + ' · ' + new Date(run.created_ts * 1000).toLocaleString() + '\nRun ' + run.id + ' · episodes ' + (run.episode_ids || []).join(', ') + '\n' + (attempt && attempt.run_id === run.id && attempt.reason === 'receipt_store_failed' ? 'Input discarded; stored state could not be updated.' : memoryRunOutcome(run)) + '\nStatus: ' + run.state + (run.error_class ? ' · ' + run.error_class : '') + '\nModel: ' + (run.model_id || 'not started') + ' · candidates ' + run.candidate_count + ' · rejected ' + run.rejected_count + ' · proposals ' + (run.proposal_ids || []).join(', '));
       }
       if (!lines.length) lines.push('No suggestion activity yet. Completed conversations and coding work can suggest memories. Summary consolidation needs a summary you have written and reviewed.');
       if (automatic && (!automatic.chat || !automatic.coding)) lines.push('Unavailable sources: ' + (!automatic.chat ? 'conversations (' + automatic.chat_unavailable_reason + ') ' : '') + (!automatic.coding ? 'coding (' + automatic.coding_unavailable_reason + ')' : ''));
