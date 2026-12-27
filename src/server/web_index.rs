@@ -647,6 +647,9 @@ impl WebTool {
                 // sent Firecrawl fallback reports both reads as `charged_bytes`, and
                 // a deadline that may have cut one off charges both allowances.
                 let one = self.limits.response_bytes;
+                // Only a read the deadline cut off may hide a fallback that was sent,
+                // and only while one could be: the switch on and a key active.
+                let cut_off_fallback = failed.is_err() && exact.is_some() && self.firecrawl_ready().await;
                 coverage.charged_bytes += match &failed {
                     Ok(Err(e)) => e
                         .details
@@ -654,7 +657,7 @@ impl WebTool {
                         .and_then(Value::as_u64)
                         .map_or(one, |charged| charged as usize),
                     // A run deadline can cut off a PDF read past `response_bytes`: charge its cap.
-                    _ if exact.is_some() && self.firecrawl.enabled => self.pdf_cap(Some(left)).max(one) + one,
+                    _ if cut_off_fallback => self.pdf_cap(Some(left)).max(one) + one,
                     _ => self.pdf_cap(Some(left)).max(one),
                 };
                 let mut row = json!({"url":url});

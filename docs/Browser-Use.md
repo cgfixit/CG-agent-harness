@@ -21,7 +21,7 @@ text travels in a private file, hashed for audit.
 
 Observations carry expiring ARIA refs, 40 elements and 4,000 characters;
 `observe` takes `page` and `find`. A tuned window too small for the task
-returns `409 BROWSER_WINDOW` before launch. Shipped limits: 12 turns, 300
+returns `409 BROWSER_WINDOW` before launch. Shipped limits: 24 turns, 900
 seconds (20 reserved to report); turn exhaustion or a later model timeout
 returns a partial report (`finished: false`, see `report.stopped`).
 Three consecutive failures stop a task; a tab or cross-site frame stuck in

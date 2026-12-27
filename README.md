@@ -20,7 +20,7 @@
 | **Browser tasks** | `/browse <site> <task>` drives sandboxed Chrome on named sites, never types passwords, and sends an approved held write once; read-only jobs never ask. | Administrators. |
 | **Accounts, diagnostics** | Administrator, operator, auditor roles; eight sessions each; run history, **Estimate draft**, redacted `/diag` logs. | `/diag`: admin or auditor. |
 | **Cloud chat** | Grok or Claude; after consent, only the new message leaves, redacted. | Needs a key. |
-| **Off by default** | Reviewed coding in isolated clones, MCP, Netconnect, Firecrawl, webhooks; native computer use is a closed gate ([#996](https://github.com/cgfixit/CG-agent-harness/issues/996)). | Configure each. |
+| **Off by default** | Reviewed coding in isolated clones, MCP, Netconnect, webhooks; native computer use is a closed gate ([#996](https://github.com/cgfixit/CG-agent-harness/issues/996)). | Configure each. |
 
 ## The research loop
 
@@ -34,7 +34,7 @@ flowchart TD
     E -->|all| F[One query: tavily → serpapi → google-public]
     F --> G[Model picks pages; listings grant admin-turn reads]
     E -->|fetch: URL known| G
-    G --> I[Exact permitted read; opt-in Firecrawl retry]
+    G --> I[Exact permitted read; key-gated Firecrawl retry]
     I --> H[≤ 3 BM25 passages per page]
     H --> K[Validated digest ≤ 1,024 tokens]
     K -->|survives compaction| A

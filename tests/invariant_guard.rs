@@ -1475,11 +1475,9 @@ fn shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed() {
         "computer.enabled",
         // #782 S2: the network-only Linux backend is an explicit operator opt-in.
         "agentic.sandbox.allow_linux_netns_fallback",
-        // Opt-in egress and spend switches no test pinned before 2026-11-26: Firecrawl
-        // sends URLs to api.firecrawl.dev, the budget cap must not trust bytes/4
-        // estimates, and the LM Studio failover is a second local endpoint.
-        "web.firecrawl.enabled",
-        "web.follow_permitted_redirects",
+        // Opt-in spend and endpoint switches no test pinned before 2026-11-26: the budget
+        // cap must not trust bytes/4 estimates, and the LM Studio failover is a second
+        // local endpoint.
         "models.cloud_chat.budget_on_heuristic",
         "models.local_llm.fallback.enabled",
     ] {
@@ -1517,6 +1515,15 @@ fn shipped_config_enforces_accounts_tls_and_keeps_execution_gates_closed() {
         cfg.flag_is_true("web.search.result_reads.enabled"),
         "web.search.result_reads.enabled must ship true"
     );
+    // why: operator decision (2026-12-26): the Firecrawl second reader ships on. A saved
+    // Firecrawl key is the opt-in to that egress, as a Tavily key is for search: with no
+    // key active an on switch reads exactly as off (`an_on_switch_without_a_key_reads_as_off`).
+    // why: operator decision (2026-12-26): a direct fetch follows up to three HTTPS
+    // redirects, each to a URL a saved allow rule names exactly. The per-hop policy, DNS
+    // and same-deadline bounds in INVARIANTS.md are unchanged.
+    for key in ["web.firecrawl.enabled", "web.follow_permitted_redirects"] {
+        assert_eq!(cfg.bool_opt(key), Some(true), "{key} must ship as literal true");
+    }
     assert_eq!(cfg.bool_opt("web.observe.enabled"), Some(false));
     // Browser tasks ship on but stay administrator-only and need literal auth.enabled
     // (tests/auth_guards.rs); every takeover approval needs confirm and a reason

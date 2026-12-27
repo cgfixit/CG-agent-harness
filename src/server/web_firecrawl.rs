@@ -1,5 +1,6 @@
-//! Firecrawl as an opt-in second reader for exact permitted URLs
-//! (`web.firecrawl.enabled`, ships off). It runs only after the pinned fetch got
+//! Firecrawl as a second reader for exact permitted URLs (`web.firecrawl.enabled`,
+//! ships on). A saved Firecrawl key is the opt-in: with none active this reader
+//! is absent, exactly as with the switch off. It runs only after the pinned fetch got
 //! a server's 403, 429 or 503, a near-empty HTML extract (a script shell), a
 //! body over `web.response_bytes`, or a PDF (operator decision, 2026-11-10: the
 //! last two were honest failures before), and only for exact reads: `/web fetch`, the chat `web_fetch` tool and batch reads,
@@ -272,8 +273,8 @@ impl WebTool {
         url::Url::parse(FIRECRAWL_ENDPOINT).expect("static URL")
     }
 
-    /// The pinned read, then, when `web.firecrawl.enabled` and the read qualifies
-    /// (`escalates`), one Firecrawl read. A Firecrawl failure keeps the pinned
+    /// The pinned read, then, when `web.firecrawl.enabled`, a Firecrawl key is
+    /// active and the read qualifies (`escalates`), one Firecrawl read. A Firecrawl failure keeps the pinned
     /// outcome: the thin page, or the original error with a `fallback` code.
     ///
     /// Both reads are charged: a returned page's `transfer_bytes` covers the pinned
@@ -318,16 +319,23 @@ impl WebTool {
             Ok(_) => "WEB_THIN_EXTRACT".to_string(),
             Err(failure) => failure.code.clone(),
         };
+        // The switch ships on, so a saved key is what opts in. With none active
+        // there is no fallback: the pinned outcome stands unmarked, as with the
+        // switch off. A key store that cannot be read stays a loud failure.
+        let key = match self.firecrawl_key().await {
+            Ok(key) if key.is_empty() => return pinned.map(|(page, _)| page),
+            key => key,
+        };
         let fallback_charge = AtomicUsize::new(0);
-        let read = if budget.is_some_and(|left| pinned_charge + self.limits.response_bytes > left) {
-            Err(error(
+        let read = match key {
+            Err(unreadable) => Err(unreadable),
+            Ok(_) if budget.is_some_and(|left| pinned_charge + self.limits.response_bytes > left) => Err(error(
                 "WEB_FALLBACK_BUDGET",
                 "web.run_bytes cannot cover a fallback read",
-            ))
-        } else {
+            )),
             // Firecrawl refetches the URL and may receive a PDF even when the pinned
             // fetch saw HTML. Reserve the base scrape plus all ten parsed pages.
-            self.firecrawl_read(raw, group, audit, &fallback_charge).await
+            Ok(key) => self.firecrawl_read(raw, group, &key, audit, &fallback_charge).await,
         };
         let fallback_charge = fallback_charge.load(Ordering::SeqCst);
         self.check_enabled()?;
@@ -364,12 +372,28 @@ impl WebTool {
         }
     }
 
+    /// The active Firecrawl key, trimmed; empty when none is saved.
+    async fn firecrawl_key(&self) -> Result<String> {
+        let key = self
+            .provider_key_off_worker("FIRECRAWL_API_KEY", self.firecrawl_key_from_file)
+            .await?;
+        Ok(key.trim().to_string())
+    }
+
+    /// Whether a read may still be sent to Firecrawl: the switch is on and a key
+    /// is active. An unreadable key store counts as ready, so a batch never
+    /// undercounts a read it cannot rule out.
+    pub(super) async fn firecrawl_ready(&self) -> bool {
+        self.firecrawl.enabled && self.firecrawl_key().await.map_or(true, |key| !key.is_empty())
+    }
+
     /// `charged` records what this read spent: nothing before the request leaves,
     /// a full `web.response_bytes` once it is sent, then the answer's actual size.
     async fn firecrawl_read(
         &self,
         raw: &str,
         group: Option<&str>,
+        key: &str,
         audit: &Audit,
         charged: &AtomicUsize,
     ) -> Result<Page> {
@@ -377,16 +401,6 @@ impl WebTool {
             return Err(error(
                 "WEB_FALLBACK_PAUSED",
                 "Firecrawl is paused after a quota refusal",
-            ));
-        }
-        let key = self
-            .provider_key_off_worker("FIRECRAWL_API_KEY", self.firecrawl_key_from_file)
-            .await?;
-        let key = key.trim().to_string();
-        if key.is_empty() {
-            return Err(error(
-                "WEB_FALLBACK_KEY_MISSING",
-                "web.firecrawl.enabled is true but no Firecrawl key is active; add one in API Keys",
             ));
         }
         let policy = self.policy_off_worker().await?;
@@ -423,12 +437,7 @@ impl WebTool {
             let client = self.pinned_client(&endpoint).await?;
             self.check_enabled()?;
             // A key cleared or replaced since this read began is never sent.
-            if self
-                .provider_key_off_worker("FIRECRAWL_API_KEY", self.firecrawl_key_from_file)
-                .await?
-                .trim()
-                != key
-            {
+            if self.firecrawl_key().await? != key {
                 return Err(error(
                     "WEB_FALLBACK_KEY_CHANGED",
                     "Firecrawl key changed before the fallback read; nothing was sent",
@@ -452,7 +461,7 @@ impl WebTool {
                 // The pinned client stops at `web.request_seconds`; this request
                 // has the longer fallback budget, so it carries its own.
                 .timeout(Duration::from_secs(fallback_seconds))
-                .bearer_auth(&key)
+                .bearer_auth(key)
                 .json(
                     &json!({"url":target.as_str(),"formats":["markdown"],"onlyMainContent":true,
                     "timeout":remote_ms,"waitFor":0,"mobile":false,"skipTlsVerification":false,
@@ -472,7 +481,7 @@ impl WebTool {
             let body = listing_body(response, self.limits.response_bytes).await?;
             charged.store(body.len(), Ordering::SeqCst);
             let (title, text, status) = firecrawl_page(&body, &target)?;
-            if text.contains(&key) || title.contains(&key) {
+            if text.contains(key) || title.contains(key) {
                 return Err(error(
                     "WEB_FALLBACK_PROVIDER",
                     "credential reflected in fallback text; response discarded",
@@ -1068,7 +1077,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_fallback_is_off_by_default_and_never_reads_by_itself() {
+    async fn the_fallback_is_off_without_its_switch_and_never_reads_by_itself() {
         let rig = fixture::rig("{}", "good").await;
         let failure = rig.fetch("wall").await.unwrap_err();
         assert_eq!(failure.code, "WEB_FETCH_FAILED");
@@ -1168,15 +1177,23 @@ mod tests {
             !rejected.audit_text().contains("web_search_cooldown"),
             "a bad key never pauses"
         );
+    }
 
+    /// The switch ships on, so a saved key is the opt-in: with none active an on
+    /// switch reads exactly as off. Nothing is sent, the refusal carries no
+    /// fallback mark and no fallback line is audited.
+    #[tokio::test]
+    async fn an_on_switch_without_a_key_reads_as_off() {
         let keyless = fixture::rig(ON, "").await;
-        assert_eq!(
-            keyless.fetch("wall").await.unwrap_err().details["fallback"],
-            "WEB_FALLBACK_KEY_MISSING"
-        );
-        assert_eq!(keyless.hits(), 0);
-        // A thin page whose fallback fails is still returned as the pinned read.
+        let refused = keyless.fetch("wall").await.unwrap_err();
+        assert_eq!(refused.code, "WEB_FETCH_FAILED");
+        assert!(refused.details.get("fallback").is_none(), "no fallback mark");
         assert!(keyless.fetch("shell").await.unwrap().get("via").is_none());
+        assert_eq!(keyless.hits(), 0);
+        assert!(!keyless.audit_text().contains("web_fetch_fallback"));
+        assert!(!keyless.web.firecrawl_ready().await);
+        assert!(fixture::rig(ON, "good").await.web.firecrawl_ready().await);
+        assert!(!fixture::rig("{}", "good").await.web.firecrawl_ready().await);
     }
 
     #[tokio::test]
@@ -1614,7 +1631,7 @@ mod tests {
     }
 
     #[test]
-    fn config_ships_off_and_refuses_a_bad_cap() {
+    fn config_ships_on_stays_off_when_missing_and_refuses_a_bad_cap() {
         let cfg = |yaml: &str| AppConfig::from_str(yaml, std::path::Path::new("config.yaml")).unwrap();
         assert_eq!(
             FirecrawlConfig::load(&cfg("{}")).unwrap(),
@@ -1624,7 +1641,7 @@ mod tests {
             }
         );
         let shipped = FirecrawlConfig::load(&cfg(include_str!("../../assets/config.default.yaml"))).unwrap();
-        assert!(!shipped.enabled, "the shipped fallback is off");
+        assert!(shipped.enabled, "the shipped fallback is on; a saved key opts in");
         assert!(
             !FirecrawlConfig::load(&cfg("web: {firecrawl: {enabled: 'true'}}"))
                 .unwrap()

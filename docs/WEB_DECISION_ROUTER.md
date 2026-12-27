@@ -53,15 +53,15 @@ Per
 [content permission](../INVARIANTS.md#public-web-evidence-requires-current-content-permission),
 an administrator's own listings grant exact result URLs per turn or
 `/loop` run (`web.search.result_reads`, off only via literal false;
-`max_urls` ships 20, later rows carry `needs_url_permission`; `arxiv_pdf`
+`max_urls` ships 100, later rows carry `needs_url_permission`; `arxiv_pdf`
 adds a listed abstract's PDF). Operators use URL policy alone. Composed
 URLs allowed only by wildcards or denylist mode need live administrator
 approval (`web.fetch_provenance`). `/loop`, JSON and other-role turns get
-`WEB_FETCH_COMPOSED`. Verify receipts independently. After an opt-in
+`WEB_FETCH_COMPOSED`. Verify receipts independently. After a
 [redirect](SECURE_RESEARCH.md#fetch-discovery-and-research), cite the
 final page.
 
-Opt-in Firecrawl retries original URLs after 403/429/503, oversize bodies,
+Key-gated Firecrawl retries original URLs after 403/429/503, oversize bodies,
 thin script shells (text under 200 characters and 5% of markup), or
 textless, over-limit or malformed PDFs; busy, encrypted, timed-out or failed
 PDF workers stay local. Each uncached Markdown scrape (`maxAge: 0`,

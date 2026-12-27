@@ -262,7 +262,7 @@ Each GET pins Reqwest to one validated `common::dns` lookup, refusing fallback,
 mixed/special-use answers and over 32 addresses. Only `test-support` permits
 fixture resolvers. TLS uses bundled roots. Proxies, automatic redirects,
 retries, compression and reuse stay off. Headers, bodies and concurrency are bounded.
-Restart-only `web.follow_permitted_redirects` (default off) permits `web_fetch`
+Restart-only `web.follow_permitted_redirects` (ships on) permits `web_fetch`
 and direct `/web fetch` up to three HTTPS redirects (301/302/303/307/308).
 Saved in-group allow rules, not search grants or block-list mode, cover every
 URL and name destinations exactly. Each hop reloads policy, DNS/public-IP.
@@ -297,7 +297,7 @@ Loopback model (`src/llm/openai_chat.rs`, `src/agentic/proposer.rs`,
   (proves source classification, not OS verifier behavior), `tests/pinned_tls.rs`,
   `server::web_search::tests::bundled_roots_match_the_mozilla_certificate_set`.
 
-The one exception is opt-in `web.firecrawl.enabled` (ships off), for exact reads
+The one exception is key-gated `web.firecrawl.enabled` (ships on), for exact reads
 only, never discovery, crawl or search. After a pinned read gets a 403, 429 or
 503, a near-empty script shell, a body over `web.response_bytes` (a PDF:
 `web.pdf_response_bytes`) or a PDF local extraction refuses (the last two by
@@ -336,7 +336,7 @@ linked pages; each content fetch still requires its own URL permission.
 Restart-only `web.search.result_reads.enabled` (ships true; operator decision,
 2026-11-12, one day after it was added off) is the one exception: an administrator's chat or `/loop` web turn may read the exact
 URLs its own search listings returned, as listed, for that turn or that loop run
-only, at most `max_urls` (default 20) held. The one derived URL: with `result_reads.arxiv_pdf` (a `flag_is_true` gate; ships true, operator decision 2026-11-14, #883), a listed `https://arxiv.org/abs/<id>` also grants exactly `https://arxiv.org/pdf/<id>` (same host and identifier, no query or fragment), counted in `max_urls`. Only `admin` (operator decision, 2026-11-12, after review): that role keeps the URL policy and could add the same rule, so a listing grants nothing the account lacks. `operator` turns stay bound by the policy, and `/api/web` reports the setting off to them. A home without accounts has one local user, who owns the policy file and is treated as its administrator. A server-run loop reloads the account before each turn, so a demoted account loses the grant on its next turn and evidence read under it no longer restores. Literal `false` keeps reads to the URL policy alone. Like the two self-knowledge switches, this one is not a `flag_is_true` gate: a home whose config lacks the key reads it as on (operator decision, 2026-11-12), so an existing home gains these reads at its next start without an edit, a literal boolean is used as written, and any other value fails boot. `common::config::MISSING_MEANS_ON` lists every such key; the guard requires each to be read through `flag_missing_on` and no other key to use it. The grant lives in memory on that
+only, at most `max_urls` (default 100) held. The one derived URL: with `result_reads.arxiv_pdf` (a `flag_is_true` gate; ships true, operator decision 2026-11-14, #883), a listed `https://arxiv.org/abs/<id>` also grants exactly `https://arxiv.org/pdf/<id>` (same host and identifier, no query or fragment), counted in `max_urls`. Only `admin` (operator decision, 2026-11-12, after review): that role keeps the URL policy and could add the same rule, so a listing grants nothing the account lacks. `operator` turns stay bound by the policy, and `/api/web` reports the setting off to them. A home without accounts has one local user, who owns the policy file and is treated as its administrator. A server-run loop reloads the account before each turn, so a demoted account loses the grant on its next turn and evidence read under it no longer restores. Literal `false` keeps reads to the URL policy alone. Like the two self-knowledge switches, this one is not a `flag_is_true` gate: a home whose config lacks the key reads it as on (operator decision, 2026-11-12), so an existing home gains these reads at its next start without an edit, a literal boolean is used as written, and any other value fails boot. `common::config::MISSING_MEANS_ON` lists every such key; the guard requires each to be read through `flag_missing_on` and no other key to use it. The grant lives in memory on that
 turn's policy snapshot and is never written to `tools/web_allowlist.json`. Blocked
 rules, private addresses, refused redirects and an empty allowlist still refuse;
 each such read is audited as `web_result_read`. Model output still grants

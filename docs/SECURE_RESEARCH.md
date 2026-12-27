@@ -144,8 +144,9 @@ defaults to permitted pages; `engine: "google"` requests listings.
 
 Local fetch checks exact targets before dispatch, pins public DNS, trusts
 only [bundled roots](../INVARIANTS.md#outbound-tls-trust-boundaries) and
-refuses proxies, cookies and compression. Redirects default off;
-`web.follow_permitted_redirects: true` plus a restart allows
+refuses proxies, cookies and compression.
+`web.follow_permitted_redirects` (ships on; literal `false` plus a restart
+turns it off) allows
 [up to three HTTPS hops](../INVARIANTS.md#public-web-evidence-requires-current-content-permission)
 to exact saved URLs. Policy gates found links
 ([PDF text](CONSOLE.md#pdf-text),

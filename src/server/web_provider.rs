@@ -106,7 +106,7 @@ impl ResultReads {
     pub fn load(cfg: &AppConfig) -> Result<Self> {
         Ok(Self {
             enabled: cfg.flag_missing_on("web.search.result_reads.enabled")?,
-            max_urls: cfg.u64_in("web.search.result_reads.max_urls", 20, 1..=100)? as usize,
+            max_urls: cfg.u64_in("web.search.result_reads.max_urls", 100, 1..=100)? as usize,
             arxiv_pdf: cfg.flag_is_true("web.search.result_reads.arxiv_pdf"),
         })
     }

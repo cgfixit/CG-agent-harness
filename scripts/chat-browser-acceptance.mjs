@@ -636,7 +636,7 @@ try {
  const fetchAdvice=details=>evaluate('errorCopy({code:"WEB_FETCH_FAILED",details:'+JSON.stringify(details)+'},"").action');
  assert.match(await fetchAdvice({status:403}),/retry will not help/);
  assert.match(await fetchAdvice({status:403,fallback:'WEB_FETCH_FAILED',fallback_status:403}),/retry will not help/);
- assert.match(await fetchAdvice({status:403,fallback:'WEB_FALLBACK_KEY_MISSING'}),/A retry can help once the Firecrawl fallback runs.*WEB_FALLBACK_KEY_MISSING/);
+ assert.match(await fetchAdvice({status:403,fallback:'WEB_FALLBACK_CAP'}),/A retry can help once the Firecrawl fallback runs.*WEB_FALLBACK_CAP/);
  assert.match(await fetchAdvice({status:503}),/may be temporary/);
  assert.equal(await evaluate('errorCopy({code:"WEB_TIMEOUT"},"").title'),'The web request timed out','a turn or search timeout is not called a slow page');
  assert.equal(await evaluate('errorCopy({code:"WEB_SEARCH_PROVIDER"},"").title'),'No search provider answered','a keyless or failing search names its cause');

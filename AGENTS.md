@@ -26,10 +26,10 @@ Guide and `INVARIANTS.md` section first:
 | Changing | Read first / trap |
 |----------|-------------------|
 | Accounts, TLS | [Portal](docs/SECURE_RESEARCH.md#accounts-and-roles), [trust](docs/DESKTOP.md#ownership-ports-and-security-boundaries) |
-| Web | [Search](docs/SECURE_RESEARCH.md#google-search), [router](docs/WEB_DECISION_ROUTER.md): listings grant admins exact-URL reads (`web.search.result_reads`); composed wildcard URLs need Approve (`web.fetch_provenance`); redirects need `web.follow_permitted_redirects` (ships off). |
+| Web | [Search](docs/SECURE_RESEARCH.md#google-search), [router](docs/WEB_DECISION_ROUTER.md): listings grant admins exact-URL reads (`web.search.result_reads`); composed wildcard URLs need Approve (`web.fetch_provenance`); redirects need `web.follow_permitted_redirects` (ships on). |
 | PDF text | [PDF](docs/CONSOLE.md#pdf-text): only `pdf-text-worker` parses; Firecrawl gets what it cannot read. |
 | `/browse` | [Browser](docs/Browser-Use.md), [I6 edges](INVARIANTS.md#i6--process-isolation-between-the-console-and-the-agentic-pipeline): request-only origins; non-GET/HEAD held; takeover sends one (id, hash, `confirm`, `reason`); sidecar and lockfile must match the build. |
-| Firecrawl, research | [Research](docs/SECURE_RESEARCH.md#fetch-discovery-and-research), [jobs](INVARIANTS.md#a-detached-run-cannot-outlive-its-gates): opt-in, same-URL. |
+| Firecrawl, research | [Research](docs/SECURE_RESEARCH.md#fetch-discovery-and-research), [jobs](INVARIANTS.md#a-detached-run-cannot-outlive-its-gates): key-gated, same-URL. |
 | Provider keys | [Storage](docs/INSTALL.md#supported-managed-keys): the environment wins, even empty. |
 | Memory | [Contract](docs/STRUCTURED_MEMORY.md#two-memory-systems): notes, corpus and facts are distinct. |
 | Pipeline, `/loop` | [Pipeline](docs/CODING_PIPELINE.md), [jobs](docs/INSTALL.md#retained-jobs-and-runs), [loops](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation): retrieval and publication gate separately. |

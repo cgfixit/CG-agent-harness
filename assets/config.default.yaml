@@ -229,7 +229,7 @@ web:
   # console turn for Approve/Decline and is refused in /loop and JSON turns and for
   # other roles (WEB_FETCH_COMPOSED).
   fetch_provenance: true # restart-only; a missing key is also on; false reads a composed URL without asking wherever the URL policy permits it
-  follow_permitted_redirects: false # restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs
+  follow_permitted_redirects: true # restart-only; direct fetch only, up to 3 HTTPS hops to exact saved URLs. Literal true only: a missing key is off, a non-boolean fails boot
   response_bytes: 1048576 # 1024–1048576 for one HTML body; compressed bodies refused. Passage selection keeps a large page out of the model's context
   pdf_response_bytes: 8388608 # 1024–15728640; an application/pdf body (text layer read locally). A budgeted run reads at most what web.run_bytes has left
   request_seconds: 15 # 1–30, includes queue, DNS, headers, body and extraction; also the one deadline a search's provider hops share
@@ -309,13 +309,14 @@ web:
     # or web mode fetch.
     result_reads:
       enabled: true # literal false keeps reads to the URL policy alone; a missing key reads as on, and any other value fails boot
-      max_urls: 20 # 1–100 listed URLs one turn or /loop run may hold, first come and never evicted, so a long /loop stops gaining readable results (20 is about four searches); high 100
+      max_urls: 100 # 1–100 listed URLs one turn or /loop run may hold, first come and never evicted, so a long /loop stops gaining readable results (100 is about twenty searches)
       # A listed https://arxiv.org/abs/<id> also grants exactly https://arxiv.org/pdf/<id> (its full
       # text, read by the local PDF reader), counted in max_urls. Literal true only; missing is off.
       arxiv_pdf: true
-  # Firecrawl, restart-only: an opt-in second reader for exact permitted URLs (/web
-  # fetch, the chat web_fetch tool, batch reads and the page reads of /web research
-  # --engine provider; never discovery, crawl or search). Needs FIRECRAWL_API_KEY. It
+  # Firecrawl, restart-only: a second reader for exact permitted URLs (/web fetch, the
+  # chat web_fetch tool, batch reads and the page reads of /web research --engine
+  # provider; never discovery, crawl or search). The switch ships on and a saved
+  # FIRECRAWL_API_KEY is the opt-in: with no key active it reads exactly as off. It
   # runs only after the pinned fetch got a server's 403, 429 or 503, a script shell
   # (scripted HTML whose text is under 200 chars and under 5% of the markup), a body
   # over its byte limit, or a PDF that local extraction refuses as textless, over a
@@ -325,7 +326,7 @@ web:
   # the answer must name the original URL. A failed fallback keeps the original
   # outcome; an original error carries the fallback's code in details.fallback.
   firecrawl:
-    enabled: false # literal true only; then qualifying URLs go to api.firecrawl.dev
+    enabled: true # literal true only (a missing key is off); with a key saved, qualifying URLs go to api.firecrawl.dev
     max_per_hour: 20 # 1–1000 reads per clock hour; an unsent read gives its slot back. A 402 or 429 pauses Firecrawl for search_cooldown_quota_sec (to the next clock hour at 0)
     units_per_day: 220 # 1–100000 credits per UTC day, at least 11 while enabled. Every read reserves 11 (base scrape plus the 10-page PDF cap), so 220 admits 20 reads a day: raise it with max_per_hour. Spent: WEB_FALLBACK_CAP and the original outcome
 
@@ -341,11 +342,11 @@ browser:
   sidecar: "browser/sidecar.mjs"
   # One turn is one model call, in practice one page action. A task's history is never
   # compacted (only older page observations are retired), and the window check before
-  # a task sizes 12 turns whatever max_turns says. Time binds first: the live Mac
-  # acceptance run budgets 24 turns in 900 s, the highest pair exercised, and a task
-  # holds the one local model for its whole run.
-  max_turns: 12  # model turns per task, clamped to 1–40; high 24 with timeout_sec 900
-  timeout_sec: 300  # whole task, 20 s of it kept for teardown; the child tree is killed after it, clamped to 30–1800; high 900
+  # a task sizes 12 turns whatever max_turns says. Time binds first: these are the
+  # live Mac acceptance run's 24 turns in 900 s, the highest pair exercised, and a
+  # task holds the one local model for its whole run.
+  max_turns: 24  # model turns per task, clamped to 1–40
+  timeout_sec: 900  # whole task, 20 s of it kept for teardown; the child tree is killed after it, clamped to 30–1800
   takeover:
     # Literal true: a request the model's own action caused waits for the job's
     # administrator, one at a time. POST /api/browser/jobs/{job_id}/approve with its
