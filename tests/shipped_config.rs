@@ -174,6 +174,7 @@ fn shipped_model_tags_are_read_from_the_config_not_copied() {
 #[tokio::test]
 async fn a_home_missing_a_numeric_key_gets_the_shipped_value() {
     use cgagentharness::common::config::{FLOAT_LIMITS, NUMERIC_LIMITS};
+    use cgagentharness::llm::cloud_chat::CloudChat;
     use cgagentharness::server::{config_reload::RuntimeLimits, diag_reader::DiagConfig, mcp::McpRuntime, state};
     let shipped = shipped();
     let empty = AppConfig::from_str("{}", Path::new("config.yaml")).unwrap();
@@ -251,6 +252,26 @@ async fn a_home_missing_a_numeric_key_gets_the_shipped_value() {
         format!("{} {} {}", d.max_lines, d.max_bytes, d.inject_max_chars)
     };
     check("diagnostics.logs_max_*", diag(&empty), diag(&shipped));
+    // The effective limits of both cloud providers, as a chat would use them.
+    let cloud = |cfg: &AppConfig, model: &str| {
+        let status = CloudChat::from_config(cfg).unwrap().selection_status(model).unwrap();
+        let limits = &status["tuning_profile"];
+        ["max_output_tokens", "timeout_sec", "count_timeout_sec"].map(|key| limits[key].to_string())
+    };
+    for provider in ["grok", "claude"] {
+        let model = shipped.str_or(&format!("models.cloud_chat.{provider}.model"), "");
+        // Only the model is set, so every shared limit is a missing key.
+        let absent = AppConfig::from_str(
+            &format!("models: {{cloud_chat: {{{provider}: {{model: {model}}}}}}}"),
+            Path::new("config.yaml"),
+        )
+        .unwrap();
+        check(
+            &format!("models.cloud_chat max_tokens, timeout_sec, count_timeout_sec ({provider})"),
+            format!("{:?}", cloud(&absent, &model)),
+            format!("{:?}", cloud(&shipped, &model)),
+        );
+    }
     assert!(
         drift.is_empty(),
         "code fallbacks disagree with the shipped seed:\n{}",

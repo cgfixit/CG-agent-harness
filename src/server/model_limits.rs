@@ -67,9 +67,12 @@ const MIN_TIMEOUT_SEC: u64 = 120;
 /// (`agentic::commands::MAX_PLANNER_TIMEOUT_SEC`, checked by `invariant_guard`).
 pub const MAX_TIMEOUT_SEC: u64 = 3600;
 /// The longest derived planner timeout that leaves room for one iteration:
-/// itself, one check and the run overhead within the synchronous run cap.
+/// itself, one check, the retrieval listing and the run overhead within the
+/// synchronous run cap. The listing counts even with retrieval off, so the
+/// ceiling does not depend on that switch.
 const MAX_PLANNER_TIMEOUT_SEC: u64 = crate::shim::REAL_REPO_RUN_MAX_TIMEOUT_SEC
     - crate::shim::REAL_REPO_RUN_CHECK_SEC
+    - crate::shim::REAL_REPO_RUN_RETRIEVAL_SEC
     - crate::shim::REAL_REPO_RUN_OVERHEAD_SEC;
 /// Synthesis prompt tokens beside the evidence: instructions, question, framing.
 const SYNTHESIS_PROMPT_OVERHEAD: u64 = 1_000;
@@ -168,7 +171,7 @@ pub fn web_turn_deadline_sec(per_call: f64, speed: Option<&Value>, limits: &Limi
 /// `/web research`'s answer call at the measured speed: the evidence plus the
 /// answer instructions read, one `web.model_tokens` reply written; doubled,
 /// rounded up to 30 s, kept in 60–`MAX_SYNTHESIS_SECONDS` (3600, the configured key's ceiling).
-/// A 27B model on CPU needs far more than the shipped 300 s; a GPU 7B far less.
+/// A 27B model on CPU needs many times what a 7B on a GPU does.
 fn derived_synthesis(speed: &Value, evidence_tokens: u64, model_tokens: u64) -> Option<u64> {
     let prompt = evidence_tokens.saturating_add(SYNTHESIS_PROMPT_OVERHEAD);
     padded_seconds(speed, prompt, model_tokens, MIN_SYNTHESIS_SEC, MAX_SYNTHESIS_SECONDS)
@@ -783,7 +786,15 @@ mod tests {
         let slow = propose(&profile, Some(&crawl), &cfg, &web, &backend(Some("none")));
         let held = value(&slow, "agentic.deepagent_github.planner_timeout_sec");
         assert_eq!(held, MAX_PLANNER_TIMEOUT_SEC);
-        assert!(crate::shim::real_repo_run_budget_sec(held, Some(1), 1) <= crate::shim::REAL_REPO_RUN_MAX_TIMEOUT_SEC);
+        // The budget the run route checks, with repository retrieval on as shipped.
+        assert!(cfg.flag_is_true("agentic.deepagent_github.retrieval.enabled"));
+        let here = std::path::Path::new(".");
+        let mut ctx = crate::shim::ShimContext::new(here, here, here, held).unwrap();
+        ctx.retrieval_enabled = true;
+        let budget = |planner| crate::shim::real_repo_run_shape_budget_sec(&ctx, planner, Some(1), 1);
+        assert_eq!(budget(held), crate::shim::REAL_REPO_RUN_MAX_TIMEOUT_SEC);
+        // The next 30 s step would refuse every coding run.
+        assert!(budget(held + 30) > crate::shim::REAL_REPO_RUN_MAX_TIMEOUT_SEC);
         let unsampled = propose(&profile, None, &cfg, &web, &backend(Some("none")));
         assert!(!unsampled.to_string().contains("planner_timeout_sec"), "{unsampled}");
     }
@@ -830,7 +841,7 @@ mod tests {
         assert_eq!(derived_timeout(&crawl, 24_000, 4_096, 10), Some(MAX_TIMEOUT_SEC));
         assert!(derived_timeout(&json!({"decode_tps": 50.0}), 24_000, 4_096, 10).is_none());
         // (3000 + 1000)/50 = 80 s read and 1024/3 = 341 s written by a 27B on
-        // CPU; x2 = 843 s, rounded up to 870, far past the shipped 300 s.
+        // CPU; x2 = 843 s, rounded up to 870.
         let cpu = json!({"prefill_tps": 50.0, "decode_tps": 3.0, "load_seconds": 0.0});
         assert_eq!(derived_synthesis(&cpu, 3_000, 1_024), Some(870));
         let gpu = json!({"prefill_tps": 3000.0, "decode_tps": 120.0});
