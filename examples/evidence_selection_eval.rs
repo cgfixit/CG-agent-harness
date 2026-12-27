@@ -20,6 +20,7 @@
 //! - `minilm`: lexical rank (production's 16 returns) fused by reciprocal rank
 //!   with MiniLM cosine over every passage in the pool, then production's
 //!   near-duplicate rules. Needs `--embed-model`; Ollama on loopback only.
+//!   Listing and embedding require a direct 2xx response. No redirects.
 //!   Harness never pulls or enables the model. Inputs are sent with
 //!   `truncate: false`, so a passage longer than the embedder's context fails
 //!   the run instead of being scored on its first part. The candidate keeps the
@@ -188,17 +189,26 @@ fn loopback_url(base: &str) -> anyhow::Result<reqwest::Url> {
 }
 
 impl Ollama {
+    fn send(request: reqwest::blocking::RequestBuilder) -> anyhow::Result<reqwest::blocking::Response> {
+        let response = request.send()?;
+        // error_for_status accepts redirects, including ones with usable JSON.
+        ensure!(
+            response.status().is_success(),
+            "embedder returned HTTP {} instead of a direct success",
+            response.status().as_u16()
+        );
+        Ok(response)
+    }
+
     fn new(base: &str, model: &str) -> anyhow::Result<Self> {
         let parsed = loopback_url(base)?;
         ensure!(!model.trim().is_empty(), "--embed-model is empty");
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(120))
             .build()?;
-        let tags: Value = client
-            .get(parsed.join("/api/tags")?)
-            .send()?
-            .error_for_status()?
+        let tags: Value = Self::send(client.get(parsed.join("/api/tags")?))?
             .json()
             .context("the embedder's model list is not JSON")?;
         Ok(Self {
@@ -216,14 +226,11 @@ impl Embed for Ollama {
         struct Reply {
             embeddings: Vec<Vec<f32>>,
         }
-        let reply: Reply = self
+        let request = self
             .client
             .post(&self.url)
-            .json(&json!({"model": self.model, "input": texts, "truncate": false}))
-            .send()?
-            .error_for_status()?
-            .json()
-            .context("embed reply has no embeddings")?;
+            .json(&json!({"model": self.model, "input": texts, "truncate": false}));
+        let reply: Reply = Self::send(request)?.json().context("embed reply has no embeddings")?;
         ensure!(
             reply.embeddings.len() == texts.len(),
             "embed reply count differs from input count"
@@ -1245,6 +1252,66 @@ mod tests {
         );
         let unknown = serde_json::from_str::<Corpus>(r#"{"version":1,"cases":[],"extra":1}"#);
         assert!(unknown.is_err());
+    }
+
+    #[tokio::test]
+    async fn listing_and_embedding_require_direct_success_even_with_valid_json() {
+        use axum::{
+            http::{StatusCode, Uri},
+            Json, Router,
+        };
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::net::TcpListener;
+
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let location = format!("http://{}/elsewhere", other.local_addr().unwrap()); // DevSkim: ignore DS137138 because the fixture owns this loopback listener.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        let target = Router::new().fallback(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            async { StatusCode::BAD_REQUEST }
+        });
+        let observer = tokio::spawn(async move { axum::serve(other, target).await.unwrap() });
+
+        for (path, status) in [
+            ("", StatusCode::OK),
+            ("/api/tags", StatusCode::TEMPORARY_REDIRECT),
+            ("/api/embed", StatusCode::PERMANENT_REDIRECT),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 because the fixture owns this loopback listener.
+            let to = location.clone();
+            let app = Router::new().fallback(move |uri: Uri| {
+                let to = to.clone();
+                async move {
+                    let body = match uri.path() {
+                        "/api/tags" => json!({"models":[{"name":"fixture:latest","digest":"abc"}]}),
+                        "/api/embed" => json!({"embeddings":[[1.0,0.0]]}),
+                        _ => panic!("unexpected endpoint"),
+                    };
+                    let code = if uri.path() == path { status } else { StatusCode::OK };
+                    (code, [("location", to)], Json(body))
+                }
+            });
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let result = tokio::task::spawn_blocking(move || Ollama::new(&base, "fixture")?.embed(&["synthetic"]))
+                .await
+                .unwrap();
+            server.abort();
+            assert_eq!(hits.load(Ordering::SeqCst), 0);
+            if status.is_success() {
+                assert_eq!(result.unwrap(), vec![vec![1.0, 0.0]]);
+            } else {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains(&format!("HTTP {}", status.as_u16())));
+            }
+        }
+        observer.abort();
     }
 
     #[test]
