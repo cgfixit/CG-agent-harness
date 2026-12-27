@@ -35,7 +35,7 @@ Contracts: [INVARIANTS.md](../../INVARIANTS.md); process rules:
 - [`pdf_text.rs`](pdf_text.rs): text-only PDF extraction in the hidden `pdf-text-worker` child; fixed `PDF_*` refusals, digest cache.
 - [`private_sqlite.rs`](private_sqlite.rs): owner-only, size-capped SQLite open shared by auth and memory.
 - [`process/`](process/README.md): the Unix half of the argv-list runner.
-- [`process.rs`](process.rs): `RunSpec`/`run`/`run_cancellable`: argv-only runner, `MAX_CAPTURE_BYTES`, `kill_tree`, `which`.
+- [`process.rs`](process.rs): `RunSpec`/`run`/`run_cancellable`: argv-only runner, `MAX_CAPTURE_BYTES`, `which`.
 - [`ratelimit.rs`](ratelimit.rs): in-memory per-client sliding window; guards pass live limits to `allow_with_limits`/`retry_after_with_limits`.
 - [`repo_paths.rs`](repo_paths.rs): `canonical_repo_relative_path`: rejects absolute, `..`, leading `-`, `:`, trailing dot or space.
 - [`sandbox_wrap.rs`](sandbox_wrap.rs): Seatbelt profile and bubblewrap argv wrapping; refuses binding the host root. Linux also binds `/etc/alternatives` read-only so Debian `cc` links resolve.
