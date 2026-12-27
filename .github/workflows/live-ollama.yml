@@ -32,6 +32,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # bundle.yml's release build uses these flags; its cache key covers them.
+  RUSTFLAGS: "-D warnings"
 
 jobs:
   fingerprint:
@@ -52,10 +54,15 @@ jobs:
       - name: Rust 1.89 (rust-toolchain.toml)
         run: |
           rustup toolchain install 1.89 --profile minimal --component clippy,rustfmt
+          # bundle.yml's toolchain action exports this, and the cache key covers it.
+          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
           cargo --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The same release build as bundle.yml, which saves this key on every
+          # main push. Saving it here too cost 775 MB of the 10 GB cache.
+          shared-key: release-${{ runner.os }}
+          save-if: false
       - name: Install Linux credential-store build dependencies
         if: runner.os == 'Linux'
         run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
