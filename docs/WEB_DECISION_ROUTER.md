@@ -61,20 +61,21 @@ approval (`web.fetch_provenance`). `/loop`, JSON and other-role turns get
 [redirect](SECURE_RESEARCH.md#fetch-discovery-and-research), cite the
 final page.
 
-Opt-in Firecrawl retries original URLs after 403/429/503, oversize bodies,
+Opt-in Firecrawl retries original URLs after 403/429/503, oversized bodies,
 thin script shells (text under 200 characters and 5% of markup), or
-textless, over-limit or malformed PDFs; busy, encrypted, timed-out or failed
-PDF workers stay local. Each uncached Markdown scrape (`maxAge: 0`,
-`storeInCache: false`, ten-page PDF cap) reserves 11 units, so enabling
-needs 11/day; `web.firecrawl.max_per_hour` ships 20, unsent reads freeing
-slots. Success needs an unchanged URL and returns `via: firecrawl`, linkless.
+textless, over-limit or malformed PDFs. Busy, encrypted, timed-out or failed
+PDF workers stay local. Uncached Markdown scrapes (`maxAge: 0`,
+`storeInCache: false`, ten-page PDF cap) reserve 11 units (minimum daily limit).
+`web.firecrawl.max_per_hour` defaults to 20. Changing the active key in-app
+before dispatch stops the read (`WEB_FALLBACK_KEY_CHANGED`) and refunds both
+reservations. Success requires URL equality, returning `via: firecrawl`
+without links.
 
-Failed fallbacks retain the pinned error or thin page, both statuses and
-codes; `web_fetch_fallback` audits outcomes. Refused redirects or site
-4xx (not 408/429) recurs unsent: from Firecrawl for an hour, in a `/loop` run
-once no fallback could differ. `WEB_FALLBACK_CAP` is a local hourly or daily
-limit (daily refusals also emit `web_units_refused`); `WEB_FALLBACK_QUOTA` is
-Firecrawl's 402/429.
+Failures retain the pinned error or thin page and available status codes.
+`web_fetch_fallback` audits outcomes. Refused redirects and site 4xx except
+408/429 suppress retries for an hour and per `/loop` when outcomes cannot
+change. `WEB_FALLBACK_CAP` marks hourly/daily limits (daily emits
+`web_units_refused`). `WEB_FALLBACK_QUOTA` means Firecrawl 402/429.
 
 ### Passage selection and loop carryover
 
