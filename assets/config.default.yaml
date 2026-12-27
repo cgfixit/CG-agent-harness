@@ -29,8 +29,8 @@ models:
   # and Firecrawl keys are read on demand). Cloud selection resets to local on restart.
   cloud_chat:
     enabled: true
-    max_tokens: 10000 # 1–32768 reply tokens, both providers; a profile can only lower it; a missing key reads 4096
-    timeout_sec: 360 # 1–720 seconds per cloud call; a missing key reads 90
+    max_tokens: 10000 # 1–32768 reply tokens, both providers; a profile can only lower it
+    timeout_sec: 360 # 1–720 seconds per cloud call
     count_timeout_sec: 2 # 0.1–10; Claude count_tokens deadline, then a labelled heuristic fallback
     max_usd_per_call: null # null/absent: no gate; otherwise a positive USD cap on the pre-send estimate (input plus all of max_tokens); unpriced models are not gated
     budget_on_heuristic: false # literal true also applies the cap to bytes/4 estimates (unreliable for CJK); Grok has no token counter, so only this caps it
