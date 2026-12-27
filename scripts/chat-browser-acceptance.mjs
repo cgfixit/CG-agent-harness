@@ -1158,6 +1158,12 @@ try {
  const retrieveReq=requests.filter(r=>r[1]==='/api/chat').at(-1)[2];
  assert.equal(retrieveReq.retrieve,true);assert.equal(retrieveReq.retrieve_query,undefined,'natural-language matching, not all-terms');assert.equal(retrieveReq.message,'metric');
  assert.ok(retrieveReq.session_id,'force-include chat keeps the current session');
+ const loopDelivery={type:'exchange',prompt:'Inspect the archive.',reply:'Checked.',structured_facts:{injected:[{id:'loop_match',source:'fts'}],dropped:[{id:'loop_omitted',reason:'over_budget'}]}};
+ await evaluate('onServerLoopEvent('+JSON.stringify(loopDelivery)+',{session:currentSession,revision:sessionRevision-1})');
+ assert.equal(await evaluate('document.getElementById("stream").textContent.includes("loop_omitted")'),false,'a stale exchange does not reveal its receipt');
+ await evaluate('onServerLoopEvent('+JSON.stringify(loopDelivery)+',{session:currentSession,revision:sessionRevision})');
+ assert.ok(await evaluate('document.getElementById("stream").textContent.includes("loop_match (matched)")'));
+ assert.ok(await evaluate('document.getElementById("stream").textContent.includes("loop_omitted ("+FACT_DROP_TEXT.over_budget+")")'));
  await send('/goal');assert.ok(await evaluate('document.getElementById("stream").innerText.includes("current goal (web: fetch):")'));
  for(const unbounded of [true,false]){
   loopFixture={unbounded,max_turns:unbounded?0:50,max_total_completion_tokens:unbounded?0:200000};

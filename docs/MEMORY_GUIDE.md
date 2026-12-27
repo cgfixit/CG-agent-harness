@@ -56,13 +56,12 @@ Saving a proposal may create or change a fact.
 
 ## Retrieve and inspect
 
-- `/memory facts` lists facts; **Use in this session** pins an ID and
-  revision.
-- `/memory search <query>` lists FTS candidates, injecting none.
-- `/memory retrieve <query>` force-includes eligible matches once.
-- Gated auto retrieval matches meaningful terms in a local message
-  (lexical); owner, active state, revision and budget are rechecked.
-- `/prompt` previews `structured_facts.injected` and `dropped`.
+- `/memory facts` lists facts. **Use in this session** pins an ID and revision.
+- `/memory search <query>` lists candidates. `/memory retrieve <query>` requests matches once.
+- Automatic retrieval matches local message terms. Both paths recheck
+  ownership, activity and revision.
+- Chat, `/loop` and `/prompt` report whole facts included and reasons for omissions.
+  Preview cannot predict future queries.
 
 ## Turn automation or the store off
 

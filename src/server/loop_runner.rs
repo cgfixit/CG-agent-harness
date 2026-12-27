@@ -1004,6 +1004,7 @@ async fn run_turns(
                     "usage": value["usage"],
                     "tally": value["tally"],
                     "web_tools": value["web_tools"],
+                    "structured_facts": value["structured_facts"],
                 }));
                 let web_events: Vec<Value> = value["web_tools"].as_array().cloned().unwrap_or_default();
                 busy_retries = 0;
