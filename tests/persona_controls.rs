@@ -649,3 +649,78 @@ async fn a_save_is_refused_while_the_backup_of_the_current_persona_is_wrong() {
     assert_eq!(std::fs::read_to_string(&soul).unwrap(), "NEXT");
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), "CURRENT");
 }
+
+/// The persona is shared by every account, so each change to it, and each
+/// proposal, is audited with the account that made it and never its text.
+#[tokio::test]
+async fn persona_edits_and_proposals_are_audited_with_their_account() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default().with("auth.enabled", "true")).await;
+    let auth = s.state.auth.as_ref().unwrap();
+    let mut accounts = Vec::new();
+    for (name, role) in [("root", "admin"), ("alice", "operator")] {
+        let password = cgagentharness::common::random_hex(24);
+        auth.create_user(name, &password, role).unwrap();
+        let login = s
+            .client
+            .post(s.url("/api/auth/login"))
+            .json(&json!({"username":name,"password":password}))
+            .send()
+            .await
+            .unwrap();
+        let cookie = login.headers()["set-cookie"].to_str().unwrap();
+        let cookie = cookie.split(';').next().unwrap().to_string();
+        accounts.push((auth.get_user(name).unwrap().user_id, cookie));
+    }
+    let post = |cookie: &str, path: String, body: serde_json::Value| {
+        let request = s.req(Method::POST, &path).header("cookie", cookie).json(&body).send();
+        async move {
+            let response = request.await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            response.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+    let [(root, root_cookie), (alice, alice_cookie)] = &accounts[..] else {
+        unreachable!()
+    };
+    let saved = post(
+        root_cookie,
+        "/api/soul/document".into(),
+        json!({"content":"EDITED_PERSONA","base_revision":"missing","reason":"First","confirm":true}),
+    )
+    .await;
+    let proposal = post(
+        alice_cookie,
+        "/api/soul/proposals".into(),
+        json!({"content":"PROPOSED_PERSONA","base_revision":saved["revision"],"reason":"Please"}),
+    )
+    .await;
+    post(
+        root_cookie,
+        format!("/api/soul/proposals/{}", proposal["id"].as_str().unwrap()),
+        json!({"revision":proposal["revision"],"reason":"Reviewed","confirm":true,"apply":true}),
+    )
+    .await;
+    let audit = s.audit_log();
+    let row = |event: &str| -> serde_json::Value {
+        let rows: Vec<_> = audit
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["event"] == event)
+            .collect();
+        assert_eq!(rows.len(), 1, "{event}");
+        rows[0].clone()
+    };
+    let edit = row("soul_human_edit");
+    assert_eq!((&edit["owner"], &edit["revision"]), (&json!(root), &saved["revision"]));
+    let submitted = row("soul_proposal_submitted");
+    assert_eq!(submitted["owner"], json!(alice));
+    assert_eq!(
+        (&submitted["id"], &submitted["revision"]),
+        (&proposal["id"], &proposal["revision"])
+    );
+    let decided = row("soul_proposal_decision");
+    assert_eq!((&decided["owner"], &decided["id"]), (&json!(root), &proposal["id"]));
+    assert_eq!(decided["status"], "applied");
+    assert!(!audit.contains("_PERSONA"), "persona text never reaches the audit log");
+}
