@@ -177,6 +177,12 @@ impl Suggestions {
     fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
+    /// Let the chat fixture hold enqueue after episode capture.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_queue(&self) -> impl Drop + '_ {
+        self.queue()
+    }
+
     fn running_cancel(&self) -> std::sync::MutexGuard<'_, Option<CancellationToken>> {
         self.running_cancel.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -423,6 +429,7 @@ pub fn enqueue_for_model(
         input,
         CompletionOutput::Evidence(output),
         model,
+        &|| true,
     )
 }
 
@@ -433,6 +440,7 @@ pub(crate) enum CompletionOutput<'a> {
     ScanOnly(&'a str),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_with_output(
     state: &Arc<AppState>,
     owner: &str,
@@ -441,8 +449,12 @@ pub(crate) fn enqueue_with_output(
     input: &str,
     output: CompletionOutput<'_>,
     model: &str,
+    live: &dyn Fn() -> bool,
 ) -> Value {
     let mut queue = state.memory_suggestions.queue();
+    if !live() {
+        return json!({"queued":false,"reason":"AUTH_REQUIRED"});
+    }
     let model = state.local_memory_model_for(model);
     if let Some(reason) = refusal(state, source, &model) {
         return attempt(
@@ -540,7 +552,13 @@ pub(crate) fn enqueue_with_output(
             )
         }
     };
-    let run = match store.queue_suggestion_run(owner, std::slice::from_ref(&episode), VERSION, evidence.coverage) {
+    let run = match store.queue_suggestion_run_guarded(
+        owner,
+        std::slice::from_ref(&episode),
+        VERSION,
+        evidence.coverage,
+        live,
+    ) {
         Ok(run) => run,
         Err(err) => {
             return attempt(
@@ -562,6 +580,10 @@ pub(crate) fn enqueue_with_output(
             Some(&episode),
             json!({"queued":false,"reason":"already_recorded","run_id":run.id}),
         );
+    }
+    if !live() {
+        let _ = store.fail_consolidation_run(owner, &run.id, "account_revoked");
+        return json!({"queued":false,"reason":"AUTH_REQUIRED"});
     }
     queue.jobs.push_back(Arc::new(Job {
         owner: owner.into(),

@@ -945,6 +945,25 @@ fn loop_error(code: &str, message: &str) -> ApiError {
     ApiError::bad_request(code, message)
 }
 
+type DeliveryCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub(crate) enum ChatTurn<'a> {
+    Http(DeliveryCheck),
+    Loop(LoopTurn<'a>),
+}
+
+fn withheld() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "AUTH_REQUIRED",
+        "the sign-in or account changed during this turn; the exchange was saved but the reply is withheld",
+    )
+}
+
+fn chat_error(error: ApiError) -> Value {
+    json!({"type":"error","status":error.status.as_u16(),"error":error.body(),"headers":error.headers})
+}
+
 pub async fn chat(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -956,21 +975,45 @@ pub async fn chat(
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|part| part.trim() == "text/event-stream"));
+    // Keep only a digest for the lifetime of the turn. A single logout or
+    // idle expiry does not change the account-wide revocation counter.
+    let live: DeliveryCheck = {
+        let auth = state.auth.clone();
+        let owner = super::auth::context_owner(user.clone());
+        let key = super::auth::session_cookie(&headers).map(|t| crate::common::authn::hash_token(&t));
+        Arc::new(move || {
+            auth.as_ref().is_none_or(|mgr| {
+                key.as_ref()
+                    .is_some_and(|key| mgr.session_permits(key, &owner, crate::common::authz::Capability::Chat))
+            })
+        })
+    };
     if !streaming {
-        return chat_inner(state, peer, user, req, None, None).await.into_response();
+        return chat_inner(state, peer, user, req, None, ChatTurn::Http(live))
+            .await
+            .into_response();
     }
     let (sender, receiver) = tokio::sync::mpsc::channel::<Value>(16);
+    let turn = ChatTurn::Http(live.clone());
+    let delivery_state = state.clone();
     let task = tokio::spawn(async move {
-        let result = chat_inner(state, peer, user, req, Some(&sender), None).await;
+        let result = chat_inner(state, peer, user, req, Some(&sender), turn).await;
         let event = match result {
             Ok(Json(data)) => json!({"type":"done","data":data}),
-            Err(error) => {
-                json!({"type":"error","status":error.status.as_u16(),"error":error.body(),"headers":error.headers})
-            }
+            Err(error) => chat_error(error),
         };
         let _ = sender.send(event).await;
     });
-    super::sse_from_channel(receiver, task)
+    super::map_sse_from_channel(receiver, task, move |event| {
+        if event["type"] == "error" || live() {
+            Some(event)
+        } else if event["type"] == "done" {
+            delivery_state.audit.log(json!({"event":"chat_reply_withheld","session_id":event["data"]["session_id"],"reason":"account_revoked"}));
+            Some(chat_error(withheld()))
+        } else {
+            None
+        }
+    })
 }
 
 /// A restricted chat policy (`ChatPolicy::LOCAL_ONLY`, today the
@@ -1073,9 +1116,23 @@ pub(crate) async fn chat_inner(
     user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     req: ChatRequest,
     output: Option<&tokio::sync::mpsc::Sender<Value>>,
-    loop_turn: Option<LoopTurn<'_>>,
+    turn: ChatTurn<'_>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user.clone());
+    let (loop_turn, authorized) = match turn {
+        ChatTurn::Http(live) => (None, live),
+        ChatTurn::Loop(turn) => {
+            let (auth, account, stamp) = (state.auth.clone(), user.clone(), turn.sign_ins);
+            let live: DeliveryCheck = Arc::new(move || {
+                auth.as_ref().is_none_or(|mgr| {
+                    account
+                        .as_ref()
+                        .is_some_and(|user| mgr.account_unchanged(&user.0, stamp))
+                })
+            });
+            (Some(turn), live)
+        }
+    };
     // What the account's sign-in revocation count is as this turn begins. A
     // server-run loop turn has no requesting sign-in: the loop read the count
     // with its authority check before the turn, so a role or password change
@@ -1290,22 +1347,20 @@ pub(crate) async fn chat_inner(
         }));
         ApiError::new(StatusCode::CONFLICT, "CHAT_BUSY", message).details(details)
     };
-    let account_live = || match (state.auth.as_ref(), user.as_ref()) {
-        (Some(auth), Some(user)) if !auth.account_unchanged(&user.0, sign_ins) => Err(
-            crate::common::errors::HarnessError::new(CHAT_ACCOUNT_CHANGED, "the account changed during this turn"),
-        ),
-        _ => Ok(()),
+    let account_live = || {
+        authorized().then_some(()).ok_or_else(|| {
+            crate::common::errors::HarnessError::new(CHAT_ACCOUNT_CHANGED, "the account changed during this turn")
+        })
     };
-    // Losing the account mid-turn is an account change, not a model-server
-    // failure or a cancel: same status and code as a turn whose account was
-    // revoked after the model answered, and nothing is stored.
+    // A role change can cancel the turn while inference is still running
+    // or after the exchange was handed to the writer. Do not claim a rollback.
     let account_changed = |web: bool| {
         state.audit.log(json!({"event":"chat_reply_withheld","owner_id":owner,
             "session_id":session.session_id,"reason":"account_changed","web":web}));
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             "AUTH_REQUIRED",
-            "the account was disabled, deleted, demoted or had its password reset during this turn; the reply is withheld and nothing was saved",
+            "the sign-in or account changed during this turn. The reply is withheld. Any saved exchange remains in the owner's history.",
         )
     };
     // An account change stops the owner's turn (`auth::stop_owner_work`).
@@ -2219,14 +2274,12 @@ pub(crate) async fn chat_inner(
     // write lands: `/session unpin` cannot run between them and be undone. The
     // audit lines describing the write are logged with it for the same reason.
     //
-    // The account is read again under the store lock, after every wait this
-    // turn made: one disabled or deleted meanwhile, or whose sign-ins were
-    // revoked by a role or password change, still gets its exchange stored,
-    // but no new pins, no reply and no memory staging.
+    // The exchange stays in its owner's history. Check pins under the write
+    // lock, then check memory and delivery separately after their own waits.
     let (gate, written) = {
         let state = state.clone();
         let owner = owner.clone();
-        let account = user.as_ref().map(|u| u.0.clone());
+        let owner_live = authorized.clone();
         let session_id = session.session_id.clone();
         // A server-run loop turn stores its short label, not the framing sent.
         let user_text = req.stored_message.clone().unwrap_or_else(|| req.message.clone());
@@ -2244,10 +2297,6 @@ pub(crate) async fn chat_inner(
         });
         super::structured_memory::off_worker(move || {
             let gate = gate;
-            let owner_live = || match (state.auth.as_ref(), account.as_ref()) {
-                (Some(manager), Some(account)) => manager.account_unchanged(account, sign_ins),
-                _ => true,
-            };
             let live_blobs = pin_request
                 .as_ref()
                 .map(|(_, known)| state.attachments.owned_blobs(&owner, known))
@@ -2284,7 +2333,7 @@ pub(crate) async fn chat_inner(
                     calibration,
                     &web_events,
                     pins,
-                    &owner_live,
+                    owner_live.as_ref(),
                 )
                 .map(|(updated, web_turn, owner_live)| {
                     if let Some(serial) = carried_diag {
@@ -2339,13 +2388,18 @@ pub(crate) async fn chat_inner(
         spend.landed().await;
     }
     let (updated, owner_live, historical_source_note) = written.map_err(|e| ApiError::from_err(StatusCode::BAD_GATEWAY, &e))?;
-    if !owner_live {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "AUTH_REQUIRED",
-            "the account was disabled or deleted, or its sign-ins were revoked by a role or password change, during this turn; the exchange was saved but the reply is withheld",
-        ));
-    }
+    // Account for the reply even on a late refusal. The outer error path
+    // adds summary tokens separately. The writer audited its own refusal.
+    let check_delivery = || {
+        if owner_live && authorized() {
+            return Ok(());
+        }
+        if owner_live {
+            state.audit.log(json!({"event":"chat_reply_withheld","session_id":session.session_id,"reason":"account_revoked"}));
+        }
+        Err(withheld().details(json!({"known_completion_tokens":reply.completion_tokens})))
+    };
+    check_delivery()?;
     let sensitivity = {
         let scanner = crate::common::injection::Scanner::core();
         if scanner.count_matches(&req.message) > 0 || scanner.count_matches(&reply.body_text) > 0 {
@@ -2359,11 +2413,15 @@ pub(crate) async fn chat_inner(
     } else {
         let (state, owner, model) = (state.clone(), owner.clone(), reply.model.clone());
         let (user_chars, assistant_chars) = (req.message.chars().count(), reply.body_text.chars().count());
+        let guard = authorized.clone();
         super::structured_memory::off_worker(move || {
-            super::structured_memory::stage_after_exchange(&state, &owner, &model, user_chars, assistant_chars, sensitivity)
+            super::structured_memory::stage_after_exchange_guarded(
+                &state, &owner, &model, user_chars, assistant_chars, sensitivity, guard.as_ref(),
+            )
         })
         .await
     };
+    check_delivery()?;
     // Intermediate loop turns repeat generated framing. Only the terminal reply
     // supplies completion evidence, paired with the human goal, never that framing.
     let memory_suggestion = if req.loop_turn && !reply_has_goal_done(&reply.body_text) {
@@ -2377,6 +2435,7 @@ pub(crate) async fn chat_inner(
         let input = if req.loop_turn { session.goal.clone() } else { req.message.clone() };
         let output = reply.body_text.clone();
         let used_facts = !recalled.injected.is_empty();
+        let guard = authorized.clone();
         super::structured_memory::off_worker(move || {
             use crate::server::structured_memory_suggest::{enqueue_with_output, CompletionOutput, Source};
             let reply = if used_facts {
@@ -2392,12 +2451,13 @@ pub(crate) async fn chat_inner(
                 &input,
                 reply,
                 &model,
+                guard.as_ref(),
             )
         })
         .await
     };
     let delivery = recalled.preview_json();
-    Ok(Json(json!({
+    let response = json!({
         "session_id": session.session_id,
         "reply": reply.body_text,
         "historical_source_note": historical_source_note,
@@ -2435,7 +2495,9 @@ pub(crate) async fn chat_inner(
             "injected": delivery["injected"],
             "dropped": delivery["dropped"],
         },
-    })))
+    });
+    check_delivery()?;
+    Ok(Json(response))
         } => result,
     };
     result.map_err(|mut error: ApiError| {
