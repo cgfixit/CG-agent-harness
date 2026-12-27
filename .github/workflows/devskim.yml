@@ -1,109 +1,124 @@
-name: DevSkim - Source security scan
-
-on:
-  push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
-  schedule:
-    - cron: "29 3 * * 3"
-  workflow_dispatch:
-
-permissions: {}
-
-concurrency:
-  group: devskim-${{ github.workflow }}-${{ github.ref }}
-  # Pull requests only. Do not cancel main, tags, schedules, or release calls.
-  # workflow_call keeps the caller event; if it does not, still refuse main and tags.
-  cancel-in-progress: ${{ (github.event_name == 'pull_request' || github.event_name == 'workflow_call') && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
-
-jobs:
-  # The scanner checks out the tree with a read-only token. The DevSkim
-  # job keeps that check name and is the one that publishes SARIF.
-  scan:
-    name: DevSkim scan
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run DevSkim scanner
-        uses: microsoft/DevSkim-Action@4b5047945a44163b94642a1cecc0d93a3f428cc6 # v1.0.16
-        with:
-          # DS162092 ("accessing localhost could indicate debug code") flags the
-          # product's own contract: the console, MCP gateway and local models are
-          # loopback-only by design. Code checks enforce that (bind and resolver
-          # assertions, LOOPBACK_HOSTS guards), not this text match.
-          exclude-rules: DS162092
-          # The default globs stay. The approved research-baseline corpus is
-          # frozen prose pinned by its SHA-256 (tests/research_baseline_corpus.rs),
-          # so it cannot take an inline suppression: any byte change re-opens
-          # the approval. DS117838's pattern (secret|license|key|pass).*[a-f0-9]{30,}
-          # matches the word "passage" followed by a public World Bank document
-          # ID (hex digits only), not a credential.
-          # #875's evidence-selection fixtures are skipped for the same reason
-          # (operator decision, 2026-12-15). sources.json records public
-          # SHA-256s of public pages, which DS173237 reads as tokens, and JSON
-          # takes no inline suppression. corpus.json is extracted text pinned
-          # by those hashes; its one http:// URL is RFC 8785's own reference
-          # list. Only these three files are skipped.
-          ignore-globs: "**/.git/**,**/bin/**,**/tests/fixtures/research-baseline/corpus.json,**/tests/fixtures/evidence-selection/sources.json,**/tests/fixtures/evidence-selection/corpus.json"
-
-      - name: Save DevSkim SARIF
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: devskim-sarif
-          path: devskim-results.sarif
-          if-no-files-found: error
-          retention-days: 1
-
-  lint:
-    name: DevSkim
-    needs: scan
-    # !cancelled(), not always(). cancelled() is true only when the workflow
-    # was canceled, not when timeout-minutes cancels the scan. A timed-out or
-    # skipped scan still starts this job, and the fail step exits 1 unless
-    # needs.scan.result is success. A concurrency cancel cancels the workflow,
-    # so !cancelled() is false and this job stays quiet. SARIF uploads only
-    # on success.
-    # https://docs.github.com/en/actions/reference/workflows-and-actions/expressions
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    steps:
-      - name: Fail unless the DevSkim scan succeeded
-        if: needs.scan.result != 'success'
-        env:
-          SCAN_RESULT: ${{ needs.scan.result }}
-        run: |
-          echo "DevSkim scan result was '${SCAN_RESULT}'. The DevSkim check fails unless that result is success." >&2
-          exit 1
-
-      - name: Download DevSkim SARIF
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: devskim-sarif
-          path: sarif
-
-      - name: Select DevSkim SARIF
-        id: sarif
-        run: |
-          set -euo pipefail
-          file=$(find sarif -name 'devskim-results.sarif' -type f -print -quit)
-          test -n "$file"
-          echo "sarif-file=$file" >> "$GITHUB_OUTPUT"
-
-      - name: Upload DevSkim scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
-        with:
-          sarif_file: ${{ steps.sarif.outputs.sarif-file }}
+diff --git a/.github/workflows/devskim.yml b/.github/workflows/devskim.yml
+index 54fc45d..895bfcd 100644
+--- a/.github/workflows/devskim.yml
++++ b/.github/workflows/devskim.yml
+@@ -22,10 +22,9 @@ jobs:
+   # job keeps that check name and is the one that publishes SARIF.
+   scan:
+     name: DevSkim scan
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 15
++    runs-on: ubuntu-24.04
++    timeout-minutes: 8
+     permissions:
+-      actions: read
+       contents: read
+     steps:
+       - name: Checkout code
+@@ -33,33 +32,76 @@ jobs:
+         with:
+           persist-credentials: false
+ 
++      # DevSkim follows symlinks, including ones that leave the checkout, and a
++      # pull request can add one. Nothing here needs them: a link's in-tree
++      # target is scanned at its own path.
++      - name: Remove symlinks from the scan tree
++        run: find . -path ./.git -prune -o -type l -print -exec rm -- {} +
++
++      # The CLI itself, pinned by version and SHA-256. microsoft/DevSkim-Action
++      # builds its image at run time and installs whatever CLI is newest on a
++      # floating SDK tag, so pinning the action did not pin the scanner.
++      # Dependabot does not see this pin: bump version and hash together.
++      - name: Install DevSkim CLI 1.0.103
++        working-directory: ${{ runner.temp }}
++        env:
++          DEVSKIM_VERSION: "1.0.103"
++          DEVSKIM_SHA256: ea8c70cca113563919909b64534b6d50f97af4b2941e1ea4bb434db7890a28af
++          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
++          DOTNET_NOLOGO: "1"
++        run: |
++          set -euo pipefail
++          nupkg="microsoft.cst.devskim.cli.${DEVSKIM_VERSION}.nupkg"
++          mkdir -p devskim-feed
++          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
++            -o "devskim-feed/${nupkg}" \
++            "https://api.nuget.org/v3-flatcontainer/microsoft.cst.devskim.cli/${DEVSKIM_VERSION}/${nupkg}"
++          echo "${DEVSKIM_SHA256}  devskim-feed/${nupkg}" | sha256sum --check --strict
++          # <clear/> leaves the verified file as the only package source.
++          printf '<configuration><packageSources><clear /><add key="verified" value="%s" /></packageSources></configuration>\n' \
++            "${PWD}/devskim-feed" > devskim-nuget.config
++          dotnet tool install Microsoft.CST.DevSkim.CLI --version "${DEVSKIM_VERSION}" \
++            --tool-path devskim-tool --configfile devskim-nuget.config
++
++      # Runs from runner.temp so the checkout cannot steer the .NET host.
++      #
++      # DS162092 ("accessing localhost could indicate debug code") flags the
++      # product's own contract: the console, MCP gateway and local models are
++      # loopback-only by design. Code checks enforce that (bind and resolver
++      # assertions, LOOPBACK_HOSTS guards), not this text match.
++      #
++      # --ignore-globs replaces the defaults, which include **/bin/**. That
++      # would silently skip src/bin/, and this job builds nothing.
++      # The approved research-baseline corpus is frozen prose pinned by its
++      # SHA-256 (tests/research_baseline_corpus.rs), so it cannot take an inline
++      # suppression: any byte change re-opens the approval. DS117838's pattern
++      # (secret|license|key|pass).*[a-f0-9]{30,} matches the word "passage"
++      # followed by a public World Bank document ID (hex digits only), not a
++      # credential. #875's evidence-selection fixtures are skipped for the same
++      # reason (operator decision, 2026-12-15). sources.json records public
++      # SHA-256s of public pages, which DS173237 reads as tokens, and JSON takes
++      # no inline suppression. corpus.json is extracted text pinned by those
++      # hashes; its one http:// URL is RFC 8785's own reference list. Only
++      # these three files are skipped.
+       - name: Run DevSkim scanner
+-        uses: microsoft/DevSkim-Action@4b5047945a44163b94642a1cecc0d93a3f428cc6 # v1.0.16
+-        with:
+-          # DS162092 ("accessing localhost could indicate debug code") flags the
+-          # product's own contract: the console, MCP gateway and local models are
+-          # loopback-only by design. Code checks enforce that (bind and resolver
+-          # assertions, LOOPBACK_HOSTS guards), not this text match.
+-          exclude-rules: DS162092
+-          # The default globs stay. The approved research-baseline corpus is
+-          # frozen prose pinned by its SHA-256 (tests/research_baseline_corpus.rs),
+-          # so it cannot take an inline suppression: any byte change re-opens
+-          # the approval. DS117838's pattern (secret|license|key|pass).*[a-f0-9]{30,}
+-          # matches the word "passage" followed by a public World Bank document
+-          # ID (hex digits only), not a credential.
+-          # #875's evidence-selection fixtures are skipped for the same reason
+-          # (operator decision, 2026-12-15). sources.json records public
+-          # SHA-256s of public pages, which DS173237 reads as tokens, and JSON
+-          # takes no inline suppression. corpus.json is extracted text pinned
+-          # by those hashes; its one http:// URL is RFC 8785's own reference
+-          # list. Only these three files are skipped.
+-          ignore-globs: "**/.git/**,**/bin/**,**/tests/fixtures/research-baseline/corpus.json,**/tests/fixtures/evidence-selection/sources.json,**/tests/fixtures/evidence-selection/corpus.json"
++        working-directory: ${{ runner.temp }}
++        env:
++          DOTNET_CLI_TELEMETRY_OPTOUT: "1"
++          IGNORE_GLOBS: >-
++            **/.git/**,**/tests/fixtures/research-baseline/corpus.json,**/tests/fixtures/evidence-selection/sources.json,**/tests/fixtures/evidence-selection/corpus.json
++        run: >
++          ./devskim-tool/devskim analyze
++          --source-code "$GITHUB_WORKSPACE"
++          --output-file "$RUNNER_TEMP/devskim-results.sarif"
++          --file-format sarif
++          --ignore-rule-ids DS162092
++          --ignore-globs "$IGNORE_GLOBS"
+ 
+       - name: Save DevSkim SARIF
+         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+         with:
+           name: devskim-sarif
+-          path: devskim-results.sarif
++          path: ${{ runner.temp }}/devskim-results.sarif
+           if-no-files-found: error
+           retention-days: 1
+ 
+@@ -75,7 +117,7 @@ jobs:
+     # https://docs.github.com/en/actions/reference/workflows-and-actions/expressions
+     if: ${{ !cancelled() }}
+     runs-on: ubuntu-latest
+-    timeout-minutes: 15
++    timeout-minutes: 5
+     permissions:
+       actions: read
+       contents: read
