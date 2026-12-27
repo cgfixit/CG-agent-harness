@@ -389,11 +389,7 @@ pub async fn carried_web_reads(
     if rows == 0 || session.web_sources.is_empty() {
         return None;
     }
-    let policy = web
-        .off_worker(|web, _| Ok(web.require_enabled(true).ok()))
-        .await
-        .ok()
-        .flatten();
+    let policy = web.require_enabled_off_worker(true).await.ok();
     carry_forward(&session.web_sources, &session.goal, rows, |url| {
         policy.as_ref().is_some_and(|p| p.authorize(url, None).is_ok())
     })

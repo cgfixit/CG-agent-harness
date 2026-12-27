@@ -552,6 +552,7 @@ pub async fn web_research_job(
         ));
     }
     crate::server::web_research::deliver_job(&state, &owner, &job_id)
+        .await
         .map(Json)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "WEB_JOB_NOT_FOUND", "no such research job"))
 }

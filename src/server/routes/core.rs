@@ -2223,7 +2223,7 @@ pub(crate) async fn chat_inner(
     // turn made: one disabled or deleted meanwhile, or whose sign-ins were
     // revoked by a role or password change, still gets its exchange stored,
     // but no new pins, no reply and no memory staging.
-    let write = {
+    let (gate, written) = {
         let state = state.clone();
         let owner = owner.clone();
         let account = user.as_ref().map(|u| u.0.clone());
@@ -2242,7 +2242,7 @@ pub(crate) async fn chat_inner(
             known.extend(req.attachment_ids.iter().cloned());
             (req.attachment_ids.clone(), known)
         });
-        move || {
+        super::structured_memory::off_worker(move || {
             let gate = gate;
             let owner_live = || match (state.auth.as_ref(), account.as_ref()) {
                 (Some(manager), Some(account)) => manager.account_unchanged(account, sign_ins),
@@ -2325,9 +2325,8 @@ pub(crate) async fn chat_inner(
                     (updated, owner_live, historical_source_note)
                 });
             (gate, written)
-        }
+        }).await
     };
-    let (gate, written) = super::structured_memory::off_worker(write).await;
     let _gate = gate;
     if let Some(spend) = spend {
         if let Err(failed) = spend.await {

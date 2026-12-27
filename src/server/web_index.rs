@@ -12,7 +12,7 @@ use tantivy::{doc, Index};
 use tokio::time::Instant;
 
 use super::web_policy::{canonical_url, error, valid_group, Policy};
-use super::web_search::{reserve_request, Page, ReserveHop, WebTool, MAX_CACHE_PAGES};
+use super::web_search::{reserve_request, Page, RedirectBudget, WebTool, MAX_CACHE_PAGES};
 use crate::common::audit::Audit;
 use crate::common::errors::Result;
 use crate::server::retrieval_ranking::{PreparedQuery, RankedCandidate, CANDIDATE_LIMIT};
@@ -309,19 +309,17 @@ impl WebTool {
         let mut files = self.cache_entries()?;
         files.retain(|(_, cached, _)| *cached != path);
         let mut size = files.iter().map(|(_, _, len)| len).sum::<usize>() + payload.len();
+        // The policy lock excludes rule edits, but the web switch can change
+        // during validation, the cache scan or eviction.
+        self.check_enabled()?;
         while !files.is_empty() && (files.len() >= self.limits.cache_pages || size > self.limits.cache_bytes) {
             let (_, old, len) = files.remove(0);
             std::fs::remove_file(old)?;
             size -= len;
         }
         std::fs::create_dir_all(self.cache_dir())?;
+        self.check_enabled()?;
         crate::common::atomic::write_atomic(&path, &payload, Some(0o600))
-    }
-
-    /// `policy` on the blocking pool: it reads, parses and hashes the policy
-    /// file, which an async fn must not do on its worker.
-    pub(super) async fn policy_off_worker(&self) -> Result<crate::server::web_policy::Policy> {
-        self.off_worker(|web, _| web.policy()).await
     }
 
     /// `cache_page` on the blocking pool: it takes the policy lock, scans the
@@ -625,7 +623,7 @@ impl WebTool {
         let read = async {
             match exact {
                 Some(scope) => {
-                    let gate: Option<&mut ReserveHop<'_>> = if scope.direct_fetch { Some(&mut reserve) } else { None };
+                    let gate = scope.direct_fetch.then_some(RedirectBudget::Batch(&mut reserve));
                     self.get_or_fallback(url, group, cached.as_ref(), scope.audit, Some(left), gate)
                         .await
                 }
@@ -689,7 +687,7 @@ impl WebTool {
         audit: &Audit,
         owner: &str,
     ) -> Result<Value> {
-        let policy = self.require_enabled(enabled)?;
+        let policy = self.require_enabled_off_worker(enabled).await?;
         if urls.is_empty() || urls.len() > super::web_policy::MAX_BATCH_URLS || group.is_some_and(|g| !valid_group(g)) {
             return Err(error("WEB_BAD_URL", "invalid batch or group"));
         }
@@ -798,7 +796,7 @@ impl WebTool {
     /// follows only links the policy permits. Same limits, pacing and gates as
     /// discovery; fetched pages land in the cache for /web pages and research.
     pub async fn crawl(&self, urls: &[String], group: Option<&str>, enabled: bool, audit: &Audit) -> Result<Value> {
-        let policy = self.require_enabled(enabled)?;
+        let policy = self.require_enabled_off_worker(enabled).await?;
         if urls.is_empty() || urls.len() > super::web_policy::MAX_BATCH_URLS || group.is_some_and(|g| !valid_group(g)) {
             return Err(error("WEB_BAD_URL", "invalid batch or group"));
         }
@@ -849,7 +847,7 @@ impl WebTool {
         if query.trim().is_empty() || query.chars().count() > 200 || group.is_some_and(|g| !valid_group(g)) {
             return Err(error("WEB_BAD_QUERY", "invalid query or source group"));
         }
-        let policy = self.require_enabled(enabled)?;
+        let policy = self.require_enabled_off_worker(enabled).await?;
         if group.is_some_and(|g| !policy.rules.iter().any(|r| r.group == g)) {
             return Err(error("WEB_GROUP_UNKNOWN", "source group does not exist"));
         }
@@ -969,6 +967,39 @@ mod tests {
             .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(age))
             .unwrap();
         path
+    }
+
+    #[test]
+    fn web_disable_during_store_validation_prevents_cache_selection_and_injection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut web = cache_tool(dir.path());
+        let page = web.read_page(&cache_doc(&web, "original", 1), None).unwrap();
+        web.store_last(&page, None, "owner", &|| true).unwrap();
+        let settings = Arc::new(std::sync::Mutex::new(crate::common::home::HarnessSettings::default()));
+        web.settings = Some(settings.clone());
+        web.test_policy_read = Some(|web| {
+            if web.mutation.try_lock().is_err() {
+                web.settings.as_ref().unwrap().lock().unwrap().web_enabled = false;
+            }
+        });
+        let mut new = page.clone();
+        new.url = "https://example.org/new".into();
+        let cache = web.cache_page(&new, None);
+        settings.lock().unwrap().web_enabled = true;
+        let select = web.store_last(&new, None, "second", &|| true);
+        settings.lock().unwrap().web_enabled = true;
+        let inject = web.inject(true, "owner");
+        web.test_policy_read = None;
+        settings.lock().unwrap().web_enabled = true;
+        let written = (
+            web.cache_path(&new.url).exists(),
+            web.status(true, "second").unwrap()["has_last"] == true,
+            !web.context_text(true, "owner").is_empty(),
+        );
+        assert_eq!(written, (false, false, false), "cache, selection and injected context");
+        assert_eq!(cache.unwrap_err().code, "WEB_DISABLED");
+        assert_eq!(select.unwrap_err().code, "WEB_DISABLED");
+        assert_eq!(inject.unwrap_err().code, "WEB_DISABLED");
     }
 
     /// Work that left its request's task asks `wanted` under the policy lock:

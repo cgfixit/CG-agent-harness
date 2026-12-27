@@ -1082,7 +1082,7 @@ impl WebTool {
         // Provider listings require web/account authority, not page-content permission.
         // Public Google is a page fetch and retains the original URL policy checks.
         let policy = if key.is_empty() {
-            Some(self.enabled_policy(enabled)?)
+            Some(self.enabled_policy_off_worker(enabled).await?)
         } else {
             None
         };
