@@ -531,6 +531,20 @@ pub fn stage_after_exchange(
     assistant_chars: usize,
     sensitivity: &str,
 ) -> Value {
+    stage_after_exchange_guarded(state, owner, model, user_chars, assistant_chars, sensitivity, &|| {
+        crate::server::structured_memory_auto::owner_active(state, owner)
+    })
+}
+
+pub(super) fn stage_after_exchange_guarded(
+    state: &AppState,
+    owner: &str,
+    model: &str,
+    user_chars: usize,
+    assistant_chars: usize,
+    sensitivity: &str,
+    live: &dyn Fn() -> bool,
+) -> Value {
     let gates = current_gates(state);
     if !capture_available(&state.cfg, state.structured_memory.is_some(), &gates) {
         return json!({"available": false, "staged": false});
@@ -538,7 +552,7 @@ pub fn stage_after_exchange(
     let Some(store) = state.structured_memory.as_ref() else {
         return json!({"available": false, "staged": false});
     };
-    match store.stage_episode(
+    match store.stage_episode_guarded(
         owner,
         EpisodeDraft {
             model_id: if model.is_empty() { "unknown" } else { model },
@@ -547,6 +561,7 @@ pub fn stage_after_exchange(
             assistant_chars,
             sensitivity,
         },
+        live,
     ) {
         Ok(episode) => {
             audit(
