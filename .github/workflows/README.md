@@ -7,21 +7,25 @@ Lint workflow edits with actionlint and zizmor. See [CI expectations](../../docs
 | File | Purpose and trigger |
 |---|---|
 | [`ci.yml`](ci.yml) | Every PR and release tests Linux and macOS through `required gate`; docs-only PRs skip narrower code jobs. Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). |
-| [`pr-template-check.yml`](pr-template-check.yml) | PR body and base branch checks; PR open/edit/sync/reopen/ready. |
-| [`docs-impact.yml`](docs-impact.yml) | Required `docs impact` checks owning guides against the candidate diff. |
+| [`pr-template-check.yml`](pr-template-check.yml) | Checks body and base on open/edit/sync/reopen/ready. |
+| [`docs-impact.yml`](docs-impact.yml) | Checks guides per PR and queued commit. |
 | [`docs-impact-repair.yml`](docs-impact-repair.yml) | Repair missing guide updates on same-repository maintainer PRs (`pull_request`, base-commit scripts). |
 | [`review-gate-request.yml`](review-gate-request.yml) | Unprivileged trigger for PRs (including forks and body edits), reviews and review comments. |
 | [`review-gate.yml`](review-gate.yml) | Trusted dispatcher; validates request-run identity or handles Codex summary comments, then calls the evaluator. |
 | [`review-gate-evaluate.yml`](review-gate-evaluate.yml) | Advisory check: unresolved threads, running or failed reviews on this head, and a PR body not edited since an operator's `@codex review` comment are neutral; evaluation errors fail. Re-run the dispatcher after resolving threads. |
 
-The [ruleset](../rulesets/main-protection.json) requires up-to-date squash PRs,
-`docs impact`, `required gate` and `check_otel`. Admins can bypass only through PRs. After merge, update `protect-main` and
-compare `gh api repos/{owner}/{repo}/rules/branches/main` with the file.
-Without bypass, verify failing and outdated PRs block and current passing PRs can merge.
+Signed, reproducible main merges preserve [Dependabot’s template exemption](../../scripts/verify-dependabot.py).
+Missing guide review warns only for bot-only Cargo lockfile updates preserving
+constraints and reviewed pins. Queues stay strict.
 
-Hosted [docs repair](docs-impact-repair.yml) uses `DOCS_SYNC_OPENAI_API_KEY` and
-`DOCS_SYNC_GITHUB_TOKEN` (repository Contents write). `DOCS_SYNC_MODEL` selects
-the model. The worker receives a bounded diff and guides and can commit to the exact head. Forks use the [author check](../../scripts/docs-impact.py). Trailers bind guide decisions to the diff.
+The [importable ruleset](../rulesets/main-protection.json) requires current squash PRs,
+`docs impact`, `required gate` and `check_otel`. Admin bypass requires a PR.
+After merge, update `protect-main`, compare `gh api repos/{owner}/{repo}/rules/branches/main`
+and verify only green, current PRs merge without bypass.
+
+[Docs repair](docs-impact-repair.yml) uses `DOCS_SYNC_OPENAI_API_KEY`, `DOCS_SYNC_MODEL`
+and `DOCS_SYNC_GITHUB_TOKEN` (Contents write). It reviews bounded diffs and guides
+and can commit to that head. Forks use [author checks](../../scripts/docs-impact.py). Trailers bind to diffs.
 
 ## Packages and releases
 

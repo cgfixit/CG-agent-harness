@@ -4,6 +4,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -223,10 +224,19 @@ def main():
         steps = [(base, git("write-tree").decode().strip())]
     else:
         steps = review_steps(base, head, args.each_commit)
+    # The base verifier attests only to this exact PR range. Local checks,
+    # the repair plan and each squash in the merge queue stay strict.
+    advisory = (args.head and not args.each_commit and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+                and os.environ.get("VERIFIED_DEPENDABOT_LOCKS") == f"{args.base}..{args.head}")
     failed = False
     for step_base, step_head in steps:
         pending, fingerprints = review_plan(step_base, step_head, history_head=head if args.staged else None)
         for guide, paths in pending.items():
+            if advisory and guide in ("docs/DEPENDENCIES.md", "docs/DESKTOP.md") and set(paths) <= {
+                "Cargo.lock", "desktop/Cargo.lock"
+            }:
+                print(f"::warning file={guide}::Guide review pending for verified Dependabot lockfile update {paths}.")
+                continue
             failed = True
             where = f" in {step_head[:12]}" if args.each_commit else ""
             print(f"{guide} needs review for {json.dumps(paths)}{where}.")

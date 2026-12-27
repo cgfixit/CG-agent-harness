@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the docs check and trusted repair with disposable Git history."""
 import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parent
 IMPACT = runpy.run_path(str(SCRIPTS / "docs-impact.py"))
+VERIFIER = runpy.run_path(str(SCRIPTS / "verify-dependabot.py"))
 REPAIR = runpy.run_path(str(SCRIPTS / "repair-docs-impact.py"))
 COMPUTER = "src/common/computer.rs"
 WEB = "src/server/web_provider.rs"
@@ -63,6 +65,132 @@ class DocsImpact(unittest.TestCase):
     def check(self, *args):
         return subprocess.run([sys.executable, str(SCRIPTS / "docs-impact.py"), "--base", self.base, *args],
                               text=True, capture_output=True)
+
+    def dependabot_proof(self, commits, *, locks_only=False, **overrides):
+        """Run the workflow verifier against real Git objects and fixture GitHub records."""
+        head = self.git("rev-parse", "HEAD")
+        pr = {
+            "number": 1374,
+            "user": {"id": 49699333, "login": "dependabot[bot]", "type": "Bot"},
+            "base": {"sha": self.base, "ref": "main", "repo": {"id": 1}},
+            "head": {"sha": head, "ref": "dependabot/cargo/fixture", "repo": {"id": 1}},
+            **overrides,
+        }
+        event = {"repository": {"id": 1, "full_name": REPO}, "pull_request": pr}
+        records = [{"sha": sha, "author": {"id": author}, "commit": {"verification": {"verified": signed}}}
+                   for sha, author, signed in commits or []]
+        fetch = Mock(return_value=records) if commits is not None else Mock(side_effect=OSError("API unavailable"))
+        main = VERIFIER["main"]
+        self.write(".git/event.json", json.dumps(event))
+        self.write(".git/output", "")
+        env = dict(GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=".git/event.json", GITHUB_OUTPUT=".git/output")
+        with patch.dict(os.environ, env), patch.dict(main.__globals__, pr_commits=fetch), \
+                patch.object(sys, "argv", ["verify"] + (["--locks-only"] if locks_only else [])), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            main()
+        output = Path(".git/output").read_text()
+        if output:
+            self.assertEqual(output, f"verified_range={self.base}..{head}\n")
+        return bool(output)
+
+    def test_dependabot_template_accepts_only_reproducible_signed_main_merges(self):
+        self.git("switch", "-qc", "update")
+        self.write("Cargo.lock", "bot change")
+        bot = self.commit("update")
+        records = [(bot, 49699333, True)]
+        self.assertTrue(self.dependabot_proof(records))
+        for i in range(2):
+            self.git("switch", "-q", "main")
+            self.write("other", str(i))
+            self.base = self.commit("main change")
+            self.git("switch", "-q", "update")
+            self.git("merge", "-q", "--no-edit", "main")
+            records.append((self.git("rev-parse", "HEAD"), 7, True))
+            self.assertTrue(self.dependabot_proof(records))
+        self.assertFalse(self.dependabot_proof(records, locks_only=True))
+        self.assertFalse(self.dependabot_proof(records[:-1]))
+        self.assertFalse(self.dependabot_proof([*records[:-1], (records[-1][0], 7, False)]))
+        main = self.base
+        self.base = self.git("rev-parse", "main^")
+        self.assertFalse(self.dependabot_proof(records))
+        self.base = main
+        self.write("Cargo.lock", "maintainer edit inside the merge")
+        self.git("commit", "-qam", "sync", "--amend")
+        records[-1] = (self.git("rev-parse", "HEAD"), 7, True)
+        self.assertFalse(self.dependabot_proof(records))
+
+    def test_dependabot_proof_requires_the_bot_repository_branch_signatures_and_both_rename_paths(self):
+        self.write(".github/workflows/ci.yml", "fixture")
+        bot = self.commit("bump")
+        records = [(bot, 49699333, True)]
+        self.assertTrue(self.dependabot_proof(records))
+        self.assertFalse(self.dependabot_proof(records, user={"id": 1, "login": "dependabot[bot]", "type": "Bot"}))
+        for ref, repo in (("update", 1), ("dependabot/update", 2)):
+            self.assertFalse(self.dependabot_proof(records, head={"sha": bot, "ref": ref, "repo": {"id": repo}}))
+        for wrong in (None, [], [(bot, 7, True)], [(bot, 49699333, False)], [(self.base, 49699333, True)]):
+            self.assertFalse(self.dependabot_proof(wrong))
+        self.write(".github/workflows/ci.yml", "additional edits")
+        edit = self.commit("maintainer edit")
+        self.assertFalse(self.dependabot_proof([*records, (edit, 7, True)]))
+        self.git("mv", WEB, "Cargo.lock")
+        rename = self.commit("rename into scope")
+        self.assertFalse(self.dependabot_proof([(sha, 49699333, True) for sha in (bot, edit, rename)]))
+
+    def test_dependabot_docs_warns_only_on_verified_lock_updates_without_constraint_changes(self):
+        self.write(VERIFIER["INVENTORY"], 'DENIED_TELEMETRY_CRATE_PATTERNS: tuple = ("^opentelemetry",)\n'
+                   'LAST_VERIFIED_CRATE_PINS: dict = {"rustls": "1.0.0"}\n'
+                   'DESKTOP_VERIFIED_CRATE_PINS: dict = {"tauri": "1.0.0"}\n')
+        for guide in ("docs/DEPENDENCIES.md", "docs/DESKTOP.md"):
+            self.write(guide, "# Guide\n")
+
+        def lock(*crates):
+            return "version = 4\n" + "".join(
+                f'[[package]]\nname = "{name}"\nversion = "1.0.0"\nchecksum = "{"a" * 64}"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n' for name in crates)
+
+        root = lock("rustls", "chrono", "rcgen")
+        desktop = lock("tauri", "rcgen")
+        self.write("Cargo.lock", root)
+        self.write("desktop/Cargo.lock", desktop)
+        self.base = self.commit("locks and inventory")
+        for path, text in (("Cargo.lock", root), ("desktop/Cargo.lock", desktop)):
+            self.write(path, text.replace('name = "rcgen"\nversion = "1.0.0"', 'name = "rcgen"\nversion = "1.0.1"'))
+        head = self.commit("update")
+        records = [(head, 49699333, True)]
+        self.assertTrue(self.dependabot_proof(records, locks_only=True))
+        self.assertEqual(self.check("--head", head).returncode, 1)
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request",
+                        VERIFIED_DEPENDABOT_LOCKS=f"{self.base}..{head}"):
+            result = self.check("--head", head)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("::warning file="), 2)
+            self.assertEqual(self.check("--head", head, "--each-commit").returncode, 1)
+            self.assertEqual(self.check("--staged").returncode, 1)
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="merge_group"):
+                self.assertEqual(self.check("--head", head).returncode, 1)
+            self.assertEqual(self.check("--head", self.commit("different head")).returncode, 1)
+
+        for path, text in (("Cargo.lock", root.replace("1.0.0", "1.0.1", 1)),
+                           ("desktop/Cargo.lock", desktop.replace("tauri", "removed")),
+                           ("Cargo.lock", root.replace("chrono", "removed")),
+                           ("Cargo.lock", root.replace("rcgen", "opentelemetry-sdk")),
+                           ("Cargo.lock", root.replace("rcgen", "unic-retired")),
+                           ("Cargo.lock", root.replace("registry+", "git+")),
+                           ("Cargo.lock", "not toml"), ("Cargo.toml", "manifest")):
+            with self.subTest(path=path, text=text[:30]):
+                self.git("switch", "-q", "--detach", head)
+                self.write(path, text)
+                change = self.commit("outside the exception")
+                self.assertFalse(self.dependabot_proof([*records, (change, 49699333, True)], locks_only=True))
+
+        self.git("switch", "-qc", "base", self.base)
+        self.write("other", "main change")
+        self.base = self.commit("sync target")
+        self.git("switch", "-q", "--detach", head)
+        self.git("merge", "-q", "--no-edit", "base")
+        records.append((self.git("rev-parse", "HEAD"), 7, True))
+        self.assertTrue(self.dependabot_proof(records))
+        self.assertFalse(self.dependabot_proof(records, locks_only=True))
 
     def test_staged_source_needs_guide_and_unstaged_guide_cannot_satisfy_it(self):
         self.assertEqual(self.check().returncode, 0)
