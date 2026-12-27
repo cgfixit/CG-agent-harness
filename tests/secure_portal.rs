@@ -1482,6 +1482,23 @@ async fn approving_a_held_request_rechecks_policy_and_expiry_after_the_wait() {
     // the account can sign in again. It must also retire the held job.
     auth.set_role("orders", "admin").unwrap();
     let current = login(&server, "orders", &password).await;
+    let refused = request(
+        &server,
+        &current,
+        Method::POST,
+        "/api/auth/password",
+        json!({"current_password": password, "password": "short"}),
+    )
+    .await;
+    assert_eq!(refused.status(), 422);
+    assert_eq!(refused.json::<Value>().await.unwrap()["detail"]["code"], "AUTH_POLICY");
+    assert_eq!(
+        server.state.browser_jobs.pending(&owner, &job_id).unwrap()["request"],
+        4
+    );
+    assert!(!token.is_cancelled());
+    assert!(sent().is_empty());
+
     let reply = request(
         &server,
         &current,
