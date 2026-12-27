@@ -1,4 +1,4 @@
-//! Permission-checked content reads. Every network/evidence path reloads URL policy.
+//! Permission-checked content reads.  Every network/evidence path reloads URL policy.
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::Read;
