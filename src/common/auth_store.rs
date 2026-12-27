@@ -668,6 +668,19 @@ impl AuthManager {
             && revocations.is_none_or(|seen| db.revocations.get(&canonical).copied().unwrap_or(0) == seen)
     }
 
+    /// A late delivery must not extend the idle timeout or wait for the
+    /// account writer while holding a different store's lock.
+    pub(crate) fn session_permits(&self, key: &str, owner: &str, capability: authz::Capability) -> bool {
+        let db = self.snapshot();
+        let Some(seen) = self.judge_session(&db, key, self.now()) else {
+            return false;
+        };
+        !seen.expired
+            && db.users.get(&seen.username).is_some_and(|row| {
+                row.user_id == owner && Self::summary(&seen.username, row).lapse(capability).is_none()
+            })
+    }
+
     /// Why the account `user_id` may no longer use `capability`, read live from
     /// the last committed state, or `None` when it still may. Recheck with this
     /// after any wait and before a send or stored delivery; the callers own the
@@ -1480,6 +1493,25 @@ mod tests {
         let cfg = AppConfig::from_str(&yaml, Path::new("config.yaml")).unwrap();
         let auth = AuthManager::open(&dir.path().join("auth.db"), &cfg).unwrap();
         (dir, auth)
+    }
+
+    #[test]
+    fn late_chat_checks_the_original_owner_without_sliding_the_idle_window() {
+        let (_dir, mut auth) = store_with_cap(3);
+        let password = crate::common::random_hex(24);
+        auth.create_user("alice", &password, "operator").unwrap();
+        let owner = auth.get_user("alice").unwrap().user_id;
+        let token = auth.login("alice", &password).unwrap().session_id;
+        let key = authn::hash_token(&token);
+        let created = auth.snapshot().sessions[&key].last_seen_ts;
+        let (idle, _) = auth.session_limits(false);
+        let cap = authz::Capability::Chat;
+        auth.set_clock(Box::new(move || created + idle - 1.0));
+        assert!(auth.session_permits(&key, &owner, cap));
+        assert!(!auth.session_permits(&key, "other", cap));
+        assert_eq!(auth.snapshot().sessions[&key].last_seen_ts, created);
+        auth.set_clock(Box::new(move || created + idle));
+        assert!(!auth.session_permits(&key, &owner, cap));
     }
 
     /// The session past an account's cap ends that account's least recently

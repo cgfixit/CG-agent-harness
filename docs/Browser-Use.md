@@ -9,9 +9,9 @@ restart-only). One task holds the shared model gate; `/browse cancel` stops
 it. A bare first site implies HTTPS (file-like: submit twice); further
 grants are explicit URLs.
 
-The shim launches `cgagentharness browser run`, which starts the
+The shim starts the
 [sidecar](../browser/sidecar.mjs) with Playwright 1.66.0, installed Chrome
-and a temporary profile. A clone needs
+and a temporary profile. For clones, run
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`.
 The app writes its compiled-in sidecar to `<home>/browser` beside
 `browser prepare`'s Playwright, refusing a bundled sidecar, manifest or
@@ -44,10 +44,11 @@ a script costs each action a bounded wait. Tasks run as detached jobs.
   mid-action request, or a form within 5s of click or Enter; finish awaits
   both and in-flight writes. `POST /api/browser/jobs/{job_id}/approve` needs
   request ID, body SHA-256, confirmation and reason, and binds method, URL
-  and body under current policy. Waiting ends at `browser.takeover.wait_sec`
+  and body under current policy. Approval rechecks the sign-in after
+  policy reads. Account changes cancel held jobs. Waiting ends at `browser.takeover.wait_sec`
   (one per action), the deadline or a held `navigate`. A request Chrome
   cancels while waiting is refused and stays held. Other holds get no prompt.
-  Reopening the session reshows it; a restart resumes nothing.
+  Restart ends all jobs.
 - A killed task's temporary profile lasts until the next task or start.
   Workers and documents over 16 MiB are blocked. WebRTC uses proxied TCP.
   No screenshots. Alerts are reported and dismissed. `/goal`
@@ -63,6 +64,4 @@ Tests: [source](../src/common/browser_host.rs), [fixtures](../.github/workflows/
 
 ## Roadmap: computer use
 
-Native app automation is a [scaffold](../src/common/computer.rs):
-`computer.enabled` ships false and has no caller. Browser grants confer no Accessibility, screen capture or
-desktop input authority.
+`computer.enabled` ships false. Browser grants confer no native input or capture authority.

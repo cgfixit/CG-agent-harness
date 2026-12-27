@@ -60,7 +60,11 @@ fn manager(state: &AppState) -> ApiResult<&AuthManager> {
 }
 
 fn cookie_value(req: &Request<Body>) -> Option<String> {
-    let raw = req.headers().get(header::COOKIE)?.to_str().ok()?;
+    session_cookie(req.headers())
+}
+
+pub(super) fn session_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
     for part in raw.split(';') {
         // A segment with no `=` is skipped, not fatal. `?` here would return
         // from the whole function, so one nameless cookie ahead of ours -- a
@@ -538,7 +542,7 @@ fn disable_machine_keys(state: &AppState, owner: &str) -> ApiResult<()> {
 /// chat turn is stopped (every caller's change revokes the sign-in the turn
 /// runs under, so its reply would be withheld anyway), its running coding jobs
 /// are aborted (child and gates dropped) and, when asked, its research run is
-/// cancelled. Audited only when something stopped.
+/// cancelled. Browser work stops on every account change. Audited only when something stopped.
 fn stop_owner_work(state: &AppState, owner: &str, coding: bool, research: bool) {
     // Err means another account holds the lease: nothing of ours runs.
     let chat = state
@@ -546,14 +550,16 @@ fn stop_owner_work(state: &AppState, owner: &str, coding: bool, research: bool) 
         .cancel_with(owner, || state.abort_chat())
         .unwrap_or(false);
     let jobs = if coding { state.jobs.cancel_owner(owner) } else { 0 };
+    let browser = state.browser_jobs.cancel_owner(owner);
     let research = research && state.web_snapshot().research.cancel(owner).unwrap_or(false);
-    if chat || jobs > 0 || research {
+    if chat || jobs > 0 || browser > 0 || research {
         // Counted: the work is already stopped. Failing here would not restart it.
         state.audit.log(json!({
             "event": "account.work_stopped",
             "owner": owner,
             "chat": chat,
             "coding_jobs": jobs,
+            "browser_jobs": browser,
             "research": research,
         }));
     }
