@@ -432,6 +432,10 @@ async fn auto_tune_measures_the_selection_and_tightens_its_chat_limits() {
     assert_eq!(request["model"], "humanizer:q8");
     assert_eq!(request["max_tokens"], 2048, "{request}");
     assert!(request.get("tools").is_none(), "{request}");
+    // The preview shows the prompt that turn sent, with no web tools in it.
+    let sent = request["messages"][0]["content"].as_str().unwrap();
+    let (_, preview) = s.post_json("/api/prompt/preview", json!({})).await;
+    assert_eq!(preview["prompt"], sent, "{preview}");
     let (_, status) = s.get_json("/api/status").await;
     assert_eq!(status["chat_tools_available"], false, "{status}");
 }

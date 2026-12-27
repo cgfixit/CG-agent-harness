@@ -296,3 +296,30 @@ async fn local_upstream_http_error_does_not_invent_spend() {
     assert!(!s.home.join("logs/spend.jsonl").exists());
     task.abort();
 }
+
+/// Another process may hold the ledger's lease. A failed turn waits for it on
+/// the blocking pool, as a finished one does: here the async thread stays free,
+/// so this test can release the lease and the row is still written.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_turns_spend_row_waits_off_the_async_thread() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default().with("logging.audit_lease_wait_ms", "2000"),
+    )
+    .await;
+    model.set_reply(ok_reply("", 4, 1));
+    std::fs::create_dir_all(s.home.join("logs")).unwrap();
+    let lock = s.home.join("logs/spend.jsonl.lock");
+    let lease = cgagentharness::common::file_lease::FileLease::acquire(&lock, true).unwrap();
+    let release = async {
+        eventually("the model call", || !model.requests.lock().unwrap().is_empty()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        drop(lease);
+    };
+    let ((status, reply), ()) = tokio::join!(s.post_json("/api/chat", json!({"message":"empty"})), release);
+    assert_eq!(status, 502, "{reply}");
+    let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).expect("the row is on disk");
+    assert_eq!(ledger.matches("failed_after_billing").count(), 1);
+}

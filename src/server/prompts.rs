@@ -220,18 +220,38 @@ pub struct TextLoad {
     pub text: String,
 }
 
-pub fn load_text(root: &Path, relative: &Path, enabled: bool, max_chars: usize) -> TextLoad {
+/// Read one persona, skill or style file under `root`, up to 256 KiB.
+///
+/// Only a regular file is read: a FIFO or device would block the read, and
+/// `/api/status` loads the persona and probes every built-in style name. The
+/// open never blocks, and the check is made on the handle it returned, so a
+/// path swapped between a lookup and the open cannot slip a special file in.
+/// The capability confines reads, including symlinks, to `root`; with
+/// `follow_link` false a final symlink is refused too.
+pub(super) fn read_home_text(root: &Path, relative: &Path, follow_link: bool) -> std::io::Result<String> {
     use std::io::Read;
-    // The capability confines reads, including symlinks, to the operator's home.
-    let read = (|| {
-        let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-        let mut text = String::new();
-        dir.open(relative)?.take(256 * 1024 + 1).read_to_string(&mut text)?;
-        if text.len() > 256 * 1024 {
-            return Err(std::io::Error::other("text exceeds input bound"));
-        }
-        Ok::<_, std::io::Error>(text)
-    })();
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | if follow_link { 0 } else { libc::O_NOFOLLOW });
+    }
+    let file = dir.open_with(relative, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let mut text = String::new();
+    file.take(256 * 1024 + 1).read_to_string(&mut text)?;
+    if text.len() > 256 * 1024 {
+        return Err(std::io::Error::other("text exceeds input bound"));
+    }
+    Ok(text)
+}
+
+pub fn load_text(root: &Path, relative: &Path, enabled: bool, max_chars: usize) -> TextLoad {
+    let read = read_home_text(root, relative, true);
     let present = !matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     let (text, reason) = match read {
         Ok(t) if t.trim().is_empty() => (String::new(), Some("empty")),
@@ -631,9 +651,9 @@ fn compose(inputs: &PromptInputs<'_>, split: bool, files: PromptFiles) -> (Compo
 #[cfg(test)]
 mod tests {
     use super::{
-        assemble_memory_sections, compose_system_prompt, effective_soul_max_chars, MemoryBudget, PromptInputs,
-        DIAG_CLOSE, DIAG_OPEN, MAX_MEMORY_CHARS, MAX_WEB_CHARS, SELF_MANUAL_CLOSE, SELF_MANUAL_OPEN, WEB_CLOSE,
-        WEB_OPEN, WEB_READS_OPEN,
+        assemble_memory_sections, compose_system_prompt, effective_soul_max_chars, load_skill, load_text, MemoryBudget,
+        PromptInputs, DIAG_CLOSE, DIAG_OPEN, MAX_MEMORY_CHARS, MAX_WEB_CHARS, SELF_MANUAL_CLOSE, SELF_MANUAL_OPEN,
+        WEB_CLOSE, WEB_OPEN, WEB_READS_OPEN,
     };
     use std::path::Path;
 
@@ -934,6 +954,32 @@ mod tests {
         assert!(!prompt.contains("you MAY call"));
         assert!(prompt.contains("Do not claim a web result"));
         assert!(!prompt.contains("## Attached files"));
+    }
+
+    /// `/api/status` loads the persona and `/api/skills` every skill: one FIFO
+    /// under the home must not hang them.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_persona_or_skill_is_refused_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let skills = home.join("skills");
+        std::fs::create_dir_all(skills.join("piped")).unwrap();
+        for path in [home.join("soul.md"), skills.join("piped/SKILL.md")] {
+            let fifo = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        }
+        let soul = load_text(home, Path::new("soul.md"), true, 8000);
+        assert_eq!((soul.present, soul.loaded), (true, false));
+        assert_eq!(soul.unavailable_reason, Some("unreadable"));
+        let skill = load_skill(&skills, "piped", 8000);
+        assert!(!skill.loaded);
+        assert_eq!(skill.unavailable_reason, Some("unreadable"));
+        // A persona linked to another file in the home still loads.
+        std::fs::remove_file(home.join("soul.md")).unwrap();
+        std::fs::write(home.join("persona.md"), "LINKED persona\n").unwrap();
+        std::os::unix::fs::symlink("persona.md", home.join("soul.md")).unwrap();
+        assert_eq!(load_text(home, Path::new("soul.md"), true, 8000).text, "LINKED persona");
     }
 
     #[test]
