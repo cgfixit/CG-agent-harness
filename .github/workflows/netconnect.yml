@@ -116,9 +116,9 @@ jobs:
           toolchain: "1.89"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restores ci.yml's test build; only that job saves dev-* (a narrower
-          # save here would win the immutable key and starve the test job).
-          shared-key: dev-${{ runner.os }}
+          # Restores ci.yml's browser-guards build, the plain `cargo build` one;
+          # dev-* made it recompile 119 crates. Only that job saves the key.
+          shared-key: browser-guards-${{ runner.os }}
           save-if: false
       - name: Install Linux credential-store build dependencies
         run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev

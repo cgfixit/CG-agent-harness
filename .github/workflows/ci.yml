@@ -116,7 +116,10 @@ jobs:
           toolchain: "1.89"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # test-support changes the build, so it keeps its own cache.
+          # The one writer of the plain-build cache (`cargo build`, no test
+          # targets). `--all-targets` builds the dependencies differently, so
+          # the bakeoff job and netconnect.yml's syscall-proof restore this
+          # key, not dev-*. test-support only rebuilds this crate.
           shared-key: browser-guards-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
@@ -408,8 +411,9 @@ jobs:
           toolchain: "1.89"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Restores the test job's Linux build; only that job saves dev-Linux.
-          shared-key: dev-${{ runner.os }}
+          # A plain `cargo build`, so it restores the browser-guards build:
+          # dev-* made it recompile 119 crates. Only that job saves the key.
+          shared-key: browser-guards-${{ runner.os }}
           save-if: false
       - name: Install Linux credential-store build dependencies
         run: scripts/ci-apt-install.sh pkg-config libdbus-1-dev
