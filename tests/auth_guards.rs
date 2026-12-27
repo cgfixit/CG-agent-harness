@@ -857,14 +857,16 @@ async fn an_admin_write_whose_account_changes_mid_body_is_refused() {
     assert_eq!(status, 200, "control: {}", text.lines().next().unwrap_or(""));
     assert_eq!(changes(&s), 1);
 
-    for change in ["disabled", "demoted"] {
+    for change in ["disabled", "demoted", "replaced"] {
         let cookie = login(&s).await;
-        let (status, text) = post_in_two_halves(&s, &cookie, "/api/web/mode", &body, || {
-            if change == "disabled" {
-                mgr.disable_user("boss").unwrap();
-            } else {
-                mgr.set_role("boss", "operator").unwrap();
+        let (status, text) = post_in_two_halves(&s, &cookie, "/api/web/mode", &body, || match change {
+            "disabled" => mgr.disable_user("boss").unwrap(),
+            "demoted" => mgr.set_role("boss", "operator").unwrap(),
+            "replaced" => {
+                mgr.delete_user("boss").unwrap();
+                mgr.create_user("boss", &password, "admin").unwrap();
             }
+            _ => unreachable!(),
         })
         .await;
         assert!(

@@ -8,7 +8,9 @@ theirs ([installation](INSTALL.md),
 
 The private `<home>/setup-code` bootstraps `admin`, to be replaced by a
 12+ character password. Bootstrap sessions allow only identity, password
-change, logout. Administrators manage accounts in **USERS**. Password
+change, logout. Administrators manage accounts in **USERS**. Session validation
+binds the role and account ID together. Reusing a name never transfers sessions.
+Password
 reset, role change, disablement and deletion revoke sessions and stop the
 account's running chat turn (401 `AUTH_REQUIRED`); a cloud turn rechecks
 account and consent before counting tokens and again before generating. The last
