@@ -108,6 +108,14 @@ use web_search::WebTool;
 pub const HOST_ENV: &str = "CGAGENTHARNESS_HARNESS_HOST";
 pub const PORT_ENV: &str = "CGAGENTHARNESS_HARNESS_PORT";
 
+// Deletion sweeps retain disabled accounts and the explicit local owner.
+// Each store calls this after it has excluded concurrent upload commits.
+fn storage_owners(manager: &AuthManager) -> BTreeSet<String> {
+    let mut owners: BTreeSet<_> = manager.list_users().into_iter().map(|user| user.user_id).collect();
+    owners.insert("local".into());
+    owners
+}
+
 fn validate_reply_budget(path: &str, value: u64, backend: &crate::llm::backend::ResolvedLocalBackend) -> Result<u64> {
     let maximum = compaction::MAX_REPLY_TOKENS / compaction::reply_reservation(backend, 1);
     if !(1..=maximum).contains(&value) {
@@ -412,8 +420,8 @@ pub async fn build_app_with_sources(
         // Finish any account-deletion cleanup that failed part-way in an
         // earlier run: attachment rows, uploaded notes and session pins still
         // naming a deleted user are removed here.
-        let live: BTreeSet<String> = mgr.list_users().into_iter().map(|u| u.user_id).collect();
-        match attachments.sweep_dead_owners(&|owner| owner == "local" || live.contains(owner)) {
+        let owners = || storage_owners(mgr);
+        match attachments.sweep_deleted_accounts(&owners) {
             Ok(0) => {}
             Ok(n) => {
                 audit.log(serde_json::json!({"event": "chat_attachments_swept", "removed": n}));
@@ -426,11 +434,7 @@ pub async fn build_app_with_sources(
                 }));
             }
         }
-        match notes_corpus.sweep_dead_owners(&|| {
-            let mut owners: BTreeSet<String> = mgr.list_users().into_iter().map(|u| u.user_id).collect();
-            owners.insert("local".into());
-            owners
-        }) {
+        match notes_corpus.sweep_dead_owners(&owners) {
             Ok(0) => {}
             Ok(n) => {
                 audit.log(serde_json::json!({"event": "notes_corpus_swept", "removed": n}));
@@ -443,7 +447,8 @@ pub async fn build_app_with_sources(
                 }));
             }
         }
-        match store.drop_attachment_pins_unless(|owner| owner == "local" || live.contains(owner)) {
+        let live = owners();
+        match store.drop_attachment_pins_unless(|owner| live.contains(owner)) {
             Ok(0) => {}
             Ok(n) => {
                 audit.log(serde_json::json!({"event": "chat_attachment_pins_swept", "removed": n}));

@@ -115,11 +115,10 @@ pub(crate) fn actor(state: &AppState, req: &Request<Body>) -> ApiResult<UserSumm
     let mgr = manager(state)?;
     let token = cookie_value(req).unwrap_or_default();
     let unauthorized = || ApiError::new(StatusCode::UNAUTHORIZED, "AUTH_REQUIRED", "authentication required");
-    let info = mgr.validate_session(&token).ok_or_else(unauthorized)?;
-    mgr.get_user(&info.username).ok_or_else(unauthorized)
+    mgr.validated_account(&token).ok_or_else(unauthorized)
 }
 
-/// The gate's session lookup, on the blocking pool. `validate_session` slides
+/// The gate's session lookup, on the blocking pool. `validated_account` slides
 /// the idle window with a SQLite write, waiting for any write in flight
 /// first; neither may stall an async worker. The future borrows nothing from
 /// the request, so the gate stays `Send`.
@@ -141,12 +140,9 @@ pub(crate) fn session_account(
         if token.is_empty() {
             return Err(unauthorized());
         }
-        super::structured_memory::off_worker(move || {
-            mgr.validate_session(&token)
-                .and_then(|info| mgr.get_user(&info.username))
-        })
-        .await
-        .ok_or_else(unauthorized)
+        super::structured_memory::off_worker(move || mgr.validated_account(&token))
+            .await
+            .ok_or_else(unauthorized)
     }
 }
 
@@ -189,9 +185,8 @@ impl SessionRecheck {
         let unauthorized = || ApiError::new(StatusCode::UNAUTHORIZED, "AUTH_REQUIRED", "authentication required");
         let current = self
             .mgr
-            .validate_session(&self.token)
-            .and_then(|info| self.mgr.get_user(&info.username))
-            .filter(|user| !user.disabled && user.user_id == self.user_id)
+            .validated_account(&self.token)
+            .filter(|user| user.user_id == self.user_id)
             .ok_or_else(unauthorized)?;
         let own = self.capability == Some(authz::Capability::OwnAccount);
         if current.must_change_password && !own {
@@ -829,22 +824,11 @@ pub async fn delete_user(
         state.store.for_owner(owner).forget_search_index();
         let _ = state.store.drop_attachment_pins_for_owner(owner);
         let notes_cleanup = super::notes_corpus::cleanup_owner(&state, owner);
-        let live: std::collections::BTreeSet<String> = manager.list_users().into_iter().map(|u| u.user_id).collect();
-        let swept = state
-            .attachments
-            .sweep_dead_owners(&|candidate| candidate == "local" || live.contains(candidate))
-            .unwrap_or(0);
-        // Not the set above: the notes sweep reads the accounts itself once it holds
-        // its store lock, so one created while this request ran is not taken for deleted.
-        let notes_swept = state
-            .notes_corpus
-            .sweep_dead_owners(&|| {
-                let mut owners: std::collections::BTreeSet<String> =
-                    manager.list_users().into_iter().map(|u| u.user_id).collect();
-                owners.insert("local".into());
-                owners
-            })
-            .unwrap_or(0);
+        // Each store takes a fresh snapshot under its own lock. A new account
+        // may already have uploaded files while this deletion was waiting.
+        let owners = || crate::server::storage_owners(manager);
+        let swept = state.attachments.sweep_deleted_accounts(&owners).unwrap_or(0);
+        let notes_swept = state.notes_corpus.sweep_dead_owners(&owners).unwrap_or(0);
         retire_disabled_owner(&state, owner)?;
         Ok(Json(json!({
             "ok": true,
