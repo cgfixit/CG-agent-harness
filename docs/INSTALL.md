@@ -174,13 +174,14 @@ zero warns as unbounded; a missing cap uses its shipped value.
 
 Use **API Keys** or `/api set <KEY> <value>` privately; clear with
 `/api clear <KEY>`. Keys default to macOS Keychain or Linux Secret Service.
-Updates require read-back; a failed one restores the prior value (or
-removes a new entry), and a failed cleanup says the new key may remain. **Unknown**
-means unreadable. Failed imports stay withheld in `.env`; verified saves and
+Updates verify by read-back. Failure restores prior values or removes new
+entries. Failed cleanup warns that keys may remain. **Unknown** means
+unreadable. Failed imports stay withheld in `.env`. Verified saves and
 clears remove matching legacy lines. Literal
-`security.allow_plaintext_key_file: true` opts into private plaintext
-storage at restart. Inherited environment wins even when empty.
+`security.allow_plaintext_key_file: true` enables private plaintext
+storage after restart. Inherited environment wins even when empty.
 SerpAPI, Tavily and Firecrawl reload next request, others after restart.
+Changing Firecrawl credentials can stop pending reads.
 Multiple webhook owners need destination-specific
 [credentials](SPEND_AND_NOTIFICATIONS.md#configure-a-completion-webhook). A
 key grants no account session, provider consent or repository write.

@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use super::{
     state::AppState,
-    web_policy::error,
+    web_policy::{error, Policy},
     web_research::authorize_owner,
-    web_search::{WebTool, MIN_EVIDENCE_TOKENS},
+    web_search::{RedirectStep, WebTool, MIN_EVIDENCE_TOKENS},
 };
 use crate::common::errors::Result;
 use crate::common::tool_broker::assert_allowed;
@@ -650,7 +650,7 @@ struct AuthorizedFor {
     sources: Vec<String>,
 }
 
-fn check_evidence(
+async fn check_evidence(
     state: &AppState,
     web: &WebTool,
     owner: &str,
@@ -662,7 +662,23 @@ fn check_evidence(
     if !sources.is_empty() {
         // This turn's snapshot: with `web.search.result_reads` on it also
         // carries the URLs the turn's own searches listed.
-        let policy = web.require_enabled(true)?;
+        let policy = web.require_enabled_off_worker(true).await?;
+        check_current_evidence(state, owner, sign_in, sources, authorized, &policy)?;
+    }
+    Ok(())
+}
+
+// The redirect gate already reloaded this turn's policy on the blocking pool.
+fn check_current_evidence(
+    state: &AppState,
+    owner: &str,
+    sign_in: SignIn<'_>,
+    sources: &[String],
+    authorized: &Authorized,
+    policy: &Policy,
+) -> Result<()> {
+    authorize_turn(state, owner, sign_in)?;
+    if !sources.is_empty() {
         let mut last = authorized.0.lock().unwrap_or_else(|p| p.into_inner());
         // `granted` is replaced whole when a search adds to it, never changed
         // in place, and `last` keeps it alive: the same pointer is the same set.
@@ -678,8 +694,8 @@ fn check_evidence(
             policy.authorize(source, None)?;
         }
         *last = Some(AuthorizedFor {
-            revision: policy.revision,
-            granted: policy.granted,
+            revision: policy.revision.clone(),
+            granted: policy.granted.clone(),
             sources: sources.to_vec(),
         });
     }
@@ -1095,7 +1111,7 @@ async fn run_inner(
         }
         if web.limits.typed_selection && web_mode.allows("web_search") && !run_evidence.candidates.entries().is_empty()
         {
-            let policy = web.off_worker(|reader, _| reader.policy()).await?;
+            let policy = web.policy_off_worker().await?;
             context["listed_candidates"] = json!(run_evidence
                 .candidates
                 .entries()
@@ -1121,7 +1137,7 @@ async fn run_inner(
                 state
                     .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
                     .await?;
-                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
                 let messages = [json!({"role":"user","content":plan_input.to_string()})];
                 let sampling = crate::llm::openai_chat::TurnSampling {
                     max_tokens: plan_cap,
@@ -1183,7 +1199,7 @@ async fn run_inner(
                     pending: usage.clone(),
                     known_completion_tokens: *known_completion_tokens,
                 };
-                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
                 revision_plan = result
                     .ok()
                     .and_then(|reply| parse_chat_response(&reply, model).ok())
@@ -1250,7 +1266,7 @@ async fn run_inner(
     // One round past the tool-call ceiling: the single ANSWER_NOW retry, which
     // offers no tools and so cannot spend a call.
     for turn in 0..=web.limits.chat_tool_calls + 1 {
-        check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+        check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
         let reservation = super::compaction::reply_reservation(&state.backend, cap);
         // Summarize new passages before choosing more tools, not after drafting an answer.
         if loop_turn && evidence_changed && !passages.is_empty() {
@@ -1282,7 +1298,7 @@ async fn run_inner(
                 state
                     .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
                     .await?;
-                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
                 let digest = match &budget {
                     Some(b) => b
                         .send(
@@ -1338,7 +1354,7 @@ async fn run_inner(
                     pending: Some(totals.clone()),
                     known_completion_tokens: *known_completion_tokens,
                 };
-                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
                 let (parsed, drop_reasons) = match digest {
                     Ok(reply) => super::web_research::Answer::parse_with_reasons(&reply.body_text, &selected),
                     // The tool transcript already holds the complete delivered
@@ -1461,7 +1477,8 @@ async fn run_inner(
         state
             .ensure_window_allows(model, 0, web.limits.total_tokens, sized_tuned)
             .await?;
-        validate()?;
+        validate().await?;
+        let stream_validate = crate::llm::openai_stream::AsyncValidator(validate);
         // The model may answer on a hop that offers tools, so every hop is
         // sampled as an answer: the answer cap (an answer is generated once,
         // never cut at a smaller planning cap and started again) and the
@@ -1512,7 +1529,7 @@ async fn run_inner(
                         })
                         .map(|sender| crate::llm::openai_stream::Output {
                             sender,
-                            validate: &validate,
+                            validate: &stream_validate,
                         }),
                 )
                 .await
@@ -1607,7 +1624,7 @@ async fn run_inner(
             prompt_tokens.saturating_add(crate::llm::openai_chat::token_count(reported.get("prompt_tokens")));
         completion_tokens =
             completion_tokens.saturating_add(crate::llm::openai_chat::token_count(reported.get("completion_tokens")));
-        check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+        check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
         let final_tools = !available.is_empty();
         let choice = &response["choices"][0];
         let message = &choice["message"];
@@ -1839,7 +1856,7 @@ async fn run_inner(
             && affordable == calls.len()
             && repeats_plan(web, calls, &events).await
         {
-            check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+            check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
             // Discard the entire mixed message. The next model call gets only
             // the prior conversation and evidence, with no tools available.
             tools_withheld = true;
@@ -2098,9 +2115,6 @@ async fn run_inner(
                                     // A model's shorter focus can omit the requested range.
                                     listing: comparison.is_none().then_some((question, passages.as_slice())),
                                 };
-                                // Readable only because one of this turn's searches
-                                // listed it: marked on the result and audited.
-                                let by_grant = web.read_by_search_grant(&args.url);
                                 // #1346: a URL this run was refused for good is
                                 // not sent again; read checks policy and cache first.
                                 // The key is looked up only for a URL already refused.
@@ -2119,8 +2133,11 @@ async fn run_inner(
                                     known,
                                     &state.audit,
                                     owner,
-                                    || {
-                                        check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                                    |policy, step| {
+                                        check_current_evidence(state, owner, sign_in, &sources, &authorized, policy)?;
+                                        if matches!(step, RedirectStep::Dispatch) {
+                                            return Ok(());
+                                        }
                                         charge_attempt(
                                             state,
                                             owner,
@@ -2160,8 +2177,7 @@ async fn run_inner(
                                     if refresh_reused {
                                         result["refresh_reused"] = json!(true);
                                     }
-                                    if by_grant {
-                                        result["granted_by"] = json!("search_result");
+                                    if result["granted_by"] == "search_result" {
                                         state.audit.log(
                                         json!({"event":"web_result_read","url":result["url"],"loop_turn":loop_turn}),
                                     );
@@ -2191,7 +2207,7 @@ async fn run_inner(
                 .ok_or_else(|| error("WEB_TOKEN_BUDGET", "web.total_tokens has no room left for this result")),
                 Err(failure) => Err(failure),
             };
-            check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+            check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
             // A refused or failed read is that call's result, not the end of the
             // turn: the model is handed the harness's own code and message (never
             // page text) and answers from the reads that did succeed. A refused
@@ -2314,7 +2330,7 @@ async fn run_inner(
                         sources.push(source.to_string());
                     }
                 }
-                check_evidence(state, web, owner, sign_in, &sources, &authorized)?;
+                check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
                 events.push(json!({"tool":name,"ok":true,"target":target,"args":call_args,"result":result}));
             }
             let tool = tool_message(id, &result)?;
@@ -2418,6 +2434,58 @@ mod tests {
             let mixed = [failed.clone(), json!({"tool":tool, "ok":true})];
             assert_eq!(web_retry_note(&mixed, false), ANSWER_NOW);
         }
+    }
+
+    #[test]
+    fn a_revoked_sign_in_stops_an_already_authorized_source_after_the_policy_wait() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let home = crate::common::home::Home::at(dir.path().to_path_buf());
+            let (_, state) = crate::server::build_app(crate::server::AppOptions::new(home))
+                .await
+                .unwrap();
+            let auth = state.auth.as_ref().unwrap();
+            auth.create_user("alice", &crate::common::random_hex(24), "admin")
+                .unwrap();
+            let account = auth.get_user("alice").unwrap();
+            let sign_in = Some((&account, auth.sign_in_revocations("alice")));
+            let sources = ["https://example.org/a".to_string()];
+            state.web.allow(&sources[0], true).unwrap();
+            let memo = Authorized::default();
+            let check = || check_evidence(&state, &state.web, &account.user_id, sign_in, &sources, &memo);
+            check().await.unwrap();
+
+            // A redirect reuses its freshly loaded policy. A memoized grant
+            // cannot outlive its source permission or the admitting sign-in.
+            let at_hop =
+                |policy: &Policy| check_current_evidence(&state, &account.user_id, sign_in, &sources, &memo, policy);
+            let current = state.web.policy_off_worker().await.unwrap();
+            assert_eq!(at_hop(&Policy::empty()).unwrap_err().code, "WEB_HOST_DENIED");
+            at_hop(&current).unwrap();
+
+            // Occupy the only blocking worker while the next delta is checked.
+            let (release, hold) = std::sync::mpsc::channel();
+            let (entered, waiting) = tokio::sync::oneshot::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                entered.send(()).unwrap();
+                hold.recv().unwrap();
+            });
+            waiting.await.unwrap();
+            let mut pending = std::pin::pin!(check());
+            assert!(futures_util::poll!(pending.as_mut()).is_pending());
+            auth.set_role("alice", "operator").unwrap();
+            // Both roles allow web use. Only the old sign-in was revoked.
+            authorize_owner(&state, &account.user_id).unwrap();
+            release.send(()).unwrap();
+            assert_eq!(pending.await.unwrap_err().code, "WEB_PERMISSION_DENIED");
+            assert_eq!(at_hop(&current).unwrap_err().code, "WEB_PERMISSION_DENIED");
+            worker.await.unwrap();
+        });
     }
 
     /// #1346: a read error names the site's status, the fallback's code and

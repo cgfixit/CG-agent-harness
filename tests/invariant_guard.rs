@@ -2440,6 +2440,9 @@ fn blocking_call(path: &syn::Path) -> Option<String> {
     };
     let named = match (prev, last) {
         ("fs", f) if FS.contains(&f) => true,
+        // These web-policy entry points read disk. Their unqualified names
+        // are shared with other helpers and so cannot be followed by name.
+        ("Policy", "read" | "load") => true,
         ("File", "open" | "create") | ("OpenOptions", "new") => true,
         ("Connection", "open" | "open_in_memory") => true,
         // The persona read in #1007 opened a cap_std directory; the task file in #1046 was a tempfile.
@@ -2800,15 +2803,7 @@ fn async_blocking_violations(sources: &[(String, String)]) -> Vec<String> {
 /// and delete its row; the test fails on a row that no longer matches.
 const ASYNC_BLOCKING_BASELINE: &[&str] = &[
     "src/common/mcp_worker.rs :: run",
-    "src/server/chat_web.rs :: run_inner",
-    "src/server/chat_web/evidence.rs :: read",
     "src/server/mod.rs :: build_app_with_sources",
-    "src/server/web_google.rs :: google_hop",
-    "src/server/web_index.rs :: crawl",
-    "src/server/web_index.rs :: fetch_many",
-    "src/server/web_index.rs :: search_with_count",
-    "src/server/web_research.rs :: run_with",
-    "src/server/web_search.rs :: fetch_page",
 ];
 
 #[test]
@@ -2858,6 +2853,16 @@ fn the_async_blocking_scan_reads_what_it_claims_to() {
     );
     // A name two functions share proves nothing, and test code is skipped.
     assert!(flagged("fn get() { std::fs::read(p); } fn get() {} async fn a() { get(); }").is_empty());
+    let policy = "fn read() {} fn read() {} fn saved_policy() { Policy::read(p, n); } fn policy() { saved_policy(); }";
+    assert_eq!(
+        flagged(&format!("{policy} async fn a() {{ web.policy(); }}")),
+        ["x.rs :: a"]
+    );
+    assert!(flagged(&format!(
+        "{policy} async fn a() {{ web.off_worker(|w, _| w.policy()).await; }}"
+    ))
+    .is_empty());
+    assert_eq!(flagged("async fn a() { Policy::load(p, n); }"), ["x.rs :: a"]);
     assert!(flagged("#[tokio::test] async fn a() { std::fs::read(p); }").is_empty());
     assert!(flagged("#[cfg(test)] mod t { async fn a() { std::fs::read(p); } }").is_empty());
     // A sync fn that blocks is fine on its own.

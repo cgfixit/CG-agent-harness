@@ -5,16 +5,19 @@
 //! `security.allow_plaintext_key_file` is literal true.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
-
-// ponytail: one small credential file per owned server; split locks only if contention is measured.
-static KEY_MUTATION: Mutex<()> = Mutex::new(());
 use std::path::Path;
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde_json::{json, Value};
 
 use crate::common::credential_store::write_private_text_atomic;
 use crate::common::errors::{HarnessError, Result};
+
+// ponytail: one small credential file per owned server; split locks only if contention is measured.
+static KEY_MUTATION: Mutex<()> = Mutex::new(());
+// Only a Firecrawl edit needs to exclude dispatch. Unrelated credential
+// operations can block on the OS without holding up a fallback.
+static FIRECRAWL_WRITES: RwLock<u64> = RwLock::new(0);
 
 pub const ENV_KEY_ERROR: &str = "ENV_KEY_REJECTED";
 const FORBIDDEN_CHARS: [char; 3] = ['\n', '\r', '\0'];
@@ -312,9 +315,43 @@ fn result_json(cleaned: &BTreeMap<String, String>, clear: &[String], path: &str)
     })
 }
 
+fn firecrawl_write(cleaned: &BTreeMap<String, String>) -> Result<Option<RwLockWriteGuard<'static, u64>>> {
+    if !cleaned.contains_key("FIRECRAWL_API_KEY") {
+        return Ok(None);
+    }
+    // Invalidate before touching either store. Even a failed save or
+    // rollback can leave a different credential behind.
+    let mut revision = FIRECRAWL_WRITES
+        .write()
+        .map_err(|_| err("credential lock unavailable"))?;
+    *revision = revision.wrapping_add(1);
+    Ok(Some(revision))
+}
+
+pub(super) struct FirecrawlKeyRead(u64);
+pub(super) type FirecrawlDispatch = RwLockReadGuard<'static, u64>;
+
+impl FirecrawlKeyRead {
+    /// On the blocking worker, wait out earlier writes. Release the lock
+    /// before credential I/O so an edit can still overtake the read.
+    pub(super) fn begin() -> Result<Self> {
+        let revision = FIRECRAWL_WRITES
+            .read()
+            .map_err(|_| err("credential lock unavailable"))?;
+        Ok(Self(*revision))
+    }
+
+    /// Never wait on the request thread. A concurrent writer or a stale
+    /// revision means the worker must check the effective key again.
+    pub(super) fn confirm(self) -> Option<FirecrawlDispatch> {
+        FIRECRAWL_WRITES.try_read().ok().filter(|revision| **revision == self.0)
+    }
+}
+
 pub fn update_keys(path: &Path, updates: &BTreeMap<String, String>, clear: &[String]) -> Result<Value> {
     let cleaned = clean_updates(updates, clear)?;
     let _guard = KEY_MUTATION.lock().map_err(|_| err("credential lock unavailable"))?;
+    let _firecrawl = firecrawl_write(&cleaned)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
         #[cfg(unix)]
@@ -532,6 +569,7 @@ pub(super) fn update_os_keys_at(
     };
     let cleaned = clean_updates(updates, clear)?;
     let _guard = KEY_MUTATION.lock().map_err(|_| err("credential lock unavailable"))?;
+    let _firecrawl = firecrawl_write(&cleaned)?;
     let legacy = path
         .map(|path| {
             let text =
@@ -589,6 +627,26 @@ mod tests {
             self.values.lock().unwrap().remove(name);
             Ok(())
         }
+    }
+
+    #[test]
+    fn os_firecrawl_replacement_and_clear_invalidate_pending_reads() {
+        let store = MemoryStore {
+            values: Mutex::new(BTreeMap::new()),
+        };
+        let name = "FIRECRAWL_API_KEY";
+        let save = |value: &str| {
+            update_os_keys(&store, &BTreeMap::from([(name.into(), value.into())]), &[]).unwrap();
+        };
+        save("original");
+        let original = FirecrawlKeyRead::begin().unwrap();
+        save("replacement");
+        assert!(original.confirm().is_none());
+        assert!(store.get(name).unwrap().as_deref() == Some("replacement"));
+        let replacement = FirecrawlKeyRead::begin().unwrap();
+        update_os_keys(&store, &BTreeMap::new(), &[name.into()]).unwrap();
+        assert!(replacement.confirm().is_none());
+        assert!(store.get(name).unwrap().is_none());
     }
 
     #[test]

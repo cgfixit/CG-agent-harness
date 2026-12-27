@@ -71,9 +71,21 @@ pub(super) async fn reserve_request(url: &url::Url, reserve: &mut ReserveHop<'_>
     Ok(())
 }
 
+/// Page reads recheck authority twice but charge only the reservation.
+/// Batches instead reserve each destination against their site and time limits.
+pub(super) enum RedirectStep {
+    Reserve,
+    Dispatch,
+}
+
+pub(super) enum RedirectBudget<'a> {
+    Batch(&'a mut ReserveHop<'a>),
+    Page(&'a mut (dyn FnMut(&Policy, RedirectStep) -> Result<()> + Send + 'a)),
+}
+
 pub(super) struct RedirectGate<'a> {
     pub audit: &'a Audit,
-    pub reserve: &'a mut ReserveHop<'a>,
+    pub budget: RedirectBudget<'a>,
     pub followed: bool,
 }
 
@@ -693,6 +705,8 @@ pub struct WebTool {
     // Pause the synthetic DNS answer until the test has updated authority.
     #[cfg(test)]
     pub(super) test_dns_wait: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    #[cfg(test)]
+    pub(super) test_policy_read: Option<fn(&WebTool)>,
     pub(super) search_key_from_file: bool,
     /// Whether this process loaded `TAVILY_API_KEY` from the saved store itself.
     pub(super) tavily_key_from_file: bool,
@@ -734,6 +748,8 @@ pub struct WebTool {
     /// shared by every snapshot. The file is still read on every `policy`
     /// call; only bytes that differ are parsed again (`saved_policy`).
     policy_snapshot: Arc<std::sync::Mutex<Option<PolicySnapshot>>>,
+    /// A committed rule change can overtake bytes already read by a worker.
+    policy_changes: Arc<AtomicUsize>,
     /// Test hook replacing the public Google search URL with a fixture.
     /// Compiled only with `test-support`.
     #[cfg(any(test, feature = "test-support"))]
@@ -767,6 +783,8 @@ impl WebTool {
             test_dns: Vec::new(),
             #[cfg(test)]
             test_dns_wait: None,
+            #[cfg(test)]
+            test_policy_read: None,
             permits: Arc::new(Semaphore::new(limits.concurrency)),
             limits,
             search_key_from_file: false,
@@ -790,6 +808,7 @@ impl WebTool {
             result_reads: super::web_provider::ResultReads::load(cfg)?,
             search_grants: None,
             policy_snapshot: Arc::default(),
+            policy_changes: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             test_public_search: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -825,6 +844,10 @@ impl WebTool {
     /// change mid-answer. Bytes that do not parse are an error every time.
     fn saved_policy(&self) -> Result<Policy> {
         let bytes = Policy::read(&self.allow_path(), self.limits.max_rules)?;
+        #[cfg(test)]
+        if let Some(on_read) = self.test_policy_read {
+            on_read(self);
+        }
         let mut snapshot = self.policy_snapshot.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(seen) = snapshot.as_ref().filter(|seen| seen.bytes == bytes) {
             return Ok(seen.policy.clone());
@@ -846,6 +869,33 @@ impl WebTool {
             policy.granted = grants.lock().unwrap_or_else(|p| p.into_inner()).clone();
         }
         Ok(policy)
+    }
+
+    /// Check both the live switch and any in-app policy save that overtook
+    /// the read. External edits are picked up on the next file read.
+    pub(super) async fn read_live_policy<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let before = self.policy_changes.load(Ordering::SeqCst);
+        let policy = self.off_worker(move |web, _| read(web)).await?;
+        self.check_enabled()?;
+        if self.policy_changes.load(Ordering::SeqCst) != before {
+            return Err(error("WEB_POLICY_CHANGED", "URL policy changed during the read"));
+        }
+        Ok(policy)
+    }
+
+    pub(super) async fn policy_off_worker(&self) -> Result<Policy> {
+        self.read_live_policy(Self::policy).await
+    }
+
+    pub(super) async fn enabled_policy_off_worker(&self, enabled: bool) -> Result<Policy> {
+        self.read_live_policy(move |web| web.enabled_policy(enabled)).await
+    }
+
+    pub(super) async fn require_enabled_off_worker(&self, enabled: bool) -> Result<Policy> {
+        self.read_live_policy(move |web| web.require_enabled(enabled)).await
     }
 
     /// A snapshot for one chat turn whose reads may also use the exact URLs
@@ -987,24 +1037,6 @@ impl WebTool {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    /// Whether `raw` is readable only because a search listed it: the saved
-    /// policy alone would refuse it. Used to mark and audit such a read.
-    pub(super) fn read_by_search_grant(&self, raw: &str) -> bool {
-        let Some(grants) = &self.search_grants else {
-            return false;
-        };
-        let Ok(target) = super::web_policy::canonical_url(raw) else {
-            return false;
-        };
-        grants
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .contains(target.as_str())
-            && self
-                .saved_policy()
-                .is_ok_and(|saved| !saved.blocks(&target) && !saved.permits(&target, None))
     }
 
     pub(super) fn read_page(&self, path: &Path, group: Option<&str>) -> Result<Page> {
@@ -1174,8 +1206,12 @@ impl WebTool {
 
     fn save_policy(&self, policy: &Policy) -> Result<()> {
         let bytes = serde_json::to_vec(policy)?;
-        Policy::parse(&bytes, self.limits.max_rules)?;
-        crate::common::atomic::write_atomic(&self.allow_path(), &bytes, Some(0o600))
+        let saved = Policy::parse(&bytes, self.limits.max_rules)?;
+        crate::common::atomic::write_atomic(&self.allow_path(), &bytes, Some(0o600))?;
+        if saved.revision != policy.revision {
+            self.policy_changes.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     pub fn save_deny(&self, raw: &str) -> Result<()> {
@@ -1250,6 +1286,7 @@ impl WebTool {
             return Err(error("WEB_NO_LAST", "last extract is empty"));
         }
         page.validate(&self.policy()?, None)?;
+        self.check_enabled()?;
         crate::common::atomic::write_json_atomic_mode(&self.context_path(owner), &serde_json::to_value(&page)?, 0o600)?;
         drop(guard);
         self.status(enabled, owner)
@@ -1602,10 +1639,18 @@ impl WebTool {
                 gate.followed = true;
                 self.check_enabled()?;
                 self.gate_tool("web_fetch", &[to.to_string()], true, gate.audit)?;
-                reserve_request(&to, gate.reserve).await?;
-                self.check_redirect(&policy, &target, &to, group).await?;
+                if let RedirectBudget::Batch(reserve) = &mut gate.budget {
+                    reserve_request(&to, *reserve).await?;
+                }
+                let before_dns = self.check_redirect(&policy, &target, &to, group).await?;
+                if let RedirectBudget::Page(page) = &mut gate.budget {
+                    page(&before_dns, RedirectStep::Reserve)?;
+                }
                 let client = self.pinned_client(&to).await?;
-                self.check_redirect(&policy, &target, &to, group).await?;
+                let before_send = self.check_redirect(&policy, &target, &to, group).await?;
+                if let RedirectBudget::Page(page) = &mut gate.budget {
+                    page(&before_send, RedirectStep::Dispatch)?;
+                }
                 previous.push(target);
                 target = to;
                 gate.audit
@@ -1752,7 +1797,13 @@ impl WebTool {
         })
     }
 
-    async fn check_redirect(&self, prior: &Policy, from: &url::Url, to: &url::Url, group: Option<&str>) -> Result<()> {
+    async fn check_redirect(
+        &self,
+        prior: &Policy,
+        from: &url::Url,
+        to: &url::Url,
+        group: Option<&str>,
+    ) -> Result<Policy> {
         self.check_enabled()?;
         let policy = self.policy_off_worker().await?;
         if policy.revision != prior.revision {
@@ -1760,7 +1811,8 @@ impl WebTool {
         }
         policy.authorize(from.as_str(), group)?;
         policy.authorize(to.as_str(), group)?;
-        self.check_enabled()
+        self.check_enabled()?;
+        Ok(policy)
     }
 
     /// Run web-store work that blocks (the policy lock, cache scans, fsync'd
@@ -1807,12 +1859,13 @@ impl WebTool {
         }
         self.check_enabled()?;
         page.validate(&self.policy()?, group)?;
+        self.check_enabled()?;
         crate::common::atomic::write_json_atomic_mode(&self.last_path(owner), &serde_json::to_value(page)?, 0o600)
     }
 
     pub async fn fetch(&self, raw: &str, enabled: bool, audit: &Audit, owner: &str) -> Result<Value> {
         Ok(serde_json::to_value(
-            self.fetch_page(raw, enabled, audit, owner, || Ok(())).await?,
+            self.fetch_page(raw, enabled, audit, owner, |_, _| Ok(())).await?,
         )?)
     }
 
@@ -1822,25 +1875,15 @@ impl WebTool {
         enabled: bool,
         audit: &Audit,
         owner: &str,
-        mut charge: impl FnMut() -> Result<()> + Send,
+        mut redirect: impl FnMut(&Policy, RedirectStep) -> Result<()> + Send,
     ) -> Result<Page> {
-        let policy = self.require_enabled(enabled)?;
+        let policy = self.require_enabled_off_worker(enabled).await?;
         self.gate_tool("web_fetch", &[raw.into()], enabled, audit)?;
         // A content read, like every batch path: the pinned read below also admits
         // an origin's robots.txt, which is discovery's exception and not a grant.
         policy.authorize(raw, None)?;
         let page = self
-            .get_or_fallback(
-                raw,
-                None,
-                None,
-                audit,
-                None,
-                Some(&mut |_| {
-                    charge()?;
-                    Ok(None)
-                }),
-            )
+            .get_or_fallback(raw, None, None, audit, None, Some(RedirectBudget::Page(&mut redirect)))
             .await?;
         let owner = owner.to_string();
         // Both writes take the policy lock and end in an fsync, and the cache
@@ -1883,6 +1926,11 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
+    fn by_grant(turn: &super::WebTool, raw: &str) -> bool {
+        let target = super::canonical_url(raw).unwrap();
+        turn.policy().unwrap().read_by_search_grant(&target)
+    }
+
     #[test]
     fn permitted_redirects_stop_at_duplicate_locations_loops_and_the_hop_cap() {
         use reqwest::header::{HeaderMap, LOCATION};
@@ -1950,7 +1998,7 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(web.require_enabled(true).unwrap().revision, first.revision);
             assert!(reads(&turn, "https://example.com/a"));
-            assert!(!turn.read_by_search_grant("https://example.com/a"));
+            assert!(!by_grant(&turn, "https://example.com/a"));
         }
         assert!(
             parses() - before <= 1,
@@ -2625,9 +2673,9 @@ mod tests {
         assert!(granted.authorize("https://news.example.net/story?id=2", None).is_err());
         assert!(granted.authorize("https://fourth.example.net/", None).is_err());
         // Marked only when the saved policy alone would refuse the read.
-        assert!(turn.read_by_search_grant("https://news.example.net/story?id=1"));
-        assert!(!turn.read_by_search_grant("https://docs.example.org/guide"));
-        assert!(!turn.read_by_search_grant("https://fourth.example.net/"));
+        assert!(by_grant(&turn, "https://news.example.net/story?id=1"));
+        assert!(!by_grant(&turn, "https://docs.example.org/guide"));
+        assert!(!by_grant(&turn, "https://fourth.example.net/"));
         // A clone of the turn's snapshot (a blocking worker) sees the same grants.
         assert!(turn
             .clone()
@@ -2666,7 +2714,7 @@ mod tests {
                 .code,
             "WEB_BLOCKED"
         );
-        assert!(!turn.read_by_search_grant("https://news.example.net/story?id=1"));
+        assert!(!by_grant(&turn, "https://news.example.net/story?id=1"));
         let written = std::fs::read_to_string(shared.allow_path()).unwrap();
         assert!(
             !written.contains("third.example.net") && !written.contains("granted"),
@@ -2864,7 +2912,7 @@ mod tests {
         assert_eq!(labelled, ["https://arxiv.org/pdf/1706.03762v7"]);
         turn.grant_search_results(&listing);
         for url in &labelled {
-            assert!(turn.read_by_search_grant(url), "an offered PDF is readable: {url}");
+            assert!(by_grant(&turn, url), "an offered PDF is readable: {url}");
         }
         // A run that already holds max_urls offers no PDF at all.
         let full = tool
@@ -2962,7 +3010,7 @@ mod tests {
         let policy = turn.policy().unwrap();
         assert!(policy.authorize("https://arxiv.org/pdf/1706.03762v7", None).is_ok());
         assert!(policy.authorize("https://arxiv.org/pdf/hep-th/9901001", None).is_ok());
-        assert!(turn.read_by_search_grant("https://arxiv.org/pdf/1706.03762v7"));
+        assert!(by_grant(&turn, "https://arxiv.org/pdf/1706.03762v7"));
         for refused in [
             "https://arxiv.org/pdf/1706.03762v6",
             "https://arxiv.org/pdf/1706.03762",
