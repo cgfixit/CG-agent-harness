@@ -1011,8 +1011,8 @@ async fn run_inner(
     } else {
         user_message
     };
-    let position_report = (!loop_turn)
-        .then(|| evidence::PositionReport::requested(question))
+    let answer_format = (!loop_turn)
+        .then(|| evidence::AnswerFormat::requested(question))
         .flatten();
     let comparison = (run_id.is_some() && web.limits.typed_selection)
         .then(|| evidence::Comparison::for_goal(question))
@@ -1533,7 +1533,7 @@ async fn run_inner(
                     available,
                     output
                         .filter(|_| {
-                            position_report.is_none() && (!loop_turn || available.is_empty() && passages.is_empty())
+                            answer_format.is_none() && (!loop_turn || available.is_empty() && passages.is_empty())
                         })
                         .map(|sender| crate::llm::openai_stream::Output {
                             sender,
@@ -1660,15 +1660,12 @@ async fn run_inner(
                     |plan| plan.render(&reply.body_text, &passages[..revision_passages]),
                 );
             }
-            // Keep the model's completion and usage, but never publish its
-            // guesses for a requested position. Empty replies still retry.
-            if !reply.body_text.trim().is_empty() {
-                if let Some(report) = &position_report {
-                    if !passages.is_empty() {
-                        reply.body_text = report.render(&passages).unwrap_or_else(|| {
-                            "I cannot verify the requested positions against a single consistent listing.".into()
-                        });
-                    }
+            if !reply.body_text.trim().is_empty() && !passages.is_empty() {
+                if let Some(answer) = answer_format
+                    .as_ref()
+                    .and_then(|format| format.render(&reply.body_text, &passages))
+                {
+                    reply.body_text = answer;
                 }
             }
             // A completed list can omit IDs that the model actually received.
