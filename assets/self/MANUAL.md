@@ -221,14 +221,14 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - POST `/api/web/check`, `/api/web/fetch`, `/api/web/search`, `/api/web/inject`, `/api/web/forget`: Check, read, search, stage/drop extract
 - POST `/api/web/research`, `/api/web/research/cancel`: Research (`engine: "provider"` for provider discovery), cancel
 - GET `/api/web/research/jobs/{job_id}`: Job
-- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins, read_only?}`
+- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins, read_only?, include_page_evidence?}` (read-only evidence)
 - GET `/api/browser/jobs/{job_id}`: Admin report, pending request
 - POST `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny`: Admin stop/deny
 - POST `/api/browser/jobs/{job_id}/approve`: Admin one-shot `{request, sha256, confirm, reason}`
-- GET `/api/mcp`: Declared capabilities
 
 ## api: registered routes (part 5)
 
+- GET `/api/mcp`: Declared capabilities
 - POST `/api/mcp/call`: Confirmed tool call
 - GET `/api/github/status`, `/api/agent/checks`, `/api/notifications`: Git posture, checks, delivery metadata
 - POST `/api/agent/run`: Synchronous run
@@ -249,11 +249,16 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `HARNESS_LLM_ERROR` → `/model profile`; `chat_model_call` audit (`finish_reason`, `tools_offered`).
 - `/loop` seems stuck → `/api/loop/status`, then `/loop stop` (limits).
 - `/browse` cannot find Playwright → Prepare it: `npm ci` in a clone, `cgagentharness browser prepare` for the app.
-- `BROWSER_AUTH_REQUIRED`, `BROWSER_ORIGIN_BLOCKED` → Enable accounts, sign in as administrator; check `/web status`.
-- `AUTH_REQUIRED`, login refused → Sign in (account caps).
+- `BROWSER_AUTH_REQUIRED` → Enable accounts, restart and sign in as administrator.
+- `BROWSER_PRIVATE_ADDRESS` → Grant only public origins.
+- `BROWSER_ORIGIN_BLOCKED` → Check the block list with `/web status`.
 
 ## troubleshooting: symptom to fix (part 2)
 
+- `WEB_POLICY_UNAVAILABLE` → Check that the policy file exists and is readable.
+- `WEB_POLICY_CHANGED` → The report is withheld. Check policy before retrying.
+- YouTube order unverified → Compare the saved pages and answer from the same run. A fresh search may reorder results.
+- `AUTH_REQUIRED`, login refused → Sign in (account caps).
 - `AUTH_LIMIT` → Check both inventories.
 - `WEB_SEARCH_COOLDOWN` → Provider code and cooldown (providers).
 - `WEB_UNITS_UNAVAILABLE`, `WEB_SEARCH_DAILY_CAP` → Inspect provider and ledger metadata; eligible fallbacks may serve.
@@ -264,13 +269,13 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - Persona or skill missing from chat → `/soul status`, `/skill status`, `/prompt`.
 - Coding check refuses before inference → Cargo verification, execution boundary.
 - Coding write refuses → Policy, kill switch.
+
+## troubleshooting: symptom to fix (part 3)
+
 - `push failed`, `publish failed` → Read its own lines under the message; they name a rule, a login problem or a pull request that already exists.
 - Spend is partial → Keep it; read coverage.
 - Webhook missing or doubled → Check **Job webhooks** and delivery audit; deduplicate by `delivery_id`.
 - `stdio MCP child closed` → Reproduce it (stdio diagnostics).
-
-## troubleshooting: symptom to fix (part 3)
-
 - Cloud TLS fails behind inspection → Check OS roots (TLS trust).
 - `DIAG_DISABLED` → Set literal true; restart.
 - `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since`, `--last`.

@@ -60,7 +60,7 @@ class OllamaAndPage(BaseHTTPRequestHandler):
         if self.path == '/':
             self.server.page_heads.append(str(self.headers))
             self.server.key_holders += key_holders()
-            self.reply(f'<!doctype html><h1>{MARKER}</h1>', 'text/html')
+            self.reply(f'<!doctype html><h1>{MARKER}</h1><p>Second line</p>', 'text/html')
         elif not self.has_key():
             return
         elif self.path == '/api/ps':
@@ -83,9 +83,13 @@ class OllamaAndPage(BaseHTTPRequestHandler):
             self.reply({'done': True})
         elif self.path == '/api/chat':
             self.server.chats.append(body)
-            if len(self.server.chats) == 1:
+            if body['messages'][-1]['role'] == 'user':
                 self.reply({'message': {'role': 'assistant', 'tool_calls': [{'function': {
                     'name': 'navigate', 'arguments': {'url': self.server.origin + '/'},
+                }}]}})
+            elif self.server.finish:
+                self.reply({'message': {'role': 'assistant', 'tool_calls': [{'function': {
+                    'name': 'finish', 'arguments': {'answer': MARKER},
                 }}]}})
             else:
                 # No HTTP response until teardown, so only the Harness deadline can end the call.
@@ -146,16 +150,27 @@ def check_routes(child, base, home, fixture):
     print('409 BROWSER_WINDOW: /api/ps read 4096, no /api/chat', flush=True)
 
     fixture.window = 32768
+    fixture.finish = False
     status, raw, _ = request(base, '/api/browser/run', headers, task, timeout=50)
     assert status == 200, (status, raw)
     body = json.loads(raw)
     assert body['finished'] is False and body['exit_code'] == 2, body
     report = body['report']
     assert report['stopped'] == "the task's time budget ran out", body
-    assert MARKER in report['page_text'] and report['transcript'], body
+    assert report['page_text'] == f'{MARKER} Second line' and report['transcript'], body
+    assert 'page_evidence' not in report, 'ordinary tasks must not retain extra observations'
     assert len(fixture.chats) == 2 and all(call['model'] == MODEL for call in fixture.chats), 'expected two model calls'
     assert fixture.chats[1]['messages'][-1]['role'] == 'tool', 'second call must follow a browser tool result'
     print('200 unfinished: second /api/chat stalled, deadline report retained the page and transcript')
+
+    fixture.finish = True
+    capture = dict(task, read_only=True, include_page_evidence=True)
+    status, captured, _ = request(base, '/api/browser/run', headers, capture, timeout=50)
+    assert status == 200, status
+    report = json.loads(captured)['report']
+    assert report['finished'] and report['read_only'] and report['page_evidence'] == [f'{MARKER}\nSecond line']
+    assert KEY.encode() not in captured, 'the model key reached the captured report'
+    print('200 finished: only opted-in read-only evidence preserves the heading boundary')
 
     # The model server got its key on every call above. Nothing else may hold it.
     assert KEY not in json.dumps(fixture.chats) and KEY.encode() not in raw, 'the model key reached the prompt or the report'

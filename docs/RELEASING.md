@@ -1,10 +1,10 @@
 # Release controls
 
 A successful [Bundle](../.github/workflows/bundle.yml) on a `main` push
-triggers [release](../.github/workflows/release.yml). `release-plan.py`
-skips superseded tips and trees identical to the latest stable release; a
-changed tree, docs included, plans the next patch. Backend CI gates packaging; CLI smoke tests and
-checksums gate publication. Existing tags and releases are never
+triggers [release](../.github/workflows/release.yml). Automatic and manual
+`main` plans skip superseded builds and trees identical to the latest stable
+release. Changes, including docs, trigger a patch. Backend CI gates packaging.
+CLI smoke tests and checksums gate publication. Existing tags and releases are never
 overwritten. The planned version sets the app's versions;
 `CGAH_RELEASE_VERSION=vMAJOR.MINOR.PATCH` sets a local candidate's.
 
@@ -12,9 +12,10 @@ overwritten. The planned version sets the app's versions;
 
 Only `publish` enters the `release` environment, under its wait timer and
 reviewer rules; a newer `release-publish` job cancels an older waiting one.
-After the wait `publish` replans: if `main`'s workflow files changed since
-its commit, it ends green and the newer run releases. If a tag was taken
-meanwhile, it dispatches `main` with **publish** and ends green.
+After waiting, `publish` replans. Superseded builds stop cleanly,
+including when `main`'s workflow files change.
+A different planned version redispatches `main` with **publish**.
+An existing candidate tag or release (including drafts) fails patch planning.
 
 ## Run now or preview
 
