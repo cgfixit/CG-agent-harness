@@ -3,7 +3,7 @@ mod common;
 use cgagentharness::{
     agentic::{
         ctx::AgenticCtx,
-        executor::{ArgvListSandbox, Check},
+        executor::{sandbox::SandboxOutcome, ArgvListSandbox, Check, HardSandbox},
         proposer::ProposerClient,
         real_repo_loop::*,
         workspace::RepoWorkspace,
@@ -11,7 +11,7 @@ use cgagentharness::{
     common::errors::Result,
 };
 use common::*;
-use std::{cell::RefCell, path::Path};
+use std::{cell::RefCell, collections::BTreeMap, path::Path};
 #[cfg(unix)]
 struct ScriptedProposer {
     provider: &'static str,
@@ -455,6 +455,76 @@ fn a_compiler_that_cannot_run_in_the_sandbox_refuses_before_the_planner() {
     let (result, planner_calls) = run(&["cargo", "fmt", "--check"]);
     assert!(result.unwrap().accepted);
     assert_eq!(planner_calls, 1);
+}
+
+/// Turns one setting off while the toolchain probe runs, as an operator could.
+struct RevokingSandbox<'a> {
+    config: &'a Path,
+    on: &'a str,
+    off: &'a str,
+}
+
+impl HardSandbox for RevokingSandbox<'_> {
+    fn run(&self, _: &[String], _: &Path, _: &BTreeMap<String, String>, _: u64) -> SandboxOutcome {
+        let policy = std::fs::read_to_string(self.config).unwrap();
+        let next = policy.replacen(self.on, self.off, 1);
+        assert_ne!(next, policy, "the fixture config has no setting to turn off");
+        std::fs::write(self.config, next).unwrap();
+        SandboxOutcome {
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: false,
+        }
+    }
+    fn name(&self) -> &'static str {
+        "revoking"
+    }
+}
+
+/// The probe can take `TOOLCHAIN_PROBE_SEC`, so authority read before it is
+/// stale: a gate or provider turned off meanwhile gets no first prompt.
+#[test]
+fn authority_revoked_during_the_toolchain_probe_stops_the_first_prompt() {
+    let writes = ("writes_enabled: true", "writes_enabled: false");
+    let claude = (
+        "      claude:\n        enabled: true",
+        "      claude:\n        enabled: false",
+    );
+    for (provider, (on, off), gate) in [
+        ("scripted", writes, "writes_enabled"),
+        ("claude", claude, "cloud_provider"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = loop_ctx(dir.path());
+        let clone = clone_into_workspace(&ctx, dir.path());
+        std::fs::create_dir_all(clone.join("src")).unwrap();
+        std::fs::write(clone.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            clone.join("Cargo.toml"),
+            "[package]\nname='probe-target'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        prepare_cargo(&clone, dir.path());
+        let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+        let checks = [Check::new("check", vec!["cargo".into(), "check".into()]).unwrap()];
+        let sandbox = RevokingSandbox {
+            config: &ctx.config_path,
+            on,
+            off,
+        };
+        let mut p = params(&checks, &[], &[]);
+        p.sandbox = Some(&sandbox);
+        let model = ScriptedProposer {
+            provider,
+            ..ScriptedProposer::new(&[&block("note.txt", "hello")])
+        };
+        let result = run_real_repo_loop(&ctx, &ws, &model, &p);
+        assert_eq!(model.prompts.borrow().len(), 0, "{gate}: prompted on stale authority");
+        let error = result.expect_err("revoked authority must refuse the run");
+        assert_eq!(cgagentharness::agentic::cli::exit_code_for(&error), 4, "{gate}");
+        assert_eq!(error.details["failed_gate"], gate);
+    }
 }
 
 #[cfg(target_os = "macos")]

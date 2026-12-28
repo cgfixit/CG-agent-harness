@@ -666,11 +666,9 @@ pub fn run_real_repo_loop(
     let mut created_paths: Vec<String> = Vec::new();
     let mut iterations: Vec<RealRepoLoopIteration> = Vec::new();
     for step in 1..=p.max_iterations {
-        // A later iteration follows a model call and checks: reload policy
-        // before it reads, retrieves or sends anything again.
-        if step > 1 {
-            require_run_gates(ctx, client, p.reason, p.confirm)?;
-        }
+        // The first iteration follows the toolchain probe, a later one a model
+        // call and checks: reload policy before it reads, retrieves or sends.
+        require_run_gates(ctx, client, p.reason, p.confirm)?;
         let quoted_context = p
             .context
             .filter(|c| !c.is_empty())
