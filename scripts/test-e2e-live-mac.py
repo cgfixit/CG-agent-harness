@@ -231,7 +231,7 @@ class Coverage(unittest.TestCase):
 
     def test_source_order_across_view_counts_and_named_shorts(self):
         source = ['Latest from Outdoors\n3:45\nNow playing\nGarden walk\n4.6K 13h ago\nOut',
-                  'doors\nNew CC\nLatest Shorts from Growers\nNew\nSpring rain\n420 views · 1d ago\n'
+                  'doors\nNew CC\nLatest Shorts from Growers\nNew\nSpring rain\n420 views · 1d ago\n',
                   'New\nNew pots\n2K views · 2d ago\nShow more\nTop news\nIsland hike\nTrails\n300K 3h ago']
         pairs = [('garden walk', 'outdoors'), ('spring rain', 'growers'), ('new pots', 'growers'),
                  ('island hike', 'trails')]
@@ -256,7 +256,8 @@ class Coverage(unittest.TestCase):
         answer = '\n'.join(f'{n}. {v}' for n, v in enumerate(VIDEOS, 1))
         reversed_rows = '\n'.join(f'Garden tour {n}\nGrowers' for n in reversed(range(10)))
         valid = '\n'.join(f'Garden tour {n}\nGrowers' for n in range(10))
-        for pages in (None, [], ['Loading'], [reversed_rows], [valid, ' '], [valid.ljust(4001)],
+        truncated_title = valid.replace('Garden tour 7', 'See Garden tour 7')
+        for pages in (None, [], ['Loading'], [reversed_rows], [truncated_title], [valid, ' '], [valid.ljust(4001)],
                       [valid, 'second', 'third', 'fourth'], [valid, 1]):
             for strict in (False, True):
                 with self.subTest(pages=pages, strict=strict):
