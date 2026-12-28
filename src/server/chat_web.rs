@@ -1879,22 +1879,10 @@ async fn run_inner(
         let mut delivered_in_batch = false;
         let mut review_listing = None;
         for (index, call) in calls.iter().enumerate() {
-            let id = call["id"]
-                .as_str()
-                .filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= 128
-                        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-                })
-                .ok_or_else(|| error("WEB_TOOL_RESPONSE", "invalid tool call identifier"))?;
-            if call["type"] != "function" {
-                return Err(error("WEB_TOOL_RESPONSE", "unsupported tool call type"));
-            }
+            // The whole batch passed the protocol checks above.
+            let id = call["id"].as_str().unwrap_or("");
             let name = call["function"]["name"].as_str().unwrap_or("");
-            let args = call["function"]["arguments"]
-                .as_str()
-                .filter(|s| s.len() <= 4096)
-                .ok_or_else(|| error("WEB_TOOL_ARGUMENTS", "invalid tool arguments"))?;
+            let args = call["function"]["arguments"].as_str().unwrap_or("");
             if index >= affordable {
                 // Past the allowance: nothing is resolved, charged or sent.
                 // This tool result already tells the model that tools are closed.
@@ -2014,23 +2002,22 @@ async fn run_inner(
                         // the model already spent the turn that produced it.
                         let raw_len = args.query.chars().count();
                         let query = args.query.split_whitespace().collect::<Vec<_>>().join(" ");
-                        let planned =
-                            if !(1..=10).contains(&args.count) || raw_len > crate::server::schemas::MAX_WEB_QUERY_LEN {
-                                Err(error(
-                                    "WEB_BAD_QUERY",
-                                    "search needs a query of 1–200 characters and 1–10 results",
-                                ))
-                            } else {
-                                match crate::server::web_intent::parse_with_count(&query, args.count) {
-                                    crate::server::web_intent::WebIntentParse::Rewrite(intent) => {
-                                        Ok((intent.query(), intent.count))
-                                    }
-                                    crate::server::web_intent::WebIntentParse::PassThrough => Ok((query, args.count)),
-                                    crate::server::web_intent::WebIntentParse::Invalid(message) => {
-                                        Err(error("WEB_BAD_QUERY", &message))
-                                    }
+                        let planned = if raw_len > crate::server::schemas::MAX_WEB_QUERY_LEN {
+                            Err(error(
+                                "WEB_BAD_QUERY",
+                                "search needs a query of 1–200 characters and 1–10 results",
+                            ))
+                        } else {
+                            match crate::server::web_intent::parse_with_count(&query, args.count) {
+                                crate::server::web_intent::WebIntentParse::Rewrite(intent) => {
+                                    Ok((intent.query(), intent.count))
                                 }
-                            };
+                                crate::server::web_intent::WebIntentParse::PassThrough => Ok((query, args.count)),
+                                crate::server::web_intent::WebIntentParse::Invalid(message) => {
+                                    Err(error("WEB_BAD_QUERY", &message))
+                                }
+                            }
+                        };
                         match planned {
                             Err(failure) => Err(failure),
                             Ok((query, count)) => {
