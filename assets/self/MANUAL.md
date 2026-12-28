@@ -221,14 +221,14 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - POST `/api/web/check`, `/api/web/fetch`, `/api/web/search`, `/api/web/inject`, `/api/web/forget`: Check, read, search, stage/drop extract
 - POST `/api/web/research`, `/api/web/research/cancel`: Research (`engine: "provider"` for provider discovery), cancel
 - GET `/api/web/research/jobs/{job_id}`: Job
-- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins, read_only?}`
+- POST `/api/browser/run`, `/api/browser/jobs`: Admin `{task, origins, read_only?, include_page_evidence?}` (read-only evidence)
 - GET `/api/browser/jobs/{job_id}`: Admin report, pending request
 - POST `/api/browser/jobs/{job_id}/cancel`, `/api/browser/jobs/{job_id}/deny`: Admin stop/deny
 - POST `/api/browser/jobs/{job_id}/approve`: Admin one-shot `{request, sha256, confirm, reason}`
-- GET `/api/mcp`: Declared capabilities
 
 ## api: registered routes (part 5)
 
+- GET `/api/mcp`: Declared capabilities
 - POST `/api/mcp/call`: Confirmed tool call
 - GET `/api/github/status`, `/api/agent/checks`, `/api/notifications`: Git posture, checks, delivery metadata
 - POST `/api/agent/run`: Synchronous run

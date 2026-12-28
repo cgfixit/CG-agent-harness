@@ -539,6 +539,9 @@ pub trait Driver {
     fn read_only(&self) -> bool {
         false
     }
+    fn include_page_evidence(&self) -> bool {
+        false
+    }
 }
 
 /// Fixture controls a sidecar session can start with. Only test-support
@@ -571,6 +574,7 @@ struct Sidecar {
     proxy_port: Option<u16>,
     /// Started with `Holds::Background`.
     read_only: bool,
+    include_page_evidence: bool,
 }
 
 impl Sidecar {
@@ -653,6 +657,7 @@ impl Sidecar {
             deadline: None,
             proxy_port: None,
             read_only: false,
+            include_page_evidence: false,
         })
     }
 
@@ -784,6 +789,10 @@ impl Driver for Sidecar {
 
     fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    fn include_page_evidence(&self) -> bool {
+        self.include_page_evidence
     }
 }
 
@@ -1263,6 +1272,7 @@ pub struct TaskMode {
     /// `--read-only`: a write the model's action causes is held as
     /// background, never asked about, and does not end the task.
     pub read_only: bool,
+    pub include_page_evidence: bool,
 }
 
 /// Run one operator task with the local model. Grants come only from
@@ -1280,6 +1290,7 @@ fn run_task(
     TaskMode {
         allow_private,
         read_only,
+        include_page_evidence,
     }: TaskMode,
 ) -> Result<Value, String> {
     let mut session = Session::general(origins).map_err(|err| format!("{err:?}"))?;
@@ -1310,6 +1321,7 @@ fn run_task(
         FixtureSeams::default(),
     )?;
     sidecar.deadline = deadline;
+    sidecar.include_page_evidence = include_page_evidence;
     let tools = browser_tools();
     let mut chat = |messages: &[Value]| {
         ollama_chat(server, model, messages, &tools, call_timeout(deadline))
@@ -1554,6 +1566,7 @@ fn model_loop(
     let mut answer = None;
     let mut last_text = String::new();
     let mut last_url = Value::Null;
+    let mut page_evidence = (sidecar.read_only() && sidecar.include_page_evidence()).then(Vec::new);
     let mut transcript = Vec::new();
     let mut refused_in_a_row = 0;
     let mut stopped = None;
@@ -1681,6 +1694,12 @@ fn model_loop(
                 }
             }
             if let Some(text) = outcome.get("text").and_then(Value::as_str) {
+                if let (Some(pages), Some(op)) = (&mut page_evidence, &wire) {
+                    if last_url != outcome["url"] || name == "navigate" {
+                        pages.clear();
+                    }
+                    retain_observed_page(pages, op, text);
+                }
                 last_text = text.to_string();
                 last_url = outcome["url"].clone();
             }
@@ -1692,6 +1711,13 @@ fn model_loop(
             }
             if outcome.get("elements").is_some() {
                 retire_observations(&mut messages);
+                if let (Some(pages), Some(op)) = (&page_evidence, &wire) {
+                    let page = op["page"].as_u64().unwrap_or(1);
+                    if page > 1 && op["find"].is_null() && !pages.is_empty() {
+                        let count = pages.len().min((page - 1) as usize);
+                        outcome["earlier_pages"] = json!(&pages[..count]);
+                    }
+                }
             }
             let failed = action_failed(&outcome);
             failed_this_turn |= blocks_finish(&outcome);
@@ -1725,7 +1751,7 @@ fn model_loop(
     } else if stopped.is_none() {
         stopped = Some(format!("browser turn limit reached ({max_turns})"));
     }
-    Ok(json!({
+    let mut report = json!({
         "finished": answer.is_some(),
         "answer": answer,
         "stopped": stopped,
@@ -1739,7 +1765,23 @@ fn model_loop(
         "final_url": last_url,
         "page_text": last_text,
         "transcript": transcript,
-    }))
+    });
+    if let Some(pages) = page_evidence {
+        report["page_evidence"] = json!(pages);
+    }
+    Ok(report)
+}
+
+fn retain_observed_page(pages: &mut Vec<String>, op: &Value, text: &str) {
+    let page = op["page"].as_u64().unwrap_or(1);
+    if !(1..=3).contains(&page) || !op["find"].is_null() || text.trim().is_empty() {
+        return;
+    }
+    let index = page as usize - 1;
+    if index <= pages.len() && pages.get(index).is_none_or(|old| old != text) {
+        pages.truncate(index);
+        pages.push(text.chars().take(4_000).collect());
+    }
 }
 
 fn run_qwen_fixture(script: &Path, headless: bool, model: &str, server: &ModelServer) -> Result<String, String> {
@@ -1755,6 +1797,7 @@ fn run_qwen_fixture(script: &Path, headless: bool, model: &str, server: &ModelSe
         TaskMode {
             allow_private: cfg!(feature = "test-support"),
             read_only: false,
+            include_page_evidence: false,
         },
     )?;
     let ps = ollama_get(server, "/api/ps").unwrap_or_else(|err| json!({"error": err}));
@@ -4286,6 +4329,7 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
     let mut takeover_wait = None;
     let mut allow_private = false;
     let mut read_only = false;
+    let mut include_page_evidence = false;
     let started = Instant::now();
     let mut deadline = None;
     for raw in args {
@@ -4299,6 +4343,7 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
             ("--allow-private", None) if cfg!(feature = "test-support") => allow_private = true,
             // No write the model causes is put to the operator or ends the task.
             ("--read-only", None) => read_only = true,
+            ("--include-page-evidence", None) => include_page_evidence = true,
             // How long a held request waits for the job's server to decide.
             ("--takeover-wait-sec", Some(v)) if v.parse::<u64>().is_ok_and(|n| (1..=600).contains(&n)) => {
                 takeover_wait = v.parse().ok().map(Duration::from_secs)
@@ -4359,6 +4404,10 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
         eprintln!("cgagentharness: --read-only is for browser run only");
         return 3;
     }
+    if include_page_evidence && !read_only {
+        eprintln!("cgagentharness: --include-page-evidence needs --read-only");
+        return 3;
+    }
     // A read-only task asks no one, so a wait for an answer contradicts it.
     if read_only && takeover_wait.is_some() {
         eprintln!("cgagentharness: --read-only and --takeover-wait-sec contradict each other");
@@ -4394,6 +4443,7 @@ fn dispatch(args: &[OsString], browse: bool) -> u8 {
                 TaskMode {
                     allow_private,
                     read_only,
+                    include_page_evidence,
                 },
             ) {
                 Ok(report) => {
@@ -5613,6 +5663,7 @@ mod tests {
         assert_eq!(turn, 3, "{report}");
         assert_eq!(report["finished"], true, "{report}");
         assert_eq!(report["read_only"], true, "{report}");
+        assert!(report.get("page_evidence").is_none());
         assert!(system.contains("This task is read-only"), "{system}");
         assert!(!system.contains("held_for_operator"), "{system}");
         let rows = report["for_operator"].as_array().unwrap();
@@ -5907,6 +5958,92 @@ mod tests {
         // The rest of a batch still runs after one.
         let (_, ops) = run_batch(&[("click", "Autosaves"), ("navigate", "https://example.com/next")]);
         assert_eq!(ops, ["navigate", "click auto", "navigate"]);
+    }
+
+    #[test]
+    fn a_changed_page_discards_only_its_stale_suffix() {
+        let mut pages = vec!["first".into(), "old".into(), "stale".into()];
+        retain_observed_page(&mut pages, &json!({"page":1}), "first");
+        assert_eq!(pages, ["first", "old", "stale"]);
+        retain_observed_page(&mut pages, &json!({"page":2}), "new");
+        assert_eq!(pages, ["first", "new"]);
+        retain_observed_page(&mut pages, &json!({"page":1}), "reloaded");
+        retain_observed_page(&mut pages, &json!({"page":3}), "gap");
+        assert_eq!(pages, ["reloaded"]);
+    }
+
+    #[test]
+    fn page_evidence_keeps_only_the_final_documents_unfiltered_prefix() {
+        struct Pages {
+            url: String,
+        }
+        impl Driver for Pages {
+            fn read_only(&self) -> bool {
+                true
+            }
+            fn include_page_evidence(&self) -> bool {
+                true
+            }
+            fn call(&mut self, op: Value) -> Result<Value, String> {
+                if let Some(url) = op["url"].as_str() {
+                    self.url = url.to_string();
+                }
+                let text = match (op["page"].as_u64(), op["find"].as_str()) {
+                    (_, Some(_)) => "filtered",
+                    (Some(1), _) => "results",
+                    (Some(2), _) => "second",
+                    (Some(3), _) => "third",
+                    (Some(4), _) => "fourth",
+                    (Some(_), _) => "",
+                    _ if self.url.ends_with('/') => "landing",
+                    _ => "loading",
+                };
+                Ok(json!({"ok": true, "result": {"url": self.url, "text": text, "elements": []}}))
+            }
+        }
+        let origins = vec!["https://example.com".to_string()];
+        let mut session = Session::general(&origins).unwrap();
+        let mut page = Pages { url: String::new() };
+        let steps = [
+            ("navigate", json!({"url":"https://example.com/"})),
+            ("navigate", json!({"url":"https://example.com/results"})),
+            ("observe", json!({"page":1})),
+            ("observe", json!({"page":2, "find":"query"})),
+            ("observe", json!({"page":"2"})),
+            ("observe", json!({"page":3})),
+            ("observe", json!({"page":4})),
+            ("observe", json!({"page":9})),
+        ];
+        let mut actions = steps.iter();
+        let mut views = Vec::new();
+        let mut chat = |messages: &[Value]| {
+            let last = messages.last().unwrap();
+            if last["role"] == "tool" {
+                views.push(serde_json::from_str::<Value>(last["content"].as_str().unwrap()).unwrap());
+            }
+            let (name, args) = actions.next().unwrap();
+            Ok(json!({"message":{"tool_calls":[{"function":{"name":name, "arguments":args}}]}}))
+        };
+        let task = "Read https://example.com/results";
+        let report = model_loop(
+            &mut session,
+            &mut page,
+            &mut chat,
+            &|_| None,
+            task,
+            &origins,
+            steps.len(),
+        )
+        .unwrap();
+        assert_eq!(report["page_evidence"], json!(["results", "second", "third"]));
+        assert_eq!(report["page_text"], "");
+        assert_eq!(report["final_url"], "https://example.com/results");
+        assert_eq!(report["finished"], false);
+        assert!(views[..4].iter().all(|view| view.get("earlier_pages").is_none()));
+        assert_eq!(views[4]["earlier_pages"], json!(["results"]));
+        assert_eq!(views[5]["earlier_pages"], json!(["results", "second"]));
+        assert_eq!(views[6]["earlier_pages"], report["page_evidence"]);
+        assert!(!report["transcript"].to_string().contains("earlier_pages"));
     }
 
     #[test]

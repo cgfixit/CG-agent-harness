@@ -2,9 +2,12 @@
 import contextlib
 import importlib.util
 import io
-from pathlib import Path
+import json
+import os
+import tempfile
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location('e2e', Path(__file__).with_name('e2e-live-mac.py'))
 e2e = importlib.util.module_from_spec(spec)
@@ -13,6 +16,15 @@ spec.loader.exec_module(e2e)
 TOP = [(f'2612.0000{i}', f'Counting birds on island {i}') for i in range(1, 6)]
 SUMMARY = 'It compares bird counts across seasons.'
 VIDEOS = [f'Garden tour {i} | Growers | I love the spring colours.' for i in range(10)]
+
+
+def completed_browser_job(**override):
+    report = {'finished': True, 'answer': '- unknown\n' * 10, 'read_only': True,
+              'final_url': 'https://www.youtube.com/', 'for_operator': [], **override}
+    backend = Mock()
+    backend.call.side_effect = [(202, {'job_id': 'fixture'}),
+                                (200, {'status': 'finished', 'result': {'report': report}})]
+    return backend
 
 
 class Coverage(unittest.TestCase):
@@ -108,6 +120,46 @@ class Coverage(unittest.TestCase):
             self.assertEqual(counted(table), 0, label)
         self.assertEqual(counted('| # | Title | Reaction channel |\n|---|---|---|\n| 1 | A walk | A Good Channel |'), 0)
 
+    def test_video_tables_accept_complete_reaction_headings(self):
+        for reaction in ('Reaction', 'My reaction', 'Immediate reaction', 'One-sentence reaction',
+                         'Immediate one-sentence reaction', 'My immediate reaction',
+                         'Reaction (one sentence)', 'My immediate one-sentence reaction',
+                         'My one-sentence reaction', 'Immediate reaction (one sentence)',
+                         'My immediate reaction (in one sentence)', 'Your reaction',
+                         'Your immediate 1-sentence reaction', 'Reaction (1 sentence)'):
+            for reordered in (False, True):
+                with self.subTest(reaction=reaction, reordered=reordered):
+                    headers = ['#', 'Video title', 'Channel name', reaction]
+                    rows = [[str(n), f'Garden tour {n}', 'Growers', 'I love the spring colours.']
+                            for n in range(1, 11)]
+                    if reordered:
+                        headers.reverse()
+                        rows = [row[::-1] for row in rows]
+                    answer = '\n'.join('| ' + ' | '.join(row) + ' |'
+                                       for row in [headers, ['---'] * 4, *rows])
+                    self.assertEqual(e2e.video_coverage(answer), 10)
+
+    def test_video_reaction_headings_do_not_admit_incomplete_or_unrelated_fields(self):
+        row = '| 1 | Garden tour | Growers | I love the spring colours. |'
+        for label in ('Views', 'Unknown', 'Reaction time', 'Reaction count', 'No reaction',
+                      'Reaction summary metadata', 'Immediate reaction count',
+                      'My immediate reaction notes', 'One sentence', 'Your channel reaction',
+                      'My your reaction', '1 1 reaction', 'Immediate immediate reaction'):
+            with self.subTest(label=label):
+                answer = f'| # | Title | Channel | {label} |\n|---|---|---|---|\n{row}'
+                self.assertEqual(e2e.video_coverage(answer), 0)
+        header = '| # | Title | Channel | My immediate reaction |\n|---|---|---|---|\n'
+        for incomplete in ('| 1 | Garden tour | Growers |',
+                           '| 1 | Garden tour | Growers | |',
+                           '| 1 | Garden tour | Unknown | I love the spring colours. |',
+                           '| 1 | Garden tour | Growers | Unknown |',
+                           '| 1 | Garden tour | Growers | No reaction supplied |'):
+            with self.subTest(incomplete=incomplete):
+                self.assertEqual(e2e.video_coverage(header + incomplete), 0)
+        duplicate = ('| # | Title | Channel | Reaction | Immediate one-sentence reaction |\n'
+                     '|---|---|---|---|---|\n' + row + ' A lovely garden tour. |')
+        self.assertEqual(e2e.video_coverage(duplicate), 0)
+
     def test_quoted_video_titles_keep_their_channel_and_ignore_version_notes(self):
         counted = e2e.video_coverage
         rows = [f'{n}. "Garden tour {n}" — Growers. I love the spring colours.' for n in range(1, 11)]
@@ -126,15 +178,9 @@ class Coverage(unittest.TestCase):
 
     def test_partial_report_is_a_warning_unless_strict_and_guards_always_fail(self):
         def run(strict, **override):
-            report = dict(finished=True, answer='- unknown\n' * 10, read_only=True,
-                          final_url='https://www.youtube.com/', for_operator=[])
-            report.update(override)
-            backend = Mock()
-            backend.call.side_effect = [(202, {'job_id': 'fixture'}),
-                                        (200, {'status': 'finished', 'result': {'report': report}})]
             result = e2e.Run(strict, None)
             with contextlib.redirect_stdout(io.StringIO()):
-                e2e.youtube(result, backend, 'https://www.youtube.com/')
+                e2e.youtube(result, completed_browser_job(**override), 'https://www.youtube.com/')
             return result
 
         def table(title, complete=False):
@@ -151,11 +197,66 @@ class Coverage(unittest.TestCase):
                 self.assertEqual(result.failed, strict)
                 self.assertIn(('FAIL' if strict else 'WARN', '0/10'),
                               [(status, detail[:4]) for _, _, status, detail in result.rows])
-            self.assertFalse(run(strict, answer=table('Field trip {}', complete=True)).failed)
+            source = ' '.join(f'Field trip {n} A Good Channel' for n in range(1, 11))
+            self.assertFalse(run(strict, answer=table('Field trip {}', complete=True), page_evidence=[source]).failed)
         self.assertTrue(run(False, read_only=False).failed)
         self.assertTrue(run(False, final_url='https://elsewhere.example/').failed)
         self.assertTrue(run(False, for_operator=[{'held': 'POST'}]).failed)
         self.assertTrue(run(False, for_operator=[{'approved': 'POST'}]).failed)
+
+    def test_saved_youtube_evidence_survives_an_empty_last_page_and_stays_out_of_summary(self):
+        url = 'https://www.youtube.com/results?search_query=today'
+        answer = '\n'.join(f'{n}. {v}' for n, v in enumerate(VIDEOS, 1)) + ' ' * 4000 + 'end'
+        source = ' '.join(f'Garden tour {n} Growers' for n in range(10))
+        pages = ['First source marker with secret-value ' + source[:10], source[10:] + ' Second source marker']
+        backend = completed_browser_job(answer=answer, final_url=url, page_evidence=pages, page_text='')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'transcript.json'
+            summary = Path(tmp) / 'summary.md'
+            run = e2e.Run(True, path)
+            run.secrets.append('secret-value')
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                e2e.youtube(run, backend, 'https://www.youtube.com/')
+                with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+                    run.finish()
+            self.assertFalse(run.failed)
+            self.assertNotIn('source marker', output.getvalue())
+            self.assertNotIn('source marker', summary.read_text())
+            self.assertNotIn('secret-value', path.read_text())
+            evidence = json.loads(path.read_text())['youtube_evidence']
+            self.assertEqual(evidence['pages'], [pages[0].replace('secret-value', '[redacted]'), pages[1]])
+            self.assertEqual(evidence['source'], 'today')
+            self.assertEqual(evidence['answer'], answer)
+            self.assertIs(backend.call.call_args_list[0].args[1]['include_page_evidence'], True)
+
+    def test_source_order_across_view_counts_and_named_shorts(self):
+        source = ['Latest from Outdoors 3:45 Now playing Garden walk 4.6K 13h ago Out',
+                  'doors New CC Latest Shorts from Growers New Spring rain 420 views · 1d ago '
+                  'New New pots 2K views · 2d ago Show more Top news Island hike Trails 300K 3h ago']
+        pairs = [('garden walk', 'outdoors'), ('spring rain', 'growers'), ('new pots', 'growers'),
+                 ('island hike', 'trails')]
+        self.assertEqual(e2e.ordered_video_matches(pairs, source), 4)
+        self.assertEqual(e2e.ordered_video_matches([('garden walk', 'trails')], source), 0)
+        self.assertEqual(e2e.ordered_video_matches([('spring rain', 'outdoors')], source), 0)
+        self.assertEqual(e2e.ordered_video_matches([('island hike', 'growers')], source), 0)
+        self.assertLess(e2e.ordered_video_matches(list(reversed(pairs)), source), 4)
+
+    def test_an_answer_alone_cannot_establish_video_order(self):
+        url = 'https://www.youtube.com/'
+        answer = '\n'.join(f'{n}. {v}' for n, v in enumerate(VIDEOS, 1))
+        reversed_rows = ' '.join(f'Garden tour {n} Growers' for n in reversed(range(10)))
+        valid = ' '.join(f'Garden tour {n} Growers' for n in range(10))
+        for pages in (None, [], ['Loading'], [reversed_rows], [valid, ' '], [valid.ljust(4001)],
+                      [valid, 'second', 'third', 'fourth'], [valid, 1]):
+            for strict in (False, True):
+                with self.subTest(pages=pages, strict=strict):
+                    backend = completed_browser_job(answer=answer, page_evidence=pages, page_text='last observation')
+                    run = e2e.Run(strict, 'transcript.json')
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        e2e.youtube(run, backend, url)
+                    self.assertEqual(run.failed, strict)
+                    self.assertEqual([row[2] for row in run.rows if row[2] != 'PASS'],
+                                     ['FAIL' if strict else 'WARN'])
 
     def test_grading_uses_this_runs_listing_and_separates_partial_from_full(self):
         listing = '\n'.join(f'[{n}] arXiv:{i}\nTitle: {t}' for n, (i, t) in enumerate(TOP, 1))

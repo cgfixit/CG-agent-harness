@@ -14,8 +14,8 @@ against the Mac's real Ollama, real Chrome and the public web:
   4. structured memory: a chat turn proposes a fact, applied with confirm+reason;
   5. arXiv: today's newest papers in one category, read through the harness's
      allowlisted fetch (ground truth), then by the model with its web tool;
-  6. /browse: the model scans the YouTube landing page in Chrome and reacts to
-     the first ten videos.
+  6. /browse: the model reacts to ten YouTube videos in Chrome. Compare the
+     answer with youtube_evidence.pages in --out to check first-ten rank.
 
 The operator's own home (~/.CGagentHarness) is never read or written; every
 credential here is generated for this run and never printed. Cloud keys are
@@ -50,7 +50,6 @@ OLLAMA = 'http://127.0.0.1:11434'
 CHROME = Path('/Applications/Google Chrome.app')
 STAGES = {'structured', 'arxiv', 'browse'}
 ARXIV_ID = re.compile(r'(?<![\w.])(\d{4}\.\d{4,5})(?:v\d+)?(?!\w|\.\d)')
-# A label for one paper's study description. It matches both raw text and words().
 SUMMARY_LABEL = (r'(?:(?:one[- ])?(?:plain[- ])?sentence(?: (?:summary|description))?'
                  r'|(?:paper )?summary|description|what it studies)')
 LISTING_ENTRY = re.compile(r'(?m)^[ \t]*\[\d+\][ \t]+arXiv:(\d{4}\.\d{4,5})\b')
@@ -67,6 +66,7 @@ class Run:
         self.out = out
         self.rows = []      # (stage, check, status, detail)
         self.notes = {}     # stage -> Markdown shown in the summary
+        self.youtube_evidence = None
         self.secrets = []   # values never printed
         self.started = time.monotonic()
         self.stage = ''
@@ -132,8 +132,10 @@ class Run:
             with open(target, 'a', encoding='utf-8') as handle:
                 handle.write(summary)
         if self.out:
-            Path(self.out).write_text(self.redact(json.dumps(
-                {'rows': self.rows, 'notes': self.notes}, indent=2)))
+            transcript = {'rows': self.rows, 'notes': self.notes}
+            if self.youtube_evidence is not None:
+                transcript['youtube_evidence'] = self.youtube_evidence
+            Path(self.out).write_text(self.redact(json.dumps(transcript, indent=2)), encoding='utf-8')
         print(summary, flush=True)
 
 
@@ -484,9 +486,7 @@ def missing(text):
 
 
 def has_prose(text):
-    # A presence check only. Three distinct words exclude empty labels and one-word reactions.
     text = re.sub(rf'^(?:{SUMMARY_LABEL}|reaction)\b *', '', words(text))
-    # A stated gap is not prose, however long its explanation.
     if re.match(r'(?:n a|unavailable|not (?:available|provided|shown|delivered|supplied|stated|given)'
                 r'|no abstract(?: (?:available|provided|shown|supplied|given)|$)'
                 r'|not in (?:the |this )?(?:excerpt|listing|source|text))\b', text):
@@ -563,7 +563,6 @@ def paper_entries(answer, listing):
             continue
         # A title can precede its ID. Labeled fields belong to the current item.
         line = re.sub(rf'(?i)^[-*+]\s+(?=(?:title|{SUMMARY_LABEL}|(?:arxiv )?id)\s*:)', '', line)
-        # A second labeled title opens the next paper when titles precede IDs.
         titled = re.match(r'(?i)title\s*:', line)
         next_title = titled and (has_title or not item)
         identifier = ARXIV_ID.search(line)
@@ -666,11 +665,10 @@ def check_papers(run, top, answer, listing_text):
 
 
 def video_fields(answer):
-    """A table header fixes the field positions until the end of that table."""
     required = ('title', 'channel', 'reaction')
     aliases = {'video': 'title', 'video title': 'title', 'channel name': 'channel'}
-    # The task asks for an "immediate one-sentence reaction", so a heading may repeat any of that.
-    reaction_label = r'(?:(?:my|your|immediate|one|1|sentence) )*reaction(?: (?:one|1) sentence)?'
+    reaction_label = (r'(?:(?:my|your) )?(?:immediate )?(?:(?:one|1) sentence reaction'
+                      r'|reaction(?: (?:in )?(?:one|1) sentence)?)')
     header = None
     items = entries(answer)
     for index, item in enumerate(items):
@@ -680,7 +678,7 @@ def video_fields(answer):
         # Split after the closing quote so a dash or "by" in the title cannot
         # supply the channel. A parenthetical version note is outside the title.
         quoted = re.fullmatch(r'(?:"([^"\n]+)"|“([^”\n]+)”)(?:[ \t]+\([^()\n]*\))?'
-                              r'[ \t]+(?:[-–—]|by)[ \t]+(.+)', item, re.S)
+                              r'[ \t]+(?:[-–—]|by)[ \t]+(.+)', item, re.DOTALL)
         if quoted:
             fields = [quoted[1] or quoted[2],
                       *re.split(r'[ \t]+[-–—][ \t]+|\n|\.[ \t]+', quoted[3], maxsplit=1)]
@@ -698,7 +696,6 @@ def video_fields(answer):
                 if len(fields) != len(header) or any(header.count(label) != 1 for label in required):
                     continue
                 fields = [fields[header.index(label)] for label in required]
-            # Without a header, a leading number in three fields can be a real title.
             elif len(fields) == 4 and fields[0].strip().isdigit():
                 fields = fields[1:]
         elif re.search(r'(?i)\bchannel\s*:', item):
@@ -711,15 +708,40 @@ def video_fields(answer):
             yield fields
 
 
-def video_coverage(answer):
-    """Check fields and distinctness. The browser has no independent video catalogue."""
-    complete = set()
+def complete_videos(answer):
     for fields in video_fields(answer):
         title, channel, reaction = (re.sub(r'(?i)^(?:title|channel|reaction)\s*:', '', field.strip(' \n,;–—-'))
                                     for field in fields)
         if not missing(title) and not missing(channel) and words(reaction) != words(title) and has_prose(reaction):
-            complete.add((words(title), words(channel)))
-    return len(complete)
+            yield words(title), words(channel)
+
+
+def video_coverage(answer):
+    return len(set(complete_videos(answer)))
+
+
+def ordered_video_matches(pairs, pages):
+    """Count the matching prefix. Text order alone cannot establish first-ten rank."""
+    source = ' ' + words(''.join(pages)) + ' '
+    views = r'\d+(?: \d+)?[kmb]?'
+    age = r'\d+(?:mo|[smhdwy]| (?:minute|hour|day|week|month|year)s?) ago'
+    start = 0
+    for index, (title, channel) in enumerate(pairs):
+        for match in re.compile(rf' {re.escape(title)}(?= )').finditer(source, start):
+            tail = source[match.end():]
+            direct = re.match(rf' (?:{views}(?: views?)? {age} )?{re.escape(channel)} ', tail)
+            if direct:
+                start = match.end() + direct.end() - 1
+                break
+            # A named Shorts shelf supplies one channel for its cards until Show more.
+            if re.match(rf' {views} views? {age} ', tail):
+                shelf = source[:match.start() + 1].rpartition(' latest shorts from ')[2]
+                if shelf.startswith(f'{channel} new ') and ' show more ' not in shelf:
+                    start = match.end()
+                    break
+        else:
+            return index
+    return len(pairs)
 
 
 def arxiv(run, backend, category):
@@ -743,7 +765,8 @@ def arxiv(run, backend, category):
     backend.call('/api/web', {'enabled': True})
     _, session = backend.call('/api/sessions', {'title': 'live e2e arxiv'}, expected=201)
     prompt = (f'Use your web tool to read {url} . List the first five papers there, each as '
-              'its arXiv ID and title, then one plain sentence on what each studies.')
+              'its arXiv ID and title, then one plain sentence on the question each paper studies. '
+              'Use the abstract. Omit results, percentages and performance comparisons.')
     status, reply = backend.chat(prompt, session['session_id'])
     answer = reply.get('reply') or ''
     run.log('model:\n' + answer[:3000])
@@ -757,23 +780,29 @@ def arxiv(run, backend, category):
 
 def youtube(run, backend, url):
     run.begin('Browse: YouTube landing page reactions')
+    fallback = 'https://www.youtube.com/results?search_query=today'
     task = (f'Open {url} and read the first ten videos on the landing page (title and channel). '
             'If the page shows fewer than ten videos, say so, then open '
-            'https://www.youtube.com/results?search_query=today and use the first ten there instead. '
+            f'{fallback} and use the first ten there instead. '
             # A scroll returns page 1 of the document again, so a model told it may
             # scroll repeats that until its turns run out (#1432).
             'This task is read-only. To read further down, observe with page 2, then 3, instead of '
-            'scrolling. Do not type or press Enter. '
-            'Finish with a numbered list: title, channel, then your immediate one-sentence reaction to each.')
+            'scrolling. Do not type or press Enter. Start at the top of page 1, including earlier_pages. '
+            'Count videos in each section before moving on. Include Latest, Shorts and Top news in '
+            'display order, even without a duration. A "from CHANNEL" heading names that section’s channel. '
+            'Skip channel cards and community posts. Stop as soon as you have ten videos. '
+            'Copy each title from its first word and each channel name exactly. Omit badges like New and CC. '
+            'Do not guess. Finish with a numbered list: '
+            '"title" — channel — your immediate one-sentence reaction to each.')
     # The model gate may still be held by a memory suggestion from an earlier
     # turn (BROWSER_BUSY): nothing started, so wait for it as chat does.
     deadline = time.monotonic() + 600
+    request = {'task': task, 'origins': ['https://www.youtube.com'], 'read_only': True,
+               'include_page_evidence': True}
     while True:
         # read_only: YouTube's log_event POST after a click or scroll is held
         # as background and the task goes on, instead of ending it.
-        status, job = backend.call('/api/browser/jobs',
-                                   {'task': task, 'origins': ['https://www.youtube.com'], 'read_only': True},
-                                   expected=None, timeout=60)
+        status, job = backend.call('/api/browser/jobs', request, expected=None, timeout=60)
         busy = status == 409 and (job.get('detail') or {}).get('code') == 'BROWSER_BUSY'
         if not busy or time.monotonic() > deadline:
             break
@@ -818,7 +847,8 @@ def youtube(run, backend, url):
     run.check('no write was put to the operator', not asked
               and not any('held' in row or 'approved' in row for row in report.get('for_operator') or []),
               f'pending observed={asked}, actions={report.get("for_operator")}')
-    complete = video_coverage(answer)
+    pairs = list(complete_videos(answer))
+    complete = len(set(pairs))
     run.check('ten distinct title and channel pairs with reaction text', complete >= 10,
               f'{complete}/10 complete entries (field presence only, content unchecked)', soft=True)
     # not_granted lists origins the page tried and the grant blocked: the
@@ -829,6 +859,18 @@ def youtube(run, backend, url):
     final = report.get('final_url') or ''
     run.check('the task stayed on the granted origin',
               not final or final.startswith('https://www.youtube.com/'), final)
+    pages = report.get('page_evidence')
+    captured = (report.get('read_only') is True and final in (url, fallback)
+                and isinstance(pages, list) and 1 <= len(pages) <= 3
+                and all(isinstance(page, str) and page.strip() and len(page) <= 4000 for page in pages))
+    if captured:
+        run.youtube_evidence = {'source': 'today' if final == fallback else 'landing',
+                                'pages': pages, 'answer': answer}
+    matches = ordered_video_matches(pairs, pages) if captured else 0
+    run.check('ten title and channel pairs appear in answer order in the observed text',
+              matches == complete == len(pairs) == 10,
+              f'{matches}/10 in order across {len(pairs)} complete rows. Review first-ten rank manually.'
+              if captured else 'No usable source pages. First-ten order unverified.', soft=True)
     run.notes['YouTube reactions'] = (f'{report.get("model_calls_with_tools")} tool calls; final page '
         f'{report.get("final_url")}; {len(blocked)} other origins blocked by the grant.\n\n' + (answer.strip() or f'_stopped: {report.get("stopped")}_')[:4000])
 
@@ -841,7 +883,7 @@ def main():
     parser.add_argument('--youtube-url', default='https://www.youtube.com/')
     parser.add_argument('--tune-timeout', type=float, default=900)
     parser.add_argument('--strict', action='store_true', help='WARN checks fail the run')
-    parser.add_argument('--out', help='JSON transcript')
+    parser.add_argument('--out', help='JSON transcript including observed YouTube text for first-ten review')
     parser.add_argument('--log-dir', default=tempfile.gettempdir())
     parser.add_argument('--skip', default='', help='comma-separated: structured, arxiv, browse')
     args = parser.parse_args()
