@@ -21,13 +21,14 @@ moves the verified pin and [browser use](Browser-Use.md) version.
   or by 2027-02-15
   ([#782](https://github.com/cgfixit/CG-agent-harness/issues/782)).
 - Root [deny policy](../deny.toml) waives unmaintained `unsafe-libyaml`
-  (RUSTSEC-2024-0449), `chrono` (RUSTSEC-2026-0543) and `chrono-tz`
-  (RUSTSEC-2026-0555). Owner `cgfixit` reviews YAML replacements weekly
-  (next by 2027-02-15), the schedule chain by 2027-02-17. Drop a waiver when its crate leaves the lock.
+  (RUSTSEC-2024-0449), `chrono` (RUSTSEC-2026-0543; deprecated in 0.4.46) and
+  `chrono-tz` (RUSTSEC-2026-0555; zone data frozen). `cgfixit` reviews YAML
+  replacements weekly (next 2027-02-15), the schedule chain by 2027-02-17.
+  Drop waivers when crates leave the lock.
 - Bundled SQLite, bounded Tantivy BM25 and the child PDF parser (default
   features off) are intentional. TLS roots follow
-  [trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries). The
-  locked AWS-LC build needs a C compiler. The DOCX reader uses ZIP deflate
+  [trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries). Locked
+  AWS-LC needs a C compiler. The DOCX reader uses ZIP deflate
   and namespace-aware XML; `encoding_rs` decodes pages. Review feature changes with their call sites.
 - Both policies ban telemetry SDKs; duplicate versions warn.
 

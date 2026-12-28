@@ -9,7 +9,7 @@
 `/browse cancel` stops it. Bare first sites imply HTTPS (submit file-like
 names twice). Further grants require URLs.
 
-The [sidecar](../browser/sidecar.mjs) uses Playwright 1.66.0, installed Chrome
+The [sidecar](../browser/sidecar.mjs) uses Playwright 1.66.1, installed Chrome
 and a temporary profile. In clones run
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`.
 The app stages its embedded sidecar beside Playwright in `<home>/browser`
