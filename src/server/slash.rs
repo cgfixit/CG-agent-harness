@@ -893,24 +893,7 @@ fn one_typo(word: &str, target: &str) -> bool {
     if target.len() < 3 || word.is_empty() || !word.bytes().all(|b| b.is_ascii_lowercase()) {
         return false;
     }
-    let (w, t) = (word.as_bytes(), target.as_bytes());
-    let drop_one =
-        |long: &[u8], short: &[u8]| (0..long.len()).any(|i| long[..i] == short[..i] && long[i + 1..] == short[i..]);
-    if w.len() == t.len() + 1 {
-        return drop_one(w, t);
-    }
-    if t.len() == w.len() + 1 {
-        return drop_one(t, w);
-    }
-    if w.len() != t.len() {
-        return false;
-    }
-    let diffs: Vec<usize> = (0..w.len()).filter(|&i| w[i] != t[i]).collect();
-    match diffs.as_slice() {
-        [_] => true,
-        [i, j] => *j == i + 1 && w[*i] == t[*j] && w[*j] == t[*i],
-        _ => false,
-    }
+    crate::common::edit_distance(word, target) == 1 || adjacent_transposition(word, target)
 }
 
 /// The `/loop` tail after an optional `auto` subcommand. `auto` may also follow
