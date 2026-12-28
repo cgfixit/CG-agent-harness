@@ -676,8 +676,10 @@ def video_coverage(answer):
             fields = [quoted[1] or quoted[2],
                       *re.split(r'[ \t]+[-–—][ \t]+|\n|\.[ \t]+', quoted[3], maxsplit=1)]
         elif '|' in item:
-            # A leading row number is not a title.
-            fields = re.sub(r'^\d{1,2}[ \t]*\|', '', item).split('|')
+            fields = item.split('|')
+            # A fourth column in front is a row number. In three, a number is the title.
+            if len(fields) == 4 and fields[0].strip().isdigit():
+                fields = fields[1:]
         elif re.search(r'(?i)\bchannel\s*:', item):
             fields = re.split(r'(?i)\b(?:channel|reaction)\s*:', item)
         else:
