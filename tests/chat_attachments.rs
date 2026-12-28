@@ -762,10 +762,9 @@ async fn account_deletion_audits_a_sweep_that_could_not_finish() {
     };
 
     let answer = delete("first").await.ok().unwrap().0;
-    assert_eq!(
-        (&answer["swept"], &answer["notes_swept"]),
-        (&json!(1), &json!(1)),
-        "{answer}"
+    assert!(
+        answer["swept"] == 1 && answer["notes_swept"] == 1,
+        "each store counts the one file it removed"
     );
     let details = json!({"removed": 1, "retained": 1});
     assert_eq!(
@@ -780,10 +779,9 @@ async fn account_deletion_audits_a_sweep_that_could_not_finish() {
         std::fs::remove_dir(path).unwrap();
     }
     let answer = delete("second").await.ok().unwrap().0;
-    assert_eq!(
-        (&answer["swept"], &answer["notes_swept"]),
-        (&json!(1), &json!(1)),
-        "{answer}"
+    assert!(
+        answer["swept"] == 1 && answer["notes_swept"] == 1,
+        "each store counts the one file it removed"
     );
     assert_eq!(incomplete().len(), 2);
 }
