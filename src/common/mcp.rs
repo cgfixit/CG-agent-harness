@@ -169,14 +169,18 @@ impl StdioClient {
         cmd.current_dir(&wrap.child_cwd);
         #[cfg(target_os = "linux")]
         let supervisor = if capabilities.containment == Containment::Strict {
-            Some(super::mcp_worker::prepare(
-                &mut cmd,
-                worker_exe,
-                timeout,
-                capabilities
-                    .limits
-                    .ok_or_else(|| mcp_err("MCP_CONTAINMENT_UNAVAILABLE", "strict limits missing"))?,
-            )?)
+            let limits = capabilities
+                .limits
+                .ok_or_else(|| mcp_err("MCP_CONTAINMENT_UNAVAILABLE", "strict limits missing"))?;
+            let worker_exe = worker_exe.to_path_buf();
+            // Searches PATH, creates a directory and binds a socket: blocking pool.
+            let (managed, prepared) = tokio::task::spawn_blocking(move || {
+                super::mcp_worker::prepare(&mut cmd, &worker_exe, timeout, limits).map(|prepared| (cmd, prepared))
+            })
+            .await
+            .map_err(|_| mcp_err("MCP_STDIO", "stdio supervisor setup did not finish"))??;
+            cmd = managed;
+            Some(prepared)
         } else {
             None
         };

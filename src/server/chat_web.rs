@@ -939,12 +939,10 @@ pub async fn run_stream(
         if failure.code == "WEB_REVISION_USAGE"
             || failure.details["think_leak"] == true && failure.details.get("usage_reported").is_some()
         {
-            let input = failure.details["prompt_tokens"].as_u64();
-            let output = failure.details["completion_tokens"].as_u64();
-            known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
+            let call = crate::llm::spend::UsageTokens::from_failure(&failure.details);
+            known_completion_tokens = known_completion_tokens.saturating_add(call.output_tokens.unwrap_or(0));
             if let Some(tokens) = &mut usage {
-                tokens.input_tokens = tokens.input_tokens.zip(input).map(|(sum, n)| sum.saturating_add(n));
-                tokens.output_tokens = tokens.output_tokens.zip(output).map(|(sum, n)| sum.saturating_add(n));
+                tokens.add_call(&call);
             }
         }
         match usage {
@@ -1314,7 +1312,15 @@ async fn run_inner(
                             true,
                         )
                         .await
-                        .and_then(|v| parse_chat_response(&v, model)),
+                        .and_then(|v| {
+                            parse_chat_response(&v, model).map_err(|failure| {
+                                if failure.details["think_leak"] == true {
+                                    crate::llm::openai_chat::with_leak_usage(failure, &v)
+                                } else {
+                                    failure
+                                }
+                            })
+                        }),
                     None => {
                         state
                             .chat
@@ -1337,7 +1343,10 @@ async fn run_inner(
                         completion_tokens = completion_tokens.saturating_add(reply.completion_tokens);
                         (reply.reported_prompt_tokens, reply.reported_completion_tokens)
                     }
-                    Err(failure) if failure.details.get("usage_reported").is_some() => {
+                    // A think leak ends the turn, and its usage is added there.
+                    Err(failure)
+                        if failure.details.get("usage_reported").is_some() && failure.details["think_leak"] != true =>
+                    {
                         let input = failure.details["prompt_tokens"].as_u64();
                         let output = failure.details["completion_tokens"].as_u64();
                         prompt_tokens = prompt_tokens.saturating_add(input.unwrap_or(0));

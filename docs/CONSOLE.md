@@ -152,8 +152,9 @@ split the reason at the last `::`. In web queries `--` ends flags.
 | `/web search [--count 1..10] [--engine google\|pages] [--group name] <query>` | Google listings by default; a group searches permitted pages |
 | `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget` | [Read, search or research](SECURE_RESEARCH.md#fetch-discovery-and-research) permitted URLs (check redirects in coverage); manage owned jobs and extracts |
 
-`/agent checks` lists the fixed profiles `cargo-test`, `cargo-fmt`,
-`cargo-clippy`, `pytest` and `ruff`; no shell command is accepted.
+`/agent checks` lists fixed profiles `cargo-test`, `cargo-fmt`,
+`cargo-clippy`, `pytest` and `ruff`. Shell commands are refused.
+`cargo-test` and `cargo-clippy` share one [compiler check](CODING_PIPELINE.md#execution-boundary) before planning.
 
 ### Text-file attachments and prompt preview
 

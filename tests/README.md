@@ -59,10 +59,10 @@ Docs-only classification can skip compile jobs. CI expectations: [docs/INSTALL.m
 
 - [`shim_and_agent_routes.rs`](shim_and_agent_routes.rs): shim argv builder, `/api/agent/run` and `/api/agent/jobs` against the real child, the 409 banner; its self-test cannot report a missing hard sandbox under `CGAH_REQUIRE_CHECK_SANDBOX`.
 - [`agent_schedules.rs`](agent_schedules.rs), [`goal_workflow.rs`](goal_workflow.rs): unreviewed schedules fail closed, at-most-once firing; goal staging never executes.
-- [`agentic_foundations.rs`](agentic_foundations.rs): agentic config, run store, clone jail, sandbox, manifest, registry lock, `gh` argv. With `CGAH_REQUIRE_CHECK_SANDBOX` an unavailable production sandbox fails instead of skipping; CI sets it on macOS for the full run and, for the production-sandbox test, in the bubblewrap job.
+- [`agentic_foundations.rs`](agentic_foundations.rs): agentic config, run store, clone jail, sandbox, manifest, registry lock, `gh` argv. With `CGAH_REQUIRE_CHECK_SANDBOX` an unavailable production sandbox fails instead of skipping; CI sets it for the full run and, for the production-sandbox test, in the bubblewrap job.
 - [`write_policy.rs`](write_policy.rs), [`write_kill_switch.rs`](write_kill_switch.rs), [`git_approval.rs`](git_approval.rs): real git write gates reload per mutation; `CGAGENTHARNESS_AGENTIC_WRITE_DISABLE` still disables; approval integrity.
 - [`exact_edits.rs`](exact_edits.rs), [`real_repo_loop.rs`](real_repo_loop.rs), [`exhausted_run.rs`](exhausted_run.rs): exact-edit proposals, the loop end to end (`CGAH_REQUIRE_CHECK_SANDBOX`), exhausted-run records.
-- [`linux_bwrap.rs`](linux_bwrap.rs), [`macos_cargo.rs`](macos_cargo.rs): bubblewrap acceptance (`CGAH_REQUIRE_LINUX_BWRAP`), including Linux `cc` via `/etc/alternatives`; the macOS Seatbelt cargo build never skips.
+- [`linux_bwrap.rs`](linux_bwrap.rs), [`macos_cargo.rs`](macos_cargo.rs): bubblewrap acceptance (`CGAH_REQUIRE_LINUX_BWRAP`), including Linux `cc` via `/etc/alternatives` and the toolchain probe, required on Ubuntu (full run) and Debian (`linux-bwrap`); the macOS Seatbelt cargo build never skips.
 - [`process_lifecycle.rs`](process_lifecycle.rs), [`process_writer_outcome.rs`](process_writer_outcome.rs): Unix process ownership, deadlines, grandchild kill; output overflow leaves publication indeterminate.
 
 ## Netconnect

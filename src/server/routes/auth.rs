@@ -851,8 +851,15 @@ pub async fn delete_user(
         // Each store takes a fresh snapshot under its own lock. A new account
         // may already have uploaded files while this deletion was waiting.
         let owners = || crate::server::storage_owners(manager);
-        let swept = state.attachments.sweep_deleted_accounts(&owners).unwrap_or(0);
-        let notes_swept = state.notes_corpus.sweep_dead_owners(&owners).unwrap_or(0);
+        let incomplete = |event: &str, e: &HarnessError| crate::server::audit_incomplete_sweep(&state.audit, event, e);
+        let swept = state
+            .attachments
+            .sweep_deleted_accounts(&owners)
+            .unwrap_or_else(|e| incomplete("chat_attachments_sweep_incomplete", &e));
+        let notes_swept = state
+            .notes_corpus
+            .sweep_dead_owners(&owners)
+            .unwrap_or_else(|e| incomplete("notes_corpus_sweep_incomplete", &e));
         retire_disabled_owner(&state, owner)?;
         Ok(Json(json!({
             "ok": true,
