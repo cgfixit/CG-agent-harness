@@ -79,38 +79,43 @@ change. `WEB_FALLBACK_CAP` marks hourly/daily limits (daily emits
 
 ### Passage selection and loop carryover
 
-[BM25](../src/server/chat_web/evidence.rs) delivers ≤3 whole passages per
-read, ≤2 per page across pages. arXiv favors unseen entries (ID, title,
-opening; ≤1,200 characters). “second paper arXiv ID” selects #2. Completed
-ID lists use verified headers. For one listing, end chat requests with
-“Report positions 1 through 5 in order with the arXiv ID and title for each.”
-Harness buffers replies, marking gaps from one snapshot (2–10 positions).
-Result-title queries favor the first numbered title. Contiguous follow-ups
-keep source order. Dated revisions stop at headings and can quote adjacent
-passages from one snapshot.
+“Give the finish and each supporting URL on one line.”
+Chat displays and saves citations matching delivered fields
+(`Finish: Blue`) and literal answers. Verify prose yourself.
+
+[BM25](../src/server/chat_web/evidence.rs) delivers ≤3 whole passages/read,
+≤2/page across pages. arXiv favors unseen entries (ID, title, opening,
+≤1,200 characters). “second paper arXiv ID” selects #2. Completed ID lists
+require verified headers. For one listing, end with “Report positions
+1 through 5 in order with the arXiv ID and title for each.” Buffered
+answers mark gaps within one snapshot (2–10 positions). Result-title
+queries favor the first numbered title. Contiguous follow-ups preserve
+order. Dated revisions stop at headings, quoting adjacent passages
+within snapshots.
 [Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
 dates, probabilities, funder roles and collaboration sentences (600
 characters, actor and capacity), citing editions, issues, notices, signers,
-salaries, corrections and chronologies. `refresh: true` refetches once per
-URL per turn; `false` permits policy-checked reuse; omitted, only pages a
-loop already delivered are reused.
+salaries, corrections and chronologies. `refresh: true` refetches once
+per URL/turn. `false` permits policy-checked reuse. Default reuse requires prior loop delivery.
 
-[Capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) leaves
-routing intact. Check `web_observation` hashes by turn and channel.
-Missing scans leave coverage unknown; cached and restored passages need no HTML.
+[Capture](SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) preserves
+routing. Check `web_observation` hashes per turn/channel. Missing scans
+mean unknown coverage. Cached/restored passages need no HTML.
 
-Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replayed
-batches on one unchanged cached page can prompt tools-off synthesis before
-dispatch; refreshes proceed. A round of fruitless third asks withdraws
-tools (`web_replay_stop`).
+Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replaying
+an unchanged cached page can trigger tools-off synthesis before dispatch.
+Refreshes proceed. A fruitless third pass withdraws tools (`web_replay_stop`).
 
-Changed evidence gets a digest (≤1,024 tokens); invalid JSON keeps the
-passages and reports failure. Quotes match modulo whitespace, and one over
-160 characters invalidates its claim; review meaning yourself. Runs retain
-nine URL/hash pairs (three passages each, or ten ordered arXiv ID headers),
-16 queries and one validated packet; restoring rechecks permissions, age and
-hashes and maps citations to URLs. `web.carry_forward_sources` lists
-permitted prior URLs and queries from `web_sources`.
+Changed evidence triggers digests (≤1,024 tokens). Invalid JSON fails
+without losing passages. Quotes match modulo whitespace. Quotes over
+160 characters invalidate claims. Runs retain nine URL/hash pairs (three
+passages each or ten ordered arXiv ID headers), 16 queries and one
+validated packet. Restoration rechecks permissions, age and hashes and maps
+citations to URLs.
+
+`web.carry_forward_sources` ranks permitted URLs and queries from
+`web_sources` by goal relevance, then recency. `cited` counts URL mentions,
+including rejections.
 
 Batches validate before dispatch. Overflow (`WEB_TOOL_LIMIT`) or total
 failure withdraws tools. Closing reminders cover overflow, multiple passage

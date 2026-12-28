@@ -73,11 +73,12 @@ outcome. Backups and proposals share 32 records, at most 16 proposals; decided
 ones make way.
 
 `/prompt` previews the next local turn. The system prompt holds enabled
-persona, style, selected skills, goal, pinned notes and chosen web
-context. Local chat fences web receipts, facts, manual excerpts,
-attachments, uploaded notes and staged diagnostics before the new message
-(loops: in the system prompt); this counts toward the prompt, stays out of
-saved history, is untrusted and reflects current gates.
+persona, style, selected skills, goal, pinned notes and selected web context.
+Local chat fences web receipts, facts, manual excerpts, attachments,
+uploaded notes and staged diagnostics before messages. Loops use the system prompt.
+This untrusted context respects current permissions, consumes tokens and
+stays outside saved history. [Prior reads](WEB_DECISION_ROUTER.md#passage-selection-and-loop-carryover)
+rank by goal relevance, then recency.
 `diagnostics.self_knowledge` and `diagnostics.live_state` add the bundled
 self-manual and live status. An excerpt needs enough manual words and a
 harness word or `/command` in the message
