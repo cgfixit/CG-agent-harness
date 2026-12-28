@@ -55,8 +55,11 @@ class Coverage(unittest.TestCase):
             for title_first in (False, True):
                 with self.subTest(label=label, title_first=title_first):
                     self.assertEqual(grade(label, title_first=title_first), (5, 5, 5))
-                    for text in ('', 'N/A', 'Not shown in the text.', 'No sentence supplied'):
+                    for text in ('', 'N/A', 'Not shown in the text.', 'No sentence supplied',
+                                 'No abstract provided.', 'Not in the excerpt.'):
                         self.assertEqual(grade(label, (text,) * 5, title_first=title_first), (5, 5, 0), text)
+        for claim in ('No abstract algebra is required.', 'No evidence of migration was found.'):
+            self.assertEqual(grade('One sentence', (claim,) * 5), (5, 5, 5))
         self.assertEqual(grade('One sentence', (SUMMARY, 'N/A', SUMMARY, '', SUMMARY)), (5, 5, 3))
         for head in ('', '{}.', 'Item {}:', '### Paper {}'):
             self.assertEqual(grade('One sentence', head=head, title_first=True), (5, 5, 5), head)
@@ -83,6 +86,21 @@ class Coverage(unittest.TestCase):
                      'A walk | Outdoors | nice nice nice', 'A walk | | Great work by the editor.',
                      'A walk | Unknown channel | Great work by the editor.', 'A walk home | Outdoors | A walk home'):
             self.assertEqual(counted('1. ' + item), 0, item)
+
+    def test_video_tables_use_the_header_even_when_a_column_is_missing(self):
+        counted = e2e.video_coverage
+        header = '| # | Title | Channel |\n|---|---|---|\n'
+        rows = '| 1 | Field trip | A Good Channel |'
+        complete = ('| Channel | # | Reaction | Title |\n|---|---|---|---|\n'
+                    '| Numberphile | 1 | I love this explanation. | 42 |\n'
+                    '| Numberphile | 2 | A really clear introduction. | 42 |')
+        self.assertEqual(counted(header + rows + '\n\n' + complete), 1)
+        self.assertEqual(counted('| # | Title | Channel | Reaction |\n| 1 | A walk | A Good Channel |'), 0)
+        self.assertEqual(counted('Title | Channel | Reaction\n:---|---|---:\n42 | Maths | I loved it.'), 1)
+        self.assertEqual(counted('| Title | Channel | Views |\n| A walk | Outdoors | Over a million |'), 0)
+        self.assertEqual(counted('| Title | Channel | Reaction | Views |\n| A walk | Outdoors | Over a million |'), 0)
+        self.assertEqual(counted('Video title | Channel name | My reaction\n42 | Maths | I loved it.'), 1)
+        self.assertEqual(counted(header + rows + '\n\n| 42 | Numberphile | I love this explanation. |'), 1)
 
     def test_quoted_video_titles_keep_their_channel_and_ignore_version_notes(self):
         counted = e2e.video_coverage
@@ -113,11 +131,21 @@ class Coverage(unittest.TestCase):
                 e2e.youtube(result, backend, 'https://www.youtube.com/')
             return result
 
+        def table(title, complete=False):
+            header = ('| # | Title | Channel | Reaction |\n|---|---|---|---|' if complete
+                      else '| # | Title | Channel |\n|---|---|---|')
+            reaction = ' Beautiful light on the hills. |' if complete else ''
+            rows = [f'| {n} | {title.format(n)} | A Good Channel |{reaction}' for n in range(1, 11)]
+            return '\n'.join([header, *rows])
+
+        self.assertEqual(e2e.video_coverage(table('Field trip', complete=True)), 1)
         for strict in (False, True):
-            result = run(strict)
-            self.assertEqual(result.failed, strict)
-            self.assertIn(('FAIL' if strict else 'WARN', '0/10'),
-                          [(status, detail[:4]) for _, _, status, detail in result.rows])
+            for answer in ('- unknown\n' * 10, table('Field trip'), table('Field trip {}')):
+                result = run(strict, answer=answer)
+                self.assertEqual(result.failed, strict)
+                self.assertIn(('FAIL' if strict else 'WARN', '0/10'),
+                              [(status, detail[:4]) for _, _, status, detail in result.rows])
+            self.assertFalse(run(strict, answer=table('Field trip {}', complete=True)).failed)
         self.assertTrue(run(False, read_only=False).failed)
         self.assertTrue(run(False, final_url='https://elsewhere.example/').failed)
         self.assertTrue(run(False, for_operator=[{'held': 'POST'}]).failed)

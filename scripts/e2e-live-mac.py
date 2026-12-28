@@ -487,7 +487,9 @@ def has_prose(text):
     # A presence check only. Three distinct words exclude empty labels and one-word reactions.
     text = re.sub(rf'^(?:{SUMMARY_LABEL}|reaction)\b *', '', words(text))
     # A stated gap is not prose, however long its explanation.
-    if re.match(r'(?:n a|unavailable|not (?:available|provided|shown|delivered|supplied|stated|given))\b', text):
+    if re.match(r'(?:n a|unavailable|not (?:available|provided|shown|delivered|supplied|stated|given)'
+                r'|no abstract(?: (?:available|provided|shown|supplied|given)|$)'
+                r'|not in (?:the |this )?(?:excerpt|listing|source|text))\b', text):
         return False
     return not missing(text) and len(set(re.findall(r'[^\W\d_]+', text))) >= 3
 
@@ -663,11 +665,17 @@ def check_papers(run, top, answer, listing_text):
               complete == 5 and not grade.extras and not grade.repeated and grade.ordered, detail, soft=True)
 
 
-def video_coverage(answer):
-    """Check fields and distinctness. The browser has no independent video catalogue."""
-    complete = set()
-    for item in entries(answer):
-        item = item.strip().strip('|').strip()
+def video_fields(answer):
+    """A table header fixes the field positions until the end of that table."""
+    required = ('title', 'channel', 'reaction')
+    aliases = {'video': 'title', 'video title': 'title', 'channel name': 'channel',
+               'my reaction': 'reaction', 'immediate reaction': 'reaction', 'one sentence reaction': 'reaction'}
+    header = None
+    items = entries(answer)
+    for index, item in enumerate(items):
+        item = item.strip()
+        if '|' not in item:
+            header = None
         # Split after the closing quote so a dash or "by" in the title cannot
         # supply the channel. A parenthetical version note is outside the title.
         quoted = re.fullmatch(r'(?:"([^"\n]+)"|“([^”\n]+)”)(?:[ \t]+\([^()\n]*\))?'
@@ -676,9 +684,20 @@ def video_coverage(answer):
             fields = [quoted[1] or quoted[2],
                       *re.split(r'[ \t]+[-–—][ \t]+|\n|\.[ \t]+', quoted[3], maxsplit=1)]
         elif '|' in item:
-            fields = item.split('|')
-            # A fourth column in front is a row number. In three, a number is the title.
-            if len(fields) == 4 and fields[0].strip().isdigit():
+            fields = item.removeprefix('|').removesuffix('|').split('|')
+            labels = [aliases.get(label, label) for label in map(words, fields)]
+            # A Markdown separator also identifies headers with unfamiliar or missing labels.
+            following = items[index + 1] if index + 1 < len(items) else ''
+            separator = '|' in following and re.fullmatch(r'[ \t:|-]+', following)
+            if separator or len(set(labels).intersection(required)) >= 2:
+                header = labels
+                continue
+            if header is not None:
+                if len(fields) != len(header) or any(header.count(label) != 1 for label in required):
+                    continue
+                fields = [fields[header.index(label)] for label in required]
+            # Without a header, a leading number in three fields can be a real title.
+            elif len(fields) == 4 and fields[0].strip().isdigit():
                 fields = fields[1:]
         elif re.search(r'(?i)\bchannel\s*:', item):
             fields = re.split(r'(?i)\b(?:channel|reaction)\s*:', item)
@@ -686,8 +705,14 @@ def video_coverage(answer):
             fields = re.split(r'\s+[-–—]\s+|\s+by\s+|\n', item, maxsplit=2)
             if len(fields) == 1:
                 fields = item.split(',', 2)
-        if len(fields) != 3:
-            continue
+        if len(fields) == 3:
+            yield fields
+
+
+def video_coverage(answer):
+    """Check fields and distinctness. The browser has no independent video catalogue."""
+    complete = set()
+    for fields in video_fields(answer):
         title, channel, reaction = (re.sub(r'(?i)^(?:title|channel|reaction)\s*:', '', field.strip(' \n,;–—-'))
                                     for field in fields)
         if not missing(title) and not missing(channel) and words(reaction) != words(title) and has_prose(reaction):
