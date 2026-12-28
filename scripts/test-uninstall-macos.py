@@ -347,8 +347,15 @@ class UninstallContract(unittest.TestCase):
                 self.run_uninstall(0, "keeping the clone", "--yes")
                 self.assertTrue((self.clone / "scripts/uninstall-macos.sh").is_file())
                 self.assertFalse((self.clone / "target").exists())
-        # Everything pushed and committed: the clone goes.
         (self.clone / "new.txt").unlink()
+        with self.subTest("stash"):
+            with (self.clone / "Cargo.toml").open("a") as manifest:
+                manifest.write("# work\n")
+            self.git("stash")
+            self.run_uninstall(0, "keeping the clone", "--yes")
+            self.assertTrue((self.clone / "scripts/uninstall-macos.sh").is_file())
+        # Everything pushed and committed: the clone goes.
+        self.git("stash", "drop", "-q")
         self.run_uninstall(0, "uninstalled", "--yes")
         self.assertFalse(self.clone.exists())
 

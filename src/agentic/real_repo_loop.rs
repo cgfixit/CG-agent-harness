@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::common::errors::{HarnessError, Result};
 
 use super::ctx::AgenticCtx;
-use super::executor::{production_sandbox, run_verification, Check, HardSandbox, VerificationReport};
+use super::executor::{probe_toolchain, production_sandbox, run_verification, Check, HardSandbox, VerificationReport};
 use super::governance::{inspect_candidate_text, inspect_code_shape, GovernanceFinding};
 use super::proposer::ProposerClient;
 use super::unslop::UnslopProbe;
@@ -606,12 +606,12 @@ pub fn run_real_repo_loop(
 ) -> Result<RealRepoLoopResult> {
     require_run_gates(ctx, client, p.reason, p.confirm)?;
     // Fail deterministic setup problems before the first model request.
-    if p.checks.iter().any(|c| c.argv.first().is_some_and(|v| v == "cargo")) {
+    if p.checks.iter().any(|c| c.cargo_subcommand().is_some()) {
         let inputs = super::executor::prepared::CargoInputs::load(
             tools.worktree(),
             Some(&ctx.home_root.join("data/agentic/cargo-prepared")),
         )?;
-        for check in p.checks.iter().filter(|c| c.argv.first().is_some_and(|v| v == "cargo")) {
+        for check in p.checks.iter().filter(|c| c.cargo_subcommand().is_some()) {
             inputs.argv(&check.argv)?;
         }
     }
@@ -647,11 +647,16 @@ pub fn run_real_repo_loop(
     // that can take `planner_timeout_sec` and, for a cloud provider, has
     // already sent the prompt. Built once: the Linux fallback probe is not
     // cached, and every iteration used to repeat it.
-    let owned_sandbox = match p.sandbox {
-        Some(_) => None,
-        None => Some(production_sandbox(ctx.acfg.allow_linux_netns_fallback)?),
+    let owned_sandbox;
+    let sandbox: &dyn HardSandbox = match p.sandbox {
+        Some(sandbox) => sandbox,
+        None => {
+            owned_sandbox = production_sandbox(ctx.acfg.allow_linux_netns_fallback)?;
+            owned_sandbox.as_ref()
+        }
     };
-    let sandbox = p.sandbox.or(owned_sandbox.as_deref());
+    let prepared_root = ctx.home_root.join("data/agentic/cargo-prepared");
+    probe_toolchain(tools.worktree(), p.checks, &ctx.audit, sandbox, Some(&prepared_root))?;
 
     let mut feedback = String::new();
     let mut rejection_history: Vec<String> = Vec::new();
@@ -659,13 +664,14 @@ pub fn run_real_repo_loop(
     // Files this run created. A later iteration has to be shown them again to
     // correct them; every other file it may edit was already shown to it.
     let mut created_paths: Vec<String> = Vec::new();
+    // Each file this run wrote: its text in the base commit (`None` if the run
+    // created it) and its text now.
+    let mut net_writes: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
     let mut iterations: Vec<RealRepoLoopIteration> = Vec::new();
     for step in 1..=p.max_iterations {
-        // A later iteration follows a model call and checks: reload policy
-        // before it reads, retrieves or sends anything again.
-        if step > 1 {
-            require_run_gates(ctx, client, p.reason, p.confirm)?;
-        }
+        // The first iteration follows the toolchain probe, a later one a model
+        // call and checks: reload policy before it reads, retrieves or sends.
+        require_run_gates(ctx, client, p.reason, p.confirm)?;
         let quoted_context = p
             .context
             .filter(|c| !c.is_empty())
@@ -774,6 +780,7 @@ pub fn run_real_repo_loop(
             .unwrap_or(json!({}));
         let mut governance: Vec<GovernanceFinding> = Vec::new();
         let mut written: Vec<String> = Vec::new();
+        let mut unchanged = false;
         let mut write_failed = parse_error.is_some();
         let mut write_failure_messages: Vec<String> = parse_error.into_iter().collect();
         // Scan EVERY proposed file before writing ANY of them.
@@ -800,7 +807,17 @@ pub fn run_real_repo_loop(
                             created_paths.push(path.clone());
                         }
                     }
-                    written = paths;
+                    for ((raw, content), path) in proposal.files.iter().zip(&paths) {
+                        let base = proposal.originals.get(raw).cloned().flatten();
+                        net_writes.entry(path.clone()).or_insert((base, String::new())).1 = content.clone();
+                    }
+                    // An echo of the shown text, or a revert of an earlier
+                    // attempt, is not a change: a passing check proves nothing.
+                    if net_writes.values().all(|(base, now)| base.as_ref() == Some(now)) {
+                        unchanged = !paths.is_empty();
+                    } else {
+                        written = paths;
+                    }
                 }
                 Err(error) => {
                     if is_proposal_rollback_quarantine(&error) || is_policy_refusal(&error) {
@@ -822,8 +839,8 @@ pub fn run_real_repo_loop(
                 tools.worktree(),
                 p.checks,
                 &ctx.audit,
-                sandbox,
-                Some(&ctx.home_root.join("data/agentic/cargo-prepared")),
+                Some(sandbox),
+                Some(&prepared_root),
                 ctx.acfg.allow_linux_netns_fallback,
             )?)
         } else {
@@ -865,6 +882,12 @@ pub fn run_real_repo_loop(
                     feedback_parts.push(evidence);
                 }
             }
+        }
+        if unchanged {
+            feedback_parts.push(
+                "Every file you wrote now matches the base commit, so nothing changed. Propose an edit that makes the requested change."
+                    .into(),
+            );
         }
         if !out_of_scope.is_empty() {
             feedback_parts.push(format!(

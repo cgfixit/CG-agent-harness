@@ -116,6 +116,18 @@ fn storage_owners(manager: &AuthManager) -> BTreeSet<String> {
     owners
 }
 
+/// Audits a deleted-account sweep that left files behind, at start and after
+/// an account deletion. Returns how many files it did remove.
+fn audit_incomplete_sweep(audit: &Audit, event: &str, e: &HarnessError) -> usize {
+    audit.log(serde_json::json!({
+        "event": event,
+        "code": e.code,
+        "message": e.message,
+        "details": e.details,
+    }));
+    e.details["removed"].as_u64().unwrap_or(0) as usize
+}
+
 fn validate_reply_budget(path: &str, value: u64, backend: &crate::llm::backend::ResolvedLocalBackend) -> Result<u64> {
     let maximum = compaction::MAX_REPLY_TOKENS / compaction::reply_reservation(backend, 1);
     if !(1..=maximum).contains(&value) {
@@ -426,11 +438,7 @@ pub async fn build_app_with_sources(
                 audit.log(serde_json::json!({"event": "chat_attachments_swept", "removed": n}));
             }
             Err(e) => {
-                audit.log(serde_json::json!({
-                    "event": "chat_attachments_sweep_incomplete",
-                    "code": e.code,
-                    "message": e.message,
-                }));
+                audit_incomplete_sweep(&audit, "chat_attachments_sweep_incomplete", &e);
             }
         }
         match notes_corpus.sweep_dead_owners(&owners) {
@@ -439,11 +447,7 @@ pub async fn build_app_with_sources(
                 audit.log(serde_json::json!({"event": "notes_corpus_swept", "removed": n}));
             }
             Err(e) => {
-                audit.log(serde_json::json!({
-                    "event": "notes_corpus_sweep_incomplete",
-                    "code": e.code,
-                    "message": e.message,
-                }));
+                audit_incomplete_sweep(&audit, "notes_corpus_sweep_incomplete", &e);
             }
         }
         let live = owners();

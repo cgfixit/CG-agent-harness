@@ -429,16 +429,11 @@ fn linux_bwrap_cc_follows_alternatives() {
     assert_eq!(out.exit_code, 0, "sandbox cc must follow /etc/alternatives: {out:?}");
 }
 
-/// A Cargo check must still link its build script, unit test and doctest, and a
-/// build script must find a C compiler the way the `cc` crate does (`CC`, else
-/// `cc`). This does not override `CC` or the linker: the wrap has to supply them.
+/// A crate whose build script calls a C compiler and whose unit test and
+/// doctest both link, prepared as an operator prepares a real one. Returns the
+/// owned directory, the crate and the harness home.
 #[cfg(target_os = "linux")]
-#[test]
-fn linux_bwrap_cargo_check_links_and_finds_a_c_compiler() {
-    use cgagentharness::agentic::executor::{run_verification, Check};
-    if try_bwrap().is_none() {
-        return;
-    }
+fn prepared_crate() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let (repo, home) = (dir.path().join("candidate"), dir.path().join("home"));
     std::fs::create_dir_all(repo.join("src")).unwrap();
@@ -478,7 +473,20 @@ fn linux_bwrap_cargo_check_links_and_finds_a_c_compiler() {
         "{}",
         String::from_utf8_lossy(&prepared.stderr)
     );
+    (dir, repo, home)
+}
 
+/// A Cargo check must still link its build script, unit test and doctest, and a
+/// build script must find a C compiler the way the `cc` crate does (`CC`, else
+/// `cc`). This does not override `CC` or the linker: the wrap has to supply them.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_bwrap_cargo_check_links_and_finds_a_c_compiler() {
+    use cgagentharness::agentic::executor::{run_verification, Check};
+    if try_bwrap().is_none() {
+        return;
+    }
+    let (_dir, repo, home) = prepared_crate();
     let audit = cgagentharness::common::audit::Audit::new(home.join("audit.jsonl"), &common::config_with(&home, &[]));
     let check = Check::with_timeout("cargo-test", vec!["cargo".into(), "test".into()], 120).unwrap();
     let snapshots = home.join("data/agentic/cargo-prepared");
@@ -486,6 +494,62 @@ fn linux_bwrap_cargo_check_links_and_finds_a_c_compiler() {
     assert!(report.ok, "{report:?}");
     // The unit test and the doctest both linked and ran.
     assert_eq!(report.results[0].stdout.matches("1 passed").count(), 2, "{report:?}");
+}
+
+/// The probe decides inside the real sandbox: it passes where Cargo can link
+/// and refuses the run, as for a missing sandbox, where the linker is absent.
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_bwrap_toolchain_probe_refuses_a_missing_linker() {
+    use cgagentharness::agentic::executor::{probe_toolchain, Check};
+    let Some(sb) = try_bwrap() else {
+        return;
+    };
+    let (_dir, repo, home) = prepared_crate();
+    let audit = cgagentharness::common::audit::Audit::new(home.join("audit.jsonl"), &common::config_with(&home, &[]));
+    let snapshots = home.join("data/agentic/cargo-prepared");
+    let probe_with = |argv: &[&str]| {
+        let check = Check::new("probe", argv.iter().map(|arg| arg.to_string()).collect()).unwrap();
+        probe_toolchain(&repo, &[check], &audit, &sb, Some(&snapshots))
+    };
+    let probe = |sub: &str| probe_with(&["cargo", sub]);
+    let configure = |text: &str| std::fs::write(repo.join(".cargo/config.toml"), text).unwrap();
+    std::fs::create_dir(repo.join(".cargo")).unwrap();
+    // A patch for a crate the probe does not use must not make it fail.
+    for healthy in ["", "[patch.crates-io]\nfixture = { path = \".\" }\n"] {
+        configure(healthy);
+        for sub in ["test", "clippy"] {
+            probe(sub).unwrap();
+        }
+    }
+    configure("[target.'cfg(target_os = \"linux\")']\nlinker = \"/nonexistent/cc\"\n");
+    for sub in ["test", "clippy"] {
+        let refused = probe(sub).unwrap_err();
+        assert_eq!(refused.code, "HARD_SANDBOX_UNAVAILABLE", "{sub}");
+        assert!(refused.message.contains("/nonexistent/cc"), "{}", refused.message);
+    }
+    probe("fmt").unwrap();
+
+    // A check's own `--target` or `--config` wins over the clone's default.
+    configure("[build]\ntarget = \"cgah-no-such-target\"\n");
+    let host = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    for option in [format!("--target={host}"), format!("--config=build.target=\"{host}\"")] {
+        probe_with(&["cargo", "test", &option]).unwrap();
+    }
+    probe_with(&["cargo", "test", "--target", &host]).unwrap();
+    probe_with(&["cargo", "test", "--", "--target", &host]).unwrap_err();
+
+    // The host's linker works and the target's does not: only a build that
+    // links for the target needs it. The crate is a library until then.
+    configure("");
+    let broken = format!("target.{host}.rustflags=['-Clinker=/nonexistent/target-linker']");
+    let build = ["cargo", "build", "--target", &host, "--config", &broken];
+    probe_with(&build).unwrap();
+    std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let refused = probe_with(&build).unwrap_err();
+    assert_eq!(refused.code, "HARD_SANDBOX_UNAVAILABLE");
+    assert!(refused.message.contains("target-linker"), "{}", refused.message);
+    probe_with(&["cargo", "build", "--target", &host]).unwrap();
 }
 
 #[cfg(not(target_os = "linux"))]
