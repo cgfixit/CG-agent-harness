@@ -213,13 +213,12 @@ dispatch.
 
 Local chat and loops summarize middle turns above the estimated trigger;
 the goal, first user message and recent whole exchanges survive.
-`chat.compact_follow_window` raises the trigger for tuned larger windows;
-it ships false, but a config without the key has it on. Other
-`chat.compact_*` keys set trigger, kept messages and tail. Briefs copy
-summarized user turns verbatim, newest first within
-`2 × summary_max_tokens` bytes, and keep bounded assistant quotations as
-untrusted history; spare room can keep the source paragraph a quotation
-refers to. Later answers may not restate its qualifications.
+`chat.compact_follow_window` raises the trigger for larger tuned windows.
+It ships false. Omitting the key enables it. Other `chat.compact_*` keys set
+trigger, kept messages and tail. Briefs clip user turns to 800 characters
+(keeping both ends), fit the newest within `2 × summary_max_tokens` bytes
+and display them oldest first. Bounded assistant quotations remain untrusted history.
+Spare room may preserve the source paragraph. Later answers may omit its qualifications.
 `compaction.summary_max_tokens` ships 1500. Summary failures preserve
 history; a within-budget uncompacted fallback reports
 `compaction_skipped`.

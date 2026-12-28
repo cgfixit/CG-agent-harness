@@ -69,6 +69,7 @@ const heldBackground = [];
 // here as background, so none ends the task. Nothing is asked either: the
 // parent sends no takeover wait with it.
 let readOnly = false;
+let preserveLines = false;
 // Ops that put the model's input into the page.
 const ACTS = new Set(["click", "follow_link", "type", "press_enter", "select", "select_tab", "scroll"]);
 // True while one of ACTS runs, until it loads a new page: that page's own
@@ -394,7 +395,11 @@ async function readPage(view) {
   const base = await page.locator("body").evaluate((body) => body.baseURI, null, { timeout: 5000 });
   await walk(await page.ariaSnapshotJSON({ mode: "ai", timeout: 5000 }), base);
   await Promise.all(inputChecks);
-  const body = (await page.locator("body").innerText({ timeout: 5000 })).replace(/\s+/g, " ").trim();
+  const raw = (await page.locator("body").innerText({ timeout: 5000 })).trim();
+  // Keep the same page offsets while distinguishing a whole title from a suffix.
+  const body = preserveLines && !find
+    ? raw.replace(/\s+/g, (gap) => gap.includes("\n") ? "\n" : " ")
+    : raw.replace(/\s+/g, " ");
   const shown = find ? excerpts(body, find) : body;
   return {
     url: page.url().slice(0, MAX_URL),
@@ -1064,6 +1069,7 @@ async function start(message) {
   rewriteApproved = message.rewrite_approved_body === true;
   writeGateDelayMs = Math.max(0, Math.min(MAX_WRITE_GATE_DELAY_MS, Math.trunc(Number(message.write_gate_delay_ms) || 0)));
   readOnly = message.read_only === true;
+  preserveLines = readOnly && message.include_page_evidence === true;
   // Read-only asks no one, whatever wait came with it.
   takeoverWaitMs = readOnly ? 0 : Math.max(0, Math.min(MAX_TAKEOVER_WAIT_MS, Math.trunc(Number(message.takeover_wait_ms) || 0)));
   reportWithdrawn = message.report_withdrawn === true;
