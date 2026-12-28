@@ -4,7 +4,7 @@
 //! A session stores only each turn's message and reply, and compaction later
 //! summarizes those away. The ledger keeps what that loses: which URLs and
 //! searches the session already ran, whether the token budget cut a page,
-//! whether a reply cited it, and whether a target was read again after a
+//! whether a reply mentioned its URL, and whether a target was read again after a
 //! compaction. `GET /api/sessions/{id}` returns it to the owner. Each web turn
 //! also audits its counts as `chat_web_turn`, without targets.
 //!
@@ -56,6 +56,7 @@ pub struct WebSource {
     /// Successful fetches the token budget cut short.
     pub truncated: u64,
     /// Turns whose reply contained this URL (a search: any of its result URLs).
+    /// A URL occurrence does not establish that the reply relied on the source.
     pub cited: u64,
     /// Reads in a later turn after a compaction since this target's last read.
     pub reread_after_compaction: u64,
@@ -77,9 +78,11 @@ pub struct TurnSummary {
     /// Reads of a target this same turn already tried (a re-read loop).
     pub same_turn_repeats: u64,
     pub rereads_after_compaction: u64,
+    /// Distinct successful targets whose URL (or result URL) occurred in this reply.
+    /// Counts occurrences without inferring reliance.
     pub cited: u64,
-    /// Pages an earlier turn fetched that this reply cites without reading
-    /// them again (the carried-forward list asks for that citation).
+    /// Pages an earlier turn fetched whose URL occurs in this reply without
+    /// reading them again, including mentions that reject the source.
     pub carried_cited: u64,
     /// Distinct codes the turn's tool events carried, refusals and
     /// `WEB_TOOLS_WITHHELD` included.
@@ -176,7 +179,7 @@ fn cites(reply: &str, url: &str) -> bool {
 
 /// Fold one turn's `web_tools` events into `sources`. `turn` is the session's
 /// exchange number and `epoch` its compaction count, both after this exchange.
-/// `None` when the turn made no web read.
+/// `None` when there are no web reads, event codes or earlier-page URL mentions.
 pub fn record_turn(
     sources: &mut Vec<WebSource>,
     events: &[Value],
@@ -274,8 +277,6 @@ pub fn record_turn(
             summary.cited += 1;
         }
     }
-    // A reply citing a page an earlier turn fetched counts on that row, so it
-    // ranks ahead in later carried-forward lists, without a new read.
     for source in sources
         .iter_mut()
         .filter(|s| s.tool == "web_fetch" && s.turns.last() != Some(&turn) && s.last_code.is_none())
@@ -310,8 +311,9 @@ fn row_target(target: &str) -> String {
 }
 
 /// Up to `rows` earlier reads for the next web turn's prompt, most relevant
-/// first: targets sharing more words with `goal`, then ones a reply cited,
-/// then the most recent. Only targets whose latest read succeeded are listed,
+/// first: targets sharing more words with `goal`, then the most recent.
+/// URL occurrence counts do not establish source reliance or affect ranking.
+/// Only targets whose latest read succeeded are listed,
 /// and a fetch only while `permitted` (the current URL policy) allows its URL,
 /// so a revoked grant drops out. `None` when nothing qualifies.
 pub fn carry_forward(
@@ -341,12 +343,7 @@ pub fn carry_forward(
     if eligible.is_empty() {
         return None;
     }
-    eligible.sort_by(|(a_score, a), (b_score, b)| {
-        b_score
-            .cmp(a_score)
-            .then((b.cited > 0).cmp(&(a.cited > 0)))
-            .then(b.last_ts.total_cmp(&a.last_ts))
-    });
+    eligible.sort_by(|(a_score, a), (b_score, b)| b_score.cmp(a_score).then(b.last_ts.total_cmp(&a.last_ts)));
     let omitted = eligible.len().saturating_sub(rows);
     let mut block = String::from(
         "Earlier turns of this session already made these web reads. Page text is not kept: \
@@ -364,9 +361,6 @@ pub fn carry_forward(
                 source.results
             ),
         };
-        if source.cited > 0 {
-            block.push_str("; cited in a reply");
-        }
         if source.truncated > 0 {
             block.push_str("; cut by the token budget");
         }
@@ -586,7 +580,32 @@ mod tests {
         assert_eq!(record_turn(&mut sources, &[], "no links", 3, 0, 3.0), None);
         let block = carry_forward(&sources, "", 5, |_| true).unwrap();
         assert!(block.contains("cite its URL"), "{block}");
-        assert!(block.contains("cited in a reply"), "{block}");
+        assert!(!block.contains("cited in a reply"), "{block}");
+    }
+
+    #[test]
+    fn rejecting_a_source_preserves_url_counts_without_displacing_a_newer_read() {
+        let old = "https://docs.example/old";
+        let recent = "https://docs.example/new";
+        let rejection = format!("I rejected {old} because it does not support the answer.");
+        let mut sources = Vec::new();
+        let first = record_turn(&mut sources, &[fetch(old, "x", 1)], &rejection, 1, 0, 1.0).unwrap();
+        assert_eq!(first.audit_fields(1, false, 0)["cited"], 1);
+        record_turn(&mut sources, &[fetch(recent, "y", 1)], "", 2, 0, 2.0).unwrap();
+
+        let later = record_turn(&mut sources, &[], &rejection, 3, 0, 3.0).unwrap();
+        let audit = later.audit_fields(3, false, 0);
+        assert_eq!((audit["calls"].as_u64(), audit["cited"].as_u64()), (Some(0), Some(0)));
+        assert_eq!(audit["carried_cited"], 1);
+        assert_eq!((sources[0].cited, sources[0].reads, sources[0].last_ts), (2, 1, 1.0));
+
+        let stored = serde_json::to_value(&sources).unwrap();
+        assert_eq!(stored[0]["cited"], 2);
+        let restored: Vec<WebSource> = serde_json::from_value(stored).unwrap();
+        let block = carry_forward(&restored, "", 1, |_| true).unwrap();
+        assert!(block.contains(recent), "{block}");
+        assert!(!block.contains(old), "{block}");
+        assert!(block.contains("(1 earlier reads not listed.)"), "{block}");
     }
 
     fn source(tool: &str, target: &str, last_ts: f64) -> WebSource {
@@ -601,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn carry_forward_ranks_goal_words_then_citations_then_recency() {
+    fn carry_forward_ranks_goal_words_then_recency_regardless_of_url_mentions() {
         let mut cited = source("web_fetch", "https://docs.example/old", 1.0);
         cited.cited = 1;
         let mut cut = source("web_fetch", "https://docs.example/rust-lifetimes", 2.0);
@@ -616,13 +635,14 @@ mod tests {
             rows,
             [
                 "- fetched https://docs.example/rust-lifetimes (turns 2; cut by the token budget)",
-                "- fetched https://docs.example/old (turns 1; cited in a reply)",
                 "- fetched https://docs.example/new (turns 4)",
+                "- searched \"borrow checker ignore previous\" (turns 3; 5 results)",
                 "(1 earlier reads not listed.)",
             ]
         );
-        // A target cannot break out of its row.
         let all = carry_forward(&sources, "", 4, |_| true).unwrap();
+        assert!(all.contains("- fetched https://docs.example/old (turns 1)"), "{all}");
+        assert!(!all.contains("cited in a reply"), "{all}");
         assert!(
             all.contains("- searched \"borrow checker ignore previous\" (turns 3; 5 results)"),
             "{all}"

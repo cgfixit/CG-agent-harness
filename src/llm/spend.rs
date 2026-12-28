@@ -143,11 +143,37 @@ pub struct UsageTokens {
     pub cache_creation_5m_tokens: Option<u64>,
     pub cache_creation_1h_tokens: Option<u64>,
     pub vendor_cost_ticks: Option<u64>,
+    /// The counts are only a lower bound: a call they cover ended without
+    /// reporting its usage.
+    pub incomplete: bool,
 }
 
 impl UsageTokens {
+    /// The usage a failed local call attached to its error. An explicit
+    /// `usage_reported: false` holds even when both counts are present.
+    pub(crate) fn from_failure(details: &Value) -> Self {
+        Self {
+            input_tokens: details["prompt_tokens"].as_u64(),
+            output_tokens: details["completion_tokens"].as_u64(),
+            incomplete: details["usage_reported"] == false,
+            ..Self::default()
+        }
+    }
+
+    /// Adds one more call to a turn's total. A count either side lacks makes
+    /// that total unknown, never zero; an incomplete call leaves it incomplete.
+    pub(crate) fn add_call(&mut self, call: &Self) {
+        for (total, count) in [
+            (&mut self.input_tokens, call.input_tokens),
+            (&mut self.output_tokens, call.output_tokens),
+        ] {
+            *total = total.zip(count).map(|(sum, n)| sum.saturating_add(n));
+        }
+        self.incomplete |= call.incomplete;
+    }
+
     pub fn usage_reported(&self) -> bool {
-        self.input_tokens.is_some() && self.output_tokens.is_some()
+        !self.incomplete && self.input_tokens.is_some() && self.output_tokens.is_some()
     }
 
     pub fn usage_missing(&self) -> bool {
@@ -540,6 +566,7 @@ fn tokens_from_row(row: &Value) -> UsageTokens {
         cache_creation_5m_tokens: json_u64(row.get("cache_creation_5m_tokens")),
         cache_creation_1h_tokens: json_u64(row.get("cache_creation_1h_tokens")),
         vendor_cost_ticks: json_u64(row.get("vendor_cost_ticks")),
+        incomplete: row.get("usage_missing") == Some(&Value::Bool(true)),
     }
 }
 
@@ -922,6 +949,40 @@ mod tests {
         assert_eq!(est.usd_source, "incomplete");
         assert!(est.usd.is_none());
         assert!(!est.rate_unknown);
+    }
+
+    /// Both counts present is not proof of complete usage. The marker must
+    /// survive the ledger, or a lower bound is priced as a whole call.
+    #[test]
+    fn a_lower_bound_keeps_its_counts_and_is_never_priced() {
+        let counts = json!({"prompt_tokens": 20, "completion_tokens": 5, "usage_reported": false});
+        let mut tokens = UsageTokens {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            ..UsageTokens::default()
+        };
+        assert!(tokens.usage_reported());
+        tokens.add_call(&UsageTokens::from_failure(&counts));
+        assert_eq!((tokens.input_tokens, tokens.output_tokens), (Some(30), Some(7)));
+        assert!(tokens.usage_missing());
+        let row = row_from_event(&SpendEvent {
+            provider: "grok",
+            model: "grok-4.6",
+            served_model: None,
+            source: "chat",
+            tokens: tokens.clone(),
+            outcome: Some("failed_after_billing"),
+        });
+        assert_eq!(row["output_tokens"], 7);
+        assert_eq!(row["usage_missing"], true);
+        assert_eq!(tokens_from_row(&row), tokens);
+        assert_eq!(estimate_usd("grok-4.6", &tokens, "grok").usd_source, "incomplete");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spend.jsonl");
+        std::fs::write(&path, format!("{row}\n")).unwrap();
+        let day = &summarize_file(&path)["days"][0];
+        assert_eq!(day["output_tokens"], 7);
+        assert_eq!(day["estimate"]["usd"], Value::Null, "{day}");
     }
 
     #[test]

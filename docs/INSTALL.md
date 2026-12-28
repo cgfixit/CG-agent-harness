@@ -208,8 +208,8 @@ replacement checksums; existing YAML is kept.
 `uninstall.command` or `scripts/uninstall-macos.sh --dry-run` previews
 uninstall scope; removing the app keeps its home. A home backup omits
 OS-store credentials and browser certificate trust. See [reset recovery](DESKTOP.md#reset-failure-and-recovery)
-if a credential deletion failed. Shared tools need opt-in removal; the
-uninstaller preserves a clone with uncommitted or unpushed work. Try a candidate on a new absolute home
+if a credential deletion failed. Shared tools need opt-in removal;
+uninstalling preserves a clone with uncommitted, stashed or unpushed work. Try a candidate on a new absolute home
 (confirm it in Setup):
 
 ```bash

@@ -8,7 +8,7 @@ This manual is static text bundled with the build and indexed at startup. It is 
 
 ## readme: capability overview
 
-- Web research: Search, permitted reads, `/web research` with checked quotes, PDF text, opt-in evaluation capture; paid providers capped daily. Starts: One seeded Google rule.
+- Web research: Search, permitted reads, one-line field citations, `/web research` quote checks, PDF text, opt-in capture and daily paid-provider caps. Starts: One seeded Google rule.
 - Goal loops: Eligible server runs outlive the tab; fruitless repeats end early. Starts: 200 turns, 200,000 tokens, five failures; local.
 - Memory: Pinned and uploaded notes, account-private facts. Starts: Proposals need review.
 - Local chat: Sessions, search, export, DOCX/PDF/YAML/text attachments, code with **Copy**, **STOP**, skills, styles; no Ollama cloud models. Starts: Ollama on loopback.
@@ -55,7 +55,7 @@ Writes: `canonical_repo_relative_path` (the read rule, so the review diff can re
 
 ## invariant: Nothing lands before it is judged
 
-Every proposed file is injection-scanned and code-shape-scanned, scope-checked against `protected_write_paths` (name-equivalence folded), and budget-checked BEFORE candidate content is changed. Whole-proposal preflight precedes staging; application failures roll back installed replacements, and failed rollback is fatal/quarantined with recovery backups retained. This is not crash-atomic or an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared, retrieved or…
+Every proposed file is injection-scanned and code-shape-scanned, scope-checked against `protected_write_paths` (name-equivalence folded), and budget-checked BEFORE candidate content is changed. Whole-proposal preflight precedes staging; application failures roll back installed replacements, and failed rollback is fatal/quarantined with recovery backups retained. This is neither crash-atomic nor a compare-and-swap against concurrent writers. A run that matches the base is rejected even if its checks pass. A file…
 
 ## invariant: Approval is bound to what was reviewed
 
@@ -99,7 +99,7 @@ A persisted schedule (`$CGAGENTHARNESS_HOME/data/agentic/console-schedules.json`
 
 ## invariant: Inference spend keeps recorded usage separate from prediction
 
-Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL row to `$CGAGENTHARNESS_HOME/logs/spend.jsonl` (or home-relative `logging.spend_file`; absolute values and parent-directory components fall back to `logs/spend.jsonl`) through the existing audit spend sink, one write per row; after a torn record (no trailing newline) the next row starts on its own line. A busy ledger is waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store provider, model, source…
+Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL row to `$CGAGENTHARNESS_HOME/logs/spend.jsonl` (or home-relative `logging.spend_file`; absolute values and parent-directory components fall back to `logs/spend.jsonl`) through the audit spend sink, one write per row; after a torn record (no trailing newline) the next row starts on its own line. A busy ledger is waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store provider, model, source…
 
 ## invariant: Completion notifications do not grant job or content authority
 
