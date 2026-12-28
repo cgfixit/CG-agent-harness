@@ -62,9 +62,8 @@ certificate** and a check of the shown SHA-256 (CLI: `cgagentharness tls
 certificate`). Run `cgagentharness tls renew` with the server stopped,
 then renew browser trust and CLI login.
 
-Cookies are Secure, HttpOnly and SameSite=Strict without port isolation,
-so use a trusted loopback host. Forwarding headers and reverse proxies are
-unsupported.
+HttpOnly, SameSite=Strict cookies lack port isolation. HTTPS adds Secure.
+Use trusted loopback. Forwarding headers and reverse proxies are unsupported.
 
 ## Terminal access
 
@@ -120,9 +119,10 @@ Opt-ins for disposable single-account macOS/Linux homes; each ships off,
 restart-only.
 
 - `web.capture.enabled` writes successful calls’ fitted strings and
-  restored passages to mode-0600 `data/web-capture/capture.jsonl`, and
-  session, turn and extracted pages to `pages.jsonl` (4 MiB each, 128 MiB
-  total). Audit holds IDs, hashes, channels, write status;
+  restored passages to mode-0600 `data/web-capture/capture.jsonl`.
+  `pages.jsonl` records session, turn and pages. Above 4 MiB/page,
+  `text_omitted: over_cap` replaces text. Both share 128 MiB.
+  Audit records IDs, hashes, channels and status.
   `original_sha256` names the download, `text_sha256` the
   [replay input](https://github.com/cgfixit/yara-gate/issues/294).
   [Conversion](../examples/research_replay/convert.rs) accepts page-only

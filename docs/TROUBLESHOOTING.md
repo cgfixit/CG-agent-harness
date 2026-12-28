@@ -11,7 +11,12 @@
 | `HARNESS_LLM_ERROR` | Local endpoint error, truncation or repetition | `/model profile`; `chat_model_call` audit (`finish_reason`, `tools_offered`). |
 | `/loop` seems stuck | Model busy/down, cooldown, retried failure | `/api/loop/status`, then `/loop stop` ([limits](CONSOLE.md#71-sessions-and-bounded-chat-continuation)). |
 | `/browse` cannot find Playwright | Sidecar not prepared | [Prepare it](Browser-Use.md): `npm ci` in a clone, `cgagentharness browser prepare` for the app. |
-| `BROWSER_AUTH_REQUIRED`, `BROWSER_ORIGIN_BLOCKED` | Accounts off; origin blocked, unreadable or private | Enable accounts, sign in as administrator; check `/web status`. |
+| `BROWSER_AUTH_REQUIRED` | Accounts disabled | Enable accounts, restart and sign in as administrator. |
+| `BROWSER_PRIVATE_ADDRESS` | Private or loopback IP literal | Grant only public origins. |
+| `BROWSER_ORIGIN_BLOCKED` | Origin blocked | Check the block list with `/web status`. |
+| `WEB_POLICY_UNAVAILABLE` | Browser task cannot read URL policy at launch | Check that the policy file exists and is readable. |
+| `WEB_POLICY_CHANGED` | Current policy blocks a grant or cannot be read | The report is withheld. Check policy before retrying. |
+| YouTube order unverified | Missing or mismatched observations | Compare the [saved pages](Browser-Use.md#what-works-today) and answer from the same run. A fresh search may reorder results. |
 | `AUTH_REQUIRED`, login refused | Session expired, revoked or evicted | Sign in ([account caps](SECURE_RESEARCH.md#account-storage-and-recovery)). |
 | `AUTH_LIMIT` | Account or session cap | Check both inventories. |
 | `WEB_SEARCH_COOLDOWN` | Paused after challenge, block or quota failure | Provider code and cooldown ([providers](WEB_DECISION_ROUTER.md#provider-selection)). |

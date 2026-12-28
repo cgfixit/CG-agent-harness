@@ -18,9 +18,9 @@ Chrome, so this claims no tree containment ([browser policy](Browser-Use.md)).
 [Child environment policy](../src/common/child_env.rs) applies telemetry
 opt-outs last for MCP, GitHub CLI and verification. The PDF worker has an
 empty environment, deadlines and resource ceilings; a heap-cap marker plus
-`SIGABRT` reports `PDF_LIMIT`, other aborts stay local failures. On macOS
-every web research run holds a scoped `caffeinate -i` idle-sleep guard
-until it ends. Signals report `signal`
+`SIGABRT` reports `PDF_LIMIT`. Other aborts stay local failures.
+Each macOS web research run tries `caffeinate -i` to prevent idle sleep.
+Check `held` in `web_research_keep_awake`. Signals report `signal`
 with `status` unset.
 
 ## MCP stdio diagnostics

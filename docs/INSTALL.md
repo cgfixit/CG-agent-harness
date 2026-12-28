@@ -97,7 +97,7 @@ Fresh homes seed accounts, HTTPS and a Google search URL rule. Launch the app or
 characters. **Harness → Setup and recovery** (Cmd and +) shows the code;
 standalone users read private `<home>/setup-code`. **Where's my setup
 code?** reads a locally selected file; the server never sends the code.
-Until the password changes, only password replacement and logout work.
+Only `/api/auth/whoami`, password change and logout accept authenticated bootstrap requests.
 
 Use `/model list` and `/model use <exact-tag>`, then send a short chat (the
 coding planner is set in `agentic.deepagent_github`). Configure memory with
@@ -230,8 +230,8 @@ WebSocket-capable Node; desktop changes need the packaged WKWebView.
 
 [Workflow index](../.github/workflows/README.md) owns the matrix.
 Bundle packages Linux and macOS CLI targets and the universal app on main;
-every PR runs the Linux and macOS suites, and the required `linux-bwrap`
-job runs every sandbox-gated test unskipped. Windows is unsupported
+every PR runs Linux and macOS suites. Code PRs also run every
+sandbox-gated test unskipped in `linux-bwrap`. Windows is unsupported
 ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). See
 [release controls](RELEASING.md); packaging, browser fixtures, GUI and live
 providers need separate evidence.
