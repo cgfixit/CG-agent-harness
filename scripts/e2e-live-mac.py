@@ -722,21 +722,22 @@ def video_coverage(answer):
 
 def ordered_video_matches(pairs, pages):
     """Count the matching prefix. Text order alone cannot establish first-ten rank."""
-    source = ' ' + words(''.join(pages)) + ' '
+    lines = map(words, ''.join(pages).splitlines())
+    source = '\n' + '\n'.join(filter(None, lines)) + '\n'
     views = r'\d+(?: \d+)?[kmb]?'
     age = r'\d+(?:mo|[smhdwy]| (?:minute|hour|day|week|month|year)s?) ago'
     start = 0
     for index, (title, channel) in enumerate(pairs):
-        for match in re.compile(rf' {re.escape(title)}(?= )').finditer(source, start):
+        for match in re.compile(rf'^{re.escape(title)}\n', re.MULTILINE).finditer(source, start):
             tail = source[match.end():]
-            direct = re.match(rf' (?:{views}(?: views?)? {age} )?{re.escape(channel)} ', tail)
+            direct = re.match(rf'(?:{views}(?: views?)?[ \n]{age}\n)?{re.escape(channel)}\n', tail)
             if direct:
-                start = match.end() + direct.end() - 1
+                start = match.end() + direct.end()
                 break
             # A named Shorts shelf supplies one channel for its cards until Show more.
-            if re.match(rf' {views} views? {age} ', tail):
-                shelf = source[:match.start() + 1].rpartition(' latest shorts from ')[2]
-                if shelf.startswith(f'{channel} new ') and ' show more ' not in shelf:
+            if re.match(rf'{views} views?[ \n]{age}\n', tail):
+                shelf = source[:match.start()].rpartition('\nlatest shorts from ')[2]
+                if shelf.startswith(f'{channel}\n') and '\nshow more\n' not in shelf:
                     start = match.end()
                     break
         else:
@@ -791,7 +792,8 @@ def youtube(run, backend, url):
             'Count videos in each section before moving on. Include Latest, Shorts and Top news in '
             'display order, even without a duration. A "from CHANNEL" heading names that section’s channel. '
             'Skip channel cards and community posts. Stop as soon as you have ten videos. '
-            'Copy each title from its first word and each channel name exactly. Omit badges like New and CC. '
+            'Each title is a separate line. Copy that entire line verbatim, including any leading verb. '
+            'Use the full channel name. Omit separate badge lines like New and CC. '
             'Do not guess. Finish with a numbered list: '
             '"title" — channel — your immediate one-sentence reaction to each.')
     # The model gate may still be held by a memory suggestion from an earlier

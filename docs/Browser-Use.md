@@ -36,13 +36,13 @@ Three consecutive failures stop work. Stuck frames have bounded waits.
   nor page is held. Targeting a secret field, or one with unreadable
   attributes, ends the task with a handoff.
 - `read_only: true` holds writes without prompting or stopping. Only then
-  can `include_page_evidence: true` keep consecutive unfiltered text pages
-  1–3 for the final URL. Changed text drops subsequent pages. Later
-  unfiltered observations include the earliest whole pages fitting the
+  can `include_page_evidence: true` retain consecutive unfiltered pages 1–3
+  with line breaks. Navigation resets capture. Changed text drops subsequent
+  pages. Unfiltered observations include the earliest complete prior pages fitting the
   prompt budget as `earlier_pages`, without expired refs.
   The [Mac check](../scripts/e2e-live-mac.py) saves `report.page_evidence` and
   the answer under `youtube_evidence` in `--out` (seven-day workflow artifact).
-  Check first-ten rank manually alongside automated title/channel order.
+  Verify first-ten rank manually after title/channel checks.
 - With `browser.takeover.enabled` (shipped true), job owners can approve
   mid-action requests or forms within 5s of clicking or pressing Enter.
   Finish awaits both and in-flight writes. `POST /api/browser/jobs/{job_id}/approve`

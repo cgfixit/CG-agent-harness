@@ -197,7 +197,7 @@ class Coverage(unittest.TestCase):
                 self.assertEqual(result.failed, strict)
                 self.assertIn(('FAIL' if strict else 'WARN', '0/10'),
                               [(status, detail[:4]) for _, _, status, detail in result.rows])
-            source = ' '.join(f'Field trip {n} A Good Channel' for n in range(1, 11))
+            source = '\n'.join(f'Field trip {n}\nA Good Channel' for n in range(1, 11))
             self.assertFalse(run(strict, answer=table('Field trip {}', complete=True), page_evidence=[source]).failed)
         self.assertTrue(run(False, read_only=False).failed)
         self.assertTrue(run(False, final_url='https://elsewhere.example/').failed)
@@ -207,8 +207,8 @@ class Coverage(unittest.TestCase):
     def test_saved_youtube_evidence_survives_an_empty_last_page_and_stays_out_of_summary(self):
         url = 'https://www.youtube.com/results?search_query=today'
         answer = '\n'.join(f'{n}. {v}' for n, v in enumerate(VIDEOS, 1)) + ' ' * 4000 + 'end'
-        source = ' '.join(f'Garden tour {n} Growers' for n in range(10))
-        pages = ['First source marker with secret-value ' + source[:10], source[10:] + ' Second source marker']
+        source = '\n'.join(f'Garden tour {n}\nGrowers' for n in range(10))
+        pages = ['First source marker with secret-value\n' + source[:10], source[10:] + '\nSecond source marker']
         backend = completed_browser_job(answer=answer, final_url=url, page_evidence=pages, page_text='')
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'transcript.json'
@@ -230,9 +230,9 @@ class Coverage(unittest.TestCase):
             self.assertIs(backend.call.call_args_list[0].args[1]['include_page_evidence'], True)
 
     def test_source_order_across_view_counts_and_named_shorts(self):
-        source = ['Latest from Outdoors 3:45 Now playing Garden walk 4.6K 13h ago Out',
-                  'doors New CC Latest Shorts from Growers New Spring rain 420 views · 1d ago '
-                  'New New pots 2K views · 2d ago Show more Top news Island hike Trails 300K 3h ago']
+        source = ['Latest from Outdoors\n3:45\nNow playing\nGarden walk\n4.6K 13h ago\nOut',
+                  'doors\nNew CC\nLatest Shorts from Growers\nNew\nSpring rain\n420 views · 1d ago\n'
+                  'New\nNew pots\n2K views · 2d ago\nShow more\nTop news\nIsland hike\nTrails\n300K 3h ago']
         pairs = [('garden walk', 'outdoors'), ('spring rain', 'growers'), ('new pots', 'growers'),
                  ('island hike', 'trails')]
         self.assertEqual(e2e.ordered_video_matches(pairs, source), 4)
@@ -241,11 +241,21 @@ class Coverage(unittest.TestCase):
         self.assertEqual(e2e.ordered_video_matches([('island hike', 'growers')], source), 0)
         self.assertLess(e2e.ordered_video_matches(list(reversed(pairs)), source), 4)
 
+    def test_video_order_requires_the_whole_observed_title(self):
+        source = ['Top news\nSee Garden', ' walk\nOutdoors\n3.2K 4h ago']
+        match = e2e.ordered_video_matches
+        self.assertEqual(match([('see garden walk', 'outdoors')], source), 1)
+        self.assertEqual(match([('garden walk', 'outdoors')], source), 0)
+        self.assertEqual(match([('see garden', 'outdoors')], source), 0)
+        self.assertEqual(match([('top news see garden walk', 'outdoors')], source), 0)
+        self.assertEqual(match([('garden walk', 'outdoors')], ['See Garden walk Outdoors']), 0)
+        self.assertEqual(match([('see garden walk', 'outdoors')], ['See Garden walk\nOutdoors News']), 0)
+
     def test_an_answer_alone_cannot_establish_video_order(self):
         url = 'https://www.youtube.com/'
         answer = '\n'.join(f'{n}. {v}' for n, v in enumerate(VIDEOS, 1))
-        reversed_rows = ' '.join(f'Garden tour {n} Growers' for n in reversed(range(10)))
-        valid = ' '.join(f'Garden tour {n} Growers' for n in range(10))
+        reversed_rows = '\n'.join(f'Garden tour {n}\nGrowers' for n in reversed(range(10)))
+        valid = '\n'.join(f'Garden tour {n}\nGrowers' for n in range(10))
         for pages in (None, [], ['Loading'], [reversed_rows], [valid, ' '], [valid.ljust(4001)],
                       [valid, 'second', 'third', 'fourth'], [valid, 1]):
             for strict in (False, True):

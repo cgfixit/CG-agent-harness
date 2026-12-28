@@ -524,7 +524,7 @@ enum Holds {
     Ask(Takeover),
     /// A read-only task: held and refused like a page's own request, listed
     /// for the operator, and the task goes on. Nothing is asked.
-    Background,
+    Background { include_page_evidence: bool },
 }
 
 /// The longest wait a session may ask the sidecar for; it clamps to the same.
@@ -704,10 +704,10 @@ impl Sidecar {
         holds: Holds,
         seams: FixtureSeams,
     ) -> Result<Self, String> {
-        let read_only = matches!(holds, Holds::Background);
-        let takeover = match holds {
-            Holds::Ask(takeover) => Some(takeover),
-            Holds::EndTask | Holds::Background => None,
+        let (read_only, include_page_evidence, takeover) = match holds {
+            Holds::Ask(takeover) => (false, false, Some(takeover)),
+            Holds::EndTask => (false, false, None),
+            Holds::Background { include_page_evidence } => (true, include_page_evidence, None),
         };
         let (script, playwright_root) = sidecar_to_run(script, &Home::resolve(None).root)?;
         let child = Command::new("node")
@@ -743,6 +743,7 @@ impl Sidecar {
             "takeover_wait_ms": wait.as_millis() as u64,
             // A sidecar that does not know it holds as before: the task ends.
             "read_only": read_only,
+            "include_page_evidence": include_page_evidence,
             // This host reads `withdrawn` lines; one that does not never asks for them.
             "report_withdrawn": true,
         }))?;
@@ -753,6 +754,7 @@ impl Sidecar {
             .as_u64()
             .and_then(|port| u16::try_from(port).ok());
         sidecar.read_only = read_only;
+        sidecar.include_page_evidence = include_page_evidence;
         Ok(sidecar)
     }
 }
@@ -1308,7 +1310,7 @@ fn run_task(
     // Only a job started with a wait has someone to ask (#995); a read-only
     // task asks no one.
     let holds = match JOB_TAKEOVER.get().cloned() {
-        _ if read_only => Holds::Background,
+        _ if read_only => Holds::Background { include_page_evidence },
         Some(takeover) => Holds::Ask(takeover),
         None => Holds::EndTask,
     };
@@ -1322,7 +1324,6 @@ fn run_task(
         FixtureSeams::default(),
     )?;
     sidecar.deadline = deadline;
-    sidecar.include_page_evidence = include_page_evidence;
     let tools = browser_tools();
     let mut chat = |messages: &[Value]| {
         ollama_chat(server, model, messages, &tools, call_timeout(deadline))
@@ -3743,7 +3744,9 @@ fn takeover_with_policy(script: &Path, headless: bool, policy_file: &Path) -> Re
         headless,
         private,
         policy(),
-        Holds::Background,
+        Holds::Background {
+            include_page_evidence: false,
+        },
         FixtureSeams::default(),
     )?;
     let page = click(&mut sidecar, &mut lines, "Save")?;
