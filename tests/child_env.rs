@@ -162,6 +162,46 @@ fn shim_child_fixture() {
     }
 }
 
+/// A check runs model-written code: it gets a home of its own and none of the
+/// credentials its parent holds.
+#[cfg(unix)]
+#[test]
+fn verification_checks_exclude_inherited_credentials_and_home() {
+    isolated_parent("verification_parent_fixture");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "subprocess fixture"]
+fn verification_parent_fixture() {
+    use cgagentharness::agentic::executor::{run_verification, ArgvListSandbox, Check};
+    use cgagentharness::common::{audit::Audit, config::AppConfig};
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.yaml");
+    AppConfig::write_private(&config, "agentic:\n  enabled: false\n").unwrap();
+    let audit = Audit::new(dir.path().join("audit.jsonl"), &AppConfig::load(&config).unwrap());
+    let checks = [Check::new("env", vec!["/usr/bin/env".into()]).unwrap()];
+    let report = run_verification(dir.path(), &checks, &audit, Some(&ArgvListSandbox), None, false).unwrap();
+    assert!(report.ok, "the check could not list its environment");
+    let seen: std::collections::BTreeMap<&str, &str> = report.results[0]
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .collect();
+    let session = ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "GH_CONFIG_DIR"];
+    for key in PROVIDER_KEYS.into_iter().chain(session) {
+        assert!(
+            std::env::var_os(key).is_some_and(|v| !v.is_empty()),
+            "the fixture parent must hold {key}"
+        );
+        assert!(!seen.contains_key(key), "{key} reached the check");
+    }
+    assert!(
+        seen["HOME"].contains("/cgah-exec-home-"),
+        "the check must get its own home"
+    );
+}
+
 #[test]
 fn provider_credentials_are_action_scoped() {
     let dir = tempfile::tempdir().unwrap();
