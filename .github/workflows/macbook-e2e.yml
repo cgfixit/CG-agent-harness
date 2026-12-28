@@ -17,10 +17,9 @@
 #           smoke-tests it: login, chat, restart and memory with scripted model
 #           replies. Then runs the source-built fixtures (no inference).
 #           Untick `fixtures` to skip only those; the run title then says so.
-#           Hosted CI repeats most of them, with two gaps that a skipped run
-#           leaves open: macOS Chrome (hosted browser checks use Linux Chrome,
-#           and #1247's frame re-navigation and late-write cases depend on it)
-#           and the cloud chat fixture, which runs only here.
+#           Hosted CI repeats them, with one gap that a skipped run leaves
+#           open: macOS Chrome (hosted browser checks use Linux Chrome, and
+#           #1247's frame re-navigation and late-write cases depend on it).
 #   live    Installs that app and drives it against the Mac's real Ollama,
 #           Chrome and the public web (scripts/e2e-live-mac.py): first-run
 #           password replacement, model select and auto_tune, memory save and
