@@ -23,6 +23,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const binary = resolve(process.argv[2] || 'target/debug/cgagentharness');
 const MODEL = 'stand-in:latest';
 const WAIT_SEC = 12;
+const TURN_LIMIT = 5;
 if (process.getuid && process.getuid() === 0) {
   console.error("refusing to run as root: Chrome's sandbox must stay on");
   process.exit(1);
@@ -71,8 +72,16 @@ const lateCase = messages => messages.some(m => m.role === 'user' && typeof m.co
 // The finishing case (its task says "order then finish"): the same clicks,
 // then finish at once, before the late form has posted.
 const finishCase = messages => messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('order then finish'));
+const budgetTask = 'Open the shop and observe until the turn limit';
+let budgetCalls = 0;
 const nextStep = messages => {
   const results = messages.filter(m => m.role === 'tool');
+  if (messages.some(m => m.role === 'user' && m.content.includes(budgetTask))) {
+    budgetCalls++;
+    return results.length
+      ? {name: 'observe', arguments: {find: 'SHOP'}}
+      : {name: 'navigate', arguments: {url: shopOrigin + '/'}};
+  }
   if (lateCase(messages) || finishCase(messages)) {
     if (results.length === 0) return {name: 'navigate', arguments: {url: shopOrigin + '/'}};
     if (results.length === 1) return {name: 'navigate', arguments: {url: shopOrigin + '/late'}};
@@ -129,7 +138,7 @@ await writeFile(join(home, 'config.yaml'), JSON.stringify({
   auth: {enabled: true},
   tls: {enabled: false},
   api: {rate_limit: {max_requests: 1000}},
-  browser: {enabled: true, sidecar: join(ROOT, 'browser/sidecar.mjs'), timeout_sec: 120,
+  browser: {enabled: true, sidecar: join(ROOT, 'browser/sidecar.mjs'), timeout_sec: 120, max_turns: TURN_LIMIT,
     takeover: {enabled: true, wait_sec: WAIT_SEC}},
   models: {local_llm: {provider: 'ollama', base_url: shopOrigin + '/v1', model: MODEL, auto_tune: true}},
 }), {mode: 0o600});
@@ -351,7 +360,8 @@ try {
   await finished(marker);
   assert.equal(orders.length, 1, 'held after the finish: not sent');
   [head, rows] = (await streamText()).split(ENDED).slice(-2);
-  assert.ok(rows.includes(heldOrder) && head.includes('not finished'), 'the held order stops the task:\n' + head + ENDED + rows);
+  assert.ok(rows.includes(heldOrder) && head.includes('not finished · needs the operator') && !head.includes('turn limit'),
+    'the held order stops the task:\n' + head + ENDED + rows);
   console.log('finish right after a click -> the late form is still asked; approved: sent once and listed, finish stands; held: listed, not finished');
 
   // Phase 4: the tab keeps only {session_id, job_id} (sessionStorage), and
@@ -366,6 +376,37 @@ try {
   };
   const FOLLOWING = 'Following the browser task this tab started.';
   const approve = reason => evaluate(`(() => { const c = ${card}; const r = c.querySelector("input"); r.value = ${JSON.stringify(reason)}; r.dispatchEvent(new Event("input")); c.querySelectorAll("button")[0].click(); })()`);
+
+  reply = await post('/api/browser/jobs', {
+    task: budgetTask, origins: [shopOrigin], read_only: true,
+  }, cookie);
+  assert.equal(reply.status, 202);
+  const {job_id: budgetId} = await reply.json();
+  await evaluate(`sessionStorage.setItem(${KEY}, JSON.stringify({session_id: null, job_id: ${JSON.stringify(budgetId)}}))`);
+  await reload();
+  await until(`document.getElementById("stream").innerText.includes(${JSON.stringify(FOLLOWING)})`);
+  await finished(0);
+  const job = await (await fetch(base + '/api/browser/jobs/' + budgetId, {headers: {...headers, cookie}})).json();
+  assert.equal(job.job_id, budgetId);
+  assert.equal(job.status, 'finished', 'the job delivered a report');
+  assert.equal(job.turns, TURN_LIMIT);
+  assert.equal(job.result.finished, false);
+  assert.equal(job.result.exit_code, 2);
+  const limited = job.result.report;
+  assert.equal(limited.finished, false);
+  assert.equal(limited.answer, null);
+  assert.equal(limited.stopped, `browser turn limit reached (${TURN_LIMIT})`);
+  assert.equal(limited.read_only, true);
+  assert.equal(budgetCalls, TURN_LIMIT);
+  assert.equal(limited.model_calls_with_tools, TURN_LIMIT);
+  const observations = limited.transcript.filter(line => line.startsWith('observe '));
+  assert.equal(observations.length, TURN_LIMIT - 1);
+  for (const line of observations) assert.ok(line.includes('SHOP'), 'each observation read the shop: ' + line);
+  assert.ok(limited.page_text.includes('SHOP'), 'the last observation survived');
+  const visible = await streamText();
+  assert.ok(visible.includes('The model gave no answer.')
+    && visible.includes('not finished · ' + limited.stopped), 'missing stop reason for the resumed job:\n' + visible);
+  console.log('read-only job -> report and console agree on ' + limited.stopped);
 
   // 6. Reload while waiting: the card comes back from the server, the yes
   // sends the request once, and the ended task does not come back.
