@@ -476,7 +476,8 @@ fn sandbox_runs_checks_kills_on_timeout_and_scrubs_env() {
             vec![
                 "sh".into(),
                 "-c".into(),
-                "test -z \"$GROK_API_KEY\" && test \"$HOME\" != \"$ORIG\" && echo fine".into(),
+                // Credentials: `child_env::verification_checks_exclude_inherited_credentials_and_home`.
+                "case \"$HOME\" in */cgah-exec-home-*) echo fine ;; *) exit 1 ;; esac".into(),
             ],
         )
         .unwrap(),

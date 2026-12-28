@@ -2382,6 +2382,8 @@ const BLOCKING_METHODS: &[&str] = &[
     "execute_batch",
     "tempfile",
     "tempfile_in",
+    "tempdir",
+    "tempdir_in",
     "sync_all",
     "sync_data",
 ];
@@ -2440,13 +2442,15 @@ fn blocking_call(path: &syn::Path) -> Option<String> {
     };
     let named = match (prev, last) {
         ("fs", f) if FS.contains(&f) => true,
-        // These web-policy entry points read disk. Their unqualified names
-        // are shared with other helpers and so cannot be followed by name.
-        ("Policy", "read" | "load") => true,
+        // These entry points touch the disk. Their unqualified names are
+        // shared with other helpers and so cannot be followed by name.
+        ("Policy", "read" | "load") | ("mcp_worker", "prepare") => true,
         ("File", "open" | "create") | ("OpenOptions", "new") => true,
         ("Connection", "open" | "open_in_memory") => true,
         // The persona read in #1007 opened a cap_std directory; the task file in #1046 was a tempfile.
         ("Dir", "open_ambient_dir") | ("NamedTempFile", "new" | "new_in") | ("tempfile", "tempfile") => true,
+        // What `mcp_worker::prepare` does for the strict supervisor's socket and program.
+        ("TempDir", "new" | "new_in") | ("tempfile", "tempdir" | "tempdir_in") | ("dunce", "canonicalize") => true,
         (_, h) if HASH.contains(&h) => true,
         _ => false,
     };
@@ -2863,6 +2867,10 @@ fn the_async_blocking_scan_reads_what_it_claims_to() {
     ))
     .is_empty());
     assert_eq!(flagged("async fn a() { Policy::load(p, n); }"), ["x.rs :: a"]);
+    assert_eq!(
+        flagged("async fn a() { super::mcp_worker::prepare(c, e, t, l)?; }"),
+        ["x.rs :: a"]
+    );
     assert!(flagged("#[tokio::test] async fn a() { std::fs::read(p); }").is_empty());
     assert!(flagged("#[cfg(test)] mod t { async fn a() { std::fs::read(p); } }").is_empty());
     // A sync fn that blocks is fine on its own.
@@ -2882,6 +2890,18 @@ fn the_async_blocking_scan_reads_what_it_claims_to() {
         flagged(&format!("{task_file} async fn a() {{ write_task_file(); }}")),
         ["x.rs :: a"]
     );
+    // The strict MCP supervisor's socket directory and program lookup, from a sync helper.
+    for call in [
+        "tempfile::Builder::new().tempdir_in(p)",
+        "tempfile::tempdir()",
+        "dunce::canonicalize(p)",
+    ] {
+        assert_eq!(
+            flagged(&format!("fn service() {{ {call}; }} async fn a() {{ service(); }}")),
+            ["x.rs :: a"],
+            "{call}"
+        );
+    }
     // A `select!` arm and a `join!` argument are the function's own work.
     assert_eq!(
         flagged("async fn a() { tokio::select! { r = f() => { std::fs::read(p); } _ = c.cancelled() => {} } }"),
