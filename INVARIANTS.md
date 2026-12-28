@@ -932,27 +932,29 @@ fail are audited (JSONL, never raises).
 Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL
 row to `$CGAGENTHARNESS_HOME/logs/spend.jsonl` (or home-relative `logging.spend_file`;
 absolute values and parent-directory components fall back to `logs/spend.jsonl`) through
-the existing audit spend sink, one write per row; after a torn record (no
+the audit spend sink, one write per row; after a torn record (no
 trailing newline) the next row starts on its own line. A busy ledger is
 waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store provider, model, source
-(`chat`/`loop`/`agentic`/`eval`), token counts, optional vendor ticks, and
-`usage_missing`. They never store prompt/query/content/messages, credentials, or
+(`chat`/`loop`/`agentic`/`eval`), token counts, optional vendor ticks and
+`usage_missing`, never prompt/query/content/messages, credentials or
 `usd`. Dollars are derived at read time (`estimate_usd`): prefer Grok
 `vendor_cost_ticks` (`TICKS_PER_USD = 10_000_000_000`); otherwise the dated
 rate table (output includes reasoning, once); incomplete usage and unknown models stay unpriced; local rows are
-always `local_unpriced`. `usage_reported` is true only when both input and
-output counts parsed as JSON numbers. HTTP 2xx with an interrupted (or cancelled),
-oversized or malformed body, empty text, leaked thinking, or a cloud reply the provider did not report as
-finished (Claude `stop_reason` other than `end_turn`, Grok `status` other than `completed`), still appends
+`local_unpriced`. `usage_reported` needs input and
+output counts that parsed as JSON numbers. HTTP 2xx with an interrupted (or cancelled),
+oversized or malformed body, empty text, leaked thinking, or a cloud reply not reported as
+finished (Claude `stop_reason` other than `end_turn`, Grok `status` other than `completed`), appends
 `outcome: failed_after_billing` then errors the chat; the text is never shown or
-saved. A failed turn's row sums its calls. `TokenTally` and local prompt/compaction token estimates are context
+saved. A failed turn's row sums its calls.
+A leaked reply whose retry fails keeps its counts as an unpriced lower bound (`usage_missing: true`).
+`TokenTally` and local prompt/compaction token estimates are context
 budgets, not USD.
 `priced_as_of()` is the oldest `RATE_VERIFIED` date; a table older than 30 days
 warns once per process without failing the chat. Guarded
-`GET /api/spend/summary` rolls up the same file by provider/model/UTC-day with
-the same CSRF/authz class as a loaded session. Ollama pull, keep_alive warmup
+`GET /api/spend/summary` rolls the file up by provider/model/UTC-day with
+a loaded session's CSRF/authz class. Ollama pull, keep_alive warmup
 and MCP broker dispatch bill no inference and are excluded.
-If a later MCP tool bills a cloud model, it must record
+A later MCP tool billing a cloud model must record
 `source: "agentic"` here.
 
 - Locked by: `src/llm/spend.rs`,

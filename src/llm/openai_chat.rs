@@ -613,7 +613,14 @@ impl ChatClient {
         let merged = merge_usage(second, &first);
         if leaked {
             let refusal = llm_err("model reply still looked like leaked thinking after one retry; it was not saved");
-            return Err(with_leak_usage(refusal, &merged));
+            let refusal = with_leak_usage(refusal, &merged);
+            // A first reply without an output count leaves only the second's.
+            let complete = first["usage"]["completion_tokens"].is_u64();
+            return Err(if complete {
+                refusal
+            } else {
+                refusal.detail("usage_reported", false)
+            });
         }
         Ok(merged)
     }

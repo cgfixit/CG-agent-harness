@@ -1952,11 +1952,7 @@ pub(crate) async fn chat_inner(
         // Usage metadata is attached only after receiving a model response.
         if e.details.get("usage_reported").is_some() {
             local_usage.lock().unwrap().pending.take();
-            record_local_failure(crate::llm::spend::UsageTokens {
-                input_tokens: e.details["prompt_tokens"].as_u64(),
-                output_tokens: e.details["completion_tokens"].as_u64(),
-                ..Default::default()
-            }, &model);
+            record_local_failure(crate::llm::spend::UsageTokens::from_failure(&e.details), &model);
         }
         // A web turn re-reads the account before each read and before its
         // answer (`web_research::authorize_owner`); a plain or log-tool turn

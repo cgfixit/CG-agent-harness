@@ -504,13 +504,7 @@ pub async fn run(
                 // A withheld reply was metered but is not in the totals yet.
                 return Err(match usage {
                     Some(mut totals) if err.details.get("usage_reported").is_some() => {
-                        for (total, field) in [
-                            (&mut totals.input_tokens, "prompt_tokens"),
-                            (&mut totals.output_tokens, "completion_tokens"),
-                        ] {
-                            let call = err.details[field].as_u64();
-                            *total = total.zip(call).map(|(sum, count)| sum.saturating_add(count));
-                        }
+                        totals.add_call(&UsageTokens::from_failure(&err.details));
                         with_turn_usage(err, &totals)
                     }
                     _ => err,

@@ -1248,10 +1248,12 @@ async fn a_failed_log_turn_records_the_usage_of_every_round() {
     let leaked = ok_reply("Thinking process: PRIVATE_REASONING", 20, 5);
     let mut truncated = ok_reply("cut off", 20, 5);
     truncated["choices"][0]["finish_reason"] = json!("length");
-    for (index, (rest, output)) in [
-        (vec![leaked.clone(), leaked.clone()], 12),
-        (vec![leaked, json!({"__status": 500})], 7),
-        (vec![truncated], 7),
+    for (index, (rest, output, missing)) in [
+        (vec![leaked.clone(), leaked.clone()], 12, false),
+        // Nobody knows what the failed retry used: the counts are a lower bound.
+        (vec![leaked.clone(), json!({"__status": 500})], 7, true),
+        (vec![truncated], 7, false),
+        (vec![leaked, ok_reply("Two logs are readable.", 20, 3)], 10, false),
     ]
     .into_iter()
     .enumerate()
@@ -1265,7 +1267,8 @@ async fn a_failed_log_turn_records_the_usage_of_every_round() {
         model.set_reply(json!(replies));
         let message = Some(json!({"message": "what logs can you see?"}));
         let (status, _) = json_call(&s, &portal, Method::POST, "/api/chat", message).await;
-        assert!(status >= 500, "case {index}: {status}");
+        let answered = index == 3;
+        assert_eq!(status < 300, answered, "case {index}: {status}");
         s.state.audit.flush_async().await;
         let text = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).expect("a failed turn leaves its row");
         assert!(
@@ -1273,10 +1276,11 @@ async fn a_failed_log_turn_records_the_usage_of_every_round() {
             "case {index}: the ledger holds private text"
         );
         let rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(rows.len(), index + 1, "case {index}: one row per failed turn");
-        assert_eq!(rows[index]["outcome"], "failed_after_billing");
+        assert_eq!(rows.len(), index + 1, "case {index}: one row per turn");
+        assert_eq!(rows[index]["outcome"] == "failed_after_billing", !answered);
         assert_eq!(rows[index]["input_tokens"], 30, "case {index}: {}", rows[index]);
         assert_eq!(rows[index]["output_tokens"], output, "case {index}: {}", rows[index]);
+        assert_eq!(rows[index]["usage_missing"], missing, "case {index}: {}", rows[index]);
     }
 }
 

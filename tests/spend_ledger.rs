@@ -298,8 +298,113 @@ async fn a_twice_leaked_local_reply_records_both_metered_outputs() {
         assert_eq!(row["outcome"], "failed_after_billing");
         assert_eq!(row["input_tokens"], 14);
         assert_eq!(row["output_tokens"], 12);
+        assert_eq!(row["usage_missing"], false, "both replies reported usage: {row}");
         assert!(!text.contains("PRIVATE_"), "ledger contains private content");
     }
+}
+
+/// A leaked reply's counts are kept when its retry fails, but the row must say
+/// they are only part of the turn: nobody knows what the retry used. Complete
+/// usage stays complete, after an earlier tool round too.
+#[tokio::test]
+async fn a_failed_retry_keeps_known_counts_and_marks_the_row_incomplete() {
+    use axum::{body::Body, response::IntoResponse, routing};
+    type Replies = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Option<Value>>>>;
+    let replies = Replies::default();
+    let queue = replies.clone();
+    let app = common::ollama_router()
+        .route(
+            "/page",
+            routing::get(|| async { ([("content-type", "text/plain")], "Source text.") }),
+        )
+        .route(
+            "/v1/chat/completions",
+            routing::post(move || {
+                let next = queue.lock().unwrap().pop_front().expect("no extra model call");
+                async move {
+                    match next {
+                        Some(reply) => axum::Json(reply).into_response(),
+                        // Headers arrive, then the connection drops.
+                        None => Body::from_stream(futures_util::stream::iter([Err::<String, _>(
+                            std::io::Error::other("cut"),
+                        )]))
+                        .into_response(),
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let address = listener.local_addr().unwrap();
+    let fixture = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let page = json!({"url":"http://docs.example/page"}); // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+    let tool_round = json!({"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[
+        {"id":"read","type":"function","function":{"name":"web_fetch","arguments":page.to_string()}}]}}],
+        "usage":{"prompt_tokens":10,"completion_tokens":2}});
+    let leaked = ok_reply("Thinking process: PRIVATE_REASONING", 14, 6);
+    let mut unmetered = leaked.clone();
+    unmetered["usage"].as_object_mut().unwrap().remove("completion_tokens");
+    for after_tool_round in [false, true] {
+        let s = spawn_server(
+            &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+            ServerOptions {
+                web_resolve: Some(("docs.example".into(), address)),
+                ..ServerOptions::default().with("web.fetch_provenance", "false")
+            },
+        )
+        .await;
+        let web = json!({"enabled":after_tool_round});
+        assert_eq!(s.post_json("/api/web", web).await.0, 200);
+        assert_eq!(s.post_json("/api/web/allow", page.clone()).await.0, 200);
+        let (earlier_input, earlier_output) = if after_tool_round { (10, 2) } else { (0, 0) };
+        for (index, (name, tail, status, output, missing)) in [
+            ("failed retry", vec![Some(leaked.clone()), None], 502, 6, true),
+            (
+                "repeated leak",
+                vec![Some(leaked.clone()), Some(leaked.clone())],
+                502,
+                12,
+                false,
+            ),
+            (
+                "repeated leak, first unmetered",
+                vec![Some(unmetered.clone()), Some(leaked.clone())],
+                502,
+                6,
+                true,
+            ),
+            (
+                "good retry",
+                vec![Some(leaked.clone()), Some(ok_reply("The answer.", 14, 5))],
+                200,
+                11,
+                false,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let case = format!("{name}, after_tool_round={after_tool_round}");
+            let round = after_tool_round.then(|| Some(tool_round.clone()));
+            *replies.lock().unwrap() = round.into_iter().chain(tail).collect();
+            let (got, reply) = s.post_json("/api/chat", json!({"message":"Read the page."})).await;
+            assert_eq!(got, status, "{case}: {reply}");
+            assert!(replies.lock().unwrap().is_empty(), "{case}: every reply was asked for");
+            s.state.audit.flush_async().await;
+            let text = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).expect("the row is on disk");
+            assert_eq!(text.lines().count(), index + 1, "{case}: one row per turn");
+            let row: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!(row["input_tokens"], earlier_input + 14, "{case}: {row}");
+            assert_eq!(row["output_tokens"], earlier_output + output, "{case}: {row}");
+            assert_eq!(row["usage_missing"], missing, "{case}: {row}");
+            if status != 200 {
+                assert_eq!(
+                    reply["detail"]["details"]["usage_reported"], !missing,
+                    "{case}: {reply}"
+                );
+            }
+        }
+    }
+    fixture.abort();
 }
 
 #[tokio::test]
