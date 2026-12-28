@@ -13,13 +13,14 @@
 #           taking the job is the proof that it is online; with the runner off
 #           the run queues until it starts (GitHub fails it after 24 hours),
 #           so cancel it by hand.
-#   verify  Packages the arm64 app and checks its hash, bundle and commit, then
-#           runs the fixture contracts (scripted model replies, no inference).
-#           Untick `fixtures` to skip only those contracts; the run title then
-#           says so. Hosted CI repeats most of them, with two gaps that a
-#           skipped run leaves open: macOS Chrome (hosted browser checks use
-#           Linux Chrome, and #1247's frame re-navigation and late-write cases
-#           depend on it) and the cloud chat fixture, which runs only here.
+#   verify  Packages the arm64 app, checks its hash, bundle and commit, and
+#           smoke-tests it: login, chat, restart and memory with scripted model
+#           replies. Then runs the source-built fixtures (no inference).
+#           Untick `fixtures` to skip only those; the run title then says so.
+#           Hosted CI repeats most of them, with two gaps that a skipped run
+#           leaves open: macOS Chrome (hosted browser checks use Linux Chrome,
+#           and #1247's frame re-navigation and late-write cases depend on it)
+#           and the cloud chat fixture, which runs only here.
 #   live    Installs that app and drives it against the Mac's real Ollama,
 #           Chrome and the public web (scripts/e2e-live-mac.py): first-run
 #           password replacement, model select and auto_tune, memory save and
@@ -66,7 +67,7 @@ on:
   workflow_dispatch:
     inputs:
       fixtures:
-        description: Run the fixture contracts (scripted replies, macOS Chrome guards)
+        description: Run the source-built fixtures (cloud chat, macOS Chrome); the app smoke always runs
         type: boolean
         default: true
       live:
@@ -246,34 +247,21 @@ jobs:
       - name: Package and verify the arm64 app
         run: scripts/package-desktop.sh
 
-      # Never conditional: the live job installs this archive.
-      - name: Verify the packaged archive, bundle and commit
-        id: package
+      # Never conditional: it tests the package that the live job installs.
+      - name: Exercise HTTPS login, guarded requests and chat across restart
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS)
           scratch=$(mktemp -d "$RUNNER_TEMP/macbook-e2e.XXXXXX")
-          echo "scratch=$scratch" >> "$GITHUB_OUTPUT"
+          trap 'rm -rf "$scratch"' EXIT
           ditto -x -k dist/CG-Agent-Harness-macos-arm64.zip "$scratch"
           app="$scratch/CG Agent Harness.app"
           scripts/verify-desktop-bundle.sh "$app" arm64
           test "$(cat "$app/Contents/Resources/COMMIT")" = "$GITHUB_SHA"
-
-      - name: Exercise HTTPS login, guarded requests and chat across restart
-        if: inputs.fixtures
-        env:
-          SCRATCH: ${{ steps.package.outputs.scratch }}
-        run: |
-          CGAH_TEST_BINARY="$SCRATCH/CG Agent Harness.app/Contents/MacOS/cgagentharness" python3 scripts/test-desktop-backend.py -v \
+          CGAH_TEST_BINARY="$app/Contents/MacOS/cgagentharness" python3 scripts/test-desktop-backend.py -v \
             DesktopBoundary.test_fresh_home_requires_https_login_and_password_replacement \
             DesktopBoundary.test_chat_goal_memory_and_model_survive_authenticated_backend_restart \
             DesktopBoundary.test_goal_loop_and_web_allowlist_on_a_local_model \
             DesktopBoundary.test_completion_memory_uses_selected_model_and_requires_review
-
-      - name: Remove the unpacked app
-        if: always() && steps.package.outputs.scratch != ''
-        env:
-          SCRATCH: ${{ steps.package.outputs.scratch }}
-        run: rm -rf "$SCRATCH"
 
       - name: Build the test-support binary
         if: inputs.fixtures
