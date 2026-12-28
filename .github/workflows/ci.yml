@@ -156,6 +156,16 @@ jobs:
           python3 scripts/test-browser-route.py "$bin"
           echo "== /browse takeover and rediscovery through the real console (stub Ollama, #1123)"
           node scripts/browse-console-acceptance.mjs "$bin"
+      # Only a test-support binary has the fixture switch, so the `test` job
+      # skips this case. The key is synthetic and the provider is 127.0.0.1.
+      - name: Cloud chat answers on a loopback fixture
+        env:
+          CGAH_E2E_CLOUD: "1"
+          CGAH_TEST_BINARY: target/debug/cgagentharness
+          GROK_API_KEY: ""
+          ANTHROPIC_API_KEY: ""
+          DEEPAGENT_API_KEY: ""
+        run: python3 scripts/test-desktop-backend.py -v DesktopBoundary.test_a_cloud_model_answers_without_logging_the_key
 
   fmt:
     name: rustfmt
