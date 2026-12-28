@@ -659,6 +659,9 @@ pub fn run_real_repo_loop(
     // Files this run created. A later iteration has to be shown them again to
     // correct them; every other file it may edit was already shown to it.
     let mut created_paths: Vec<String> = Vec::new();
+    // Each file this run wrote: its text in the base commit (`None` if the run
+    // created it) and its text now.
+    let mut net_writes: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
     let mut iterations: Vec<RealRepoLoopIteration> = Vec::new();
     for step in 1..=p.max_iterations {
         // A later iteration follows a model call and checks: reload policy
@@ -774,6 +777,7 @@ pub fn run_real_repo_loop(
             .unwrap_or(json!({}));
         let mut governance: Vec<GovernanceFinding> = Vec::new();
         let mut written: Vec<String> = Vec::new();
+        let mut unchanged = false;
         let mut write_failed = parse_error.is_some();
         let mut write_failure_messages: Vec<String> = parse_error.into_iter().collect();
         // Scan EVERY proposed file before writing ANY of them.
@@ -800,7 +804,17 @@ pub fn run_real_repo_loop(
                             created_paths.push(path.clone());
                         }
                     }
-                    written = paths;
+                    for ((raw, content), path) in proposal.files.iter().zip(&paths) {
+                        let base = proposal.originals.get(raw).cloned().flatten();
+                        net_writes.entry(path.clone()).or_insert((base, String::new())).1 = content.clone();
+                    }
+                    // An echo of the shown text, or a revert of an earlier
+                    // attempt, is not a change: a passing check proves nothing.
+                    if net_writes.values().all(|(base, now)| base.as_ref() == Some(now)) {
+                        unchanged = !paths.is_empty();
+                    } else {
+                        written = paths;
+                    }
                 }
                 Err(error) => {
                     if is_proposal_rollback_quarantine(&error) || is_policy_refusal(&error) {
@@ -865,6 +879,12 @@ pub fn run_real_repo_loop(
                     feedback_parts.push(evidence);
                 }
             }
+        }
+        if unchanged {
+            feedback_parts.push(
+                "Every file you wrote now matches the base commit, so nothing changed. Propose an edit that makes the requested change."
+                    .into(),
+            );
         }
         if !out_of_scope.is_empty() {
             feedback_parts.push(format!(

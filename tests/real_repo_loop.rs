@@ -969,6 +969,42 @@ fn loop_refuses_blind_overwrites_critical_content_and_budget() {
     );
 }
 
+/// A passing check on an unchanged clone proves nothing: neither an echo of the
+/// shown text nor a revert of an earlier attempt may reach `pending_decision`.
+#[cfg(unix)]
+#[test]
+fn a_run_whose_files_match_the_base_is_not_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = loop_ctx(dir.path());
+    let clone = clone_into_workspace(&ctx, dir.path());
+    let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+    let checks = vec![Check::new(
+        "hello",
+        vec!["sh".into(), "-c".into(), "grep -q hello target.txt".into()],
+    )
+    .unwrap()];
+    let read_paths: Vec<String> = vec!["target.txt".into()];
+    let proposer = ScriptedProposer::new(&[
+        &block("target.txt", "hello"),
+        &block("target.txt", "broken"),
+        &block("target.txt", "hello"),
+        &block("target.txt", "hello world"),
+    ]);
+    let mut p = params(&checks, &[], &read_paths);
+    p.max_iterations = 4;
+    let result = run_real_repo_loop(&ctx, &ws, &proposer, &p).unwrap();
+    let gates: Vec<_> = result
+        .iterations
+        .iter()
+        .map(|i| i.decision.rejected_gates.clone())
+        .collect();
+    assert_eq!(gates[0], ["no_files_changed"], "an echo of the shown file");
+    assert_eq!(gates[1], ["verification_failed"]);
+    assert_eq!(gates[2], ["no_files_changed"], "a revert to the base text");
+    assert!(result.accepted, "a real change is still accepted: {gates:?}");
+    assert!(proposer.prompts.borrow()[1].contains("now matches the base commit"));
+}
+
 /// A cloud planner is sent file text with addresses, emails and secret-shaped
 /// values replaced by a label. What it returns whole has the label where the
 /// clone has the value: applying it would overwrite the value. The proposal is
@@ -2138,13 +2174,12 @@ exit 1
     bin
 }
 
-/// A run that fails after the clone but before its record exists (here: the
-/// origin check) must not leave the clone behind: no run id means
-/// `real-repo-run-discard` can never reach it. The planner is a local mock,
-/// so the pre-clone `/api/show` check passes and the failure is the origin's.
+/// A run that fails right after the clone (here: the origin check) removes the
+/// clone and settles its record. The planner is a local mock, so the pre-clone
+/// `/api/show` check passes and the failure is the origin's.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_repo_run_removes_the_clone_when_it_fails_before_a_record_exists() {
+async fn real_repo_run_removes_the_clone_when_the_origin_check_fails() {
     let dir = tempfile::tempdir().unwrap();
     let bare = real_bare_repo(dir.path());
     let bin = install_fake_gh_foreign_origin(dir.path(), &bare);
@@ -2200,7 +2235,135 @@ async fn real_repo_run_removes_the_clone_when_it_fails_before_a_record_exists() 
                 .collect()
         })
         .unwrap_or_default();
-    assert!(leftovers.is_empty(), "clone leaked without a run record: {leftovers:?}");
+    assert!(leftovers.is_empty(), "clone leaked: {leftovers:?}");
+    let (code, out, err) = run_agentic(&config, &["real-repo-runs"], &env, &home);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("\"failed\"") && !out.contains("\"running\""), "{out}");
+}
+
+/// The clone can take minutes, and the shim ends a stopped run with SIGKILL, so
+/// no cleanup code runs. The record saved first is what lets discard find it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_killed_during_its_clone_can_be_listed_and_discarded() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("fakebin-slow");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = dir.path().join("cloning");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1 $2\" in\n  '--version ') echo 'gh version 2.60.0 (2026-01-01)' ;;\n  'repo clone') mkdir -p \"$4\"; echo $$ > '{m}.tmp'; mv '{m}.tmp' '{m}'; exec sleep 30 ;;\n  'repo view') echo '{{\"name\":\"repo\"}}' ;;\n  *) echo '[]' ;;\nesac\n",
+        m = marker.display()
+    );
+    std::fs::write(bin.join("gh"), script).unwrap();
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = path_with(&bin);
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let model = start_mock_model().await;
+    let base = format!("\"{}\"", model.base_url());
+    config_with(
+        &home,
+        &[
+            ("agentic.enabled", "true"),
+            ("agentic.deepagent_github.enabled", "true"),
+            ("agentic.deepagent_github.allow_git_write_tools", "true"),
+            ("agentic.deepagent_github.model", "\"mock-model\""),
+            ("agentic.deepagent_github.base_url", &base),
+        ],
+    );
+    let config = home.join("config.yaml");
+    let checks = home.join("checks.json");
+    std::fs::write(
+        &checks,
+        json!({"checks": [{"name": "true", "argv": ["true"]}]}).to_string(),
+    )
+    .unwrap();
+    let mut child = std::process::Command::new(BIN)
+        .args(["agentic", "--config"])
+        .arg(&config)
+        .args(["real-repo-run", "--instruction=x", "--checks-file"])
+        .arg(&checks)
+        .args([
+            "--branch=claude/killed",
+            "--commit-message=m",
+            "--reason=r",
+            "--confirm",
+        ])
+        .current_dir(&home)
+        .env("PATH", &path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut cloning = false;
+    for _ in 0..600 {
+        cloning = marker.exists();
+        if cloning || child.try_wait().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(cloning, "the fixture never reached its clone");
+    // Only the harness child was killed: end the fixture's own process too.
+    let gh = std::fs::read_to_string(&marker).unwrap();
+    let _ = std::process::Command::new("kill").arg(gh.trim()).status();
+
+    let env = [("PATH", path.as_str())];
+    let (code, out, err) = run_agentic(&config, &["real-repo-runs"], &env, &home);
+    assert_eq!(code, 0, "{err}");
+    // The workspace root also holds the `runs` records, which discard keeps.
+    let clones = || {
+        std::fs::read_dir(home.join("data/agentic/workspaces"))
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("cgah-repo-clone-")
+            })
+            .count()
+    };
+    assert_eq!(clones(), 1, "the killed run left no clone to discard");
+    let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(listed["runs"][0]["status"], "interrupted", "{out}");
+    let id = format!("--run-id={}", listed["runs"][0]["run_id"].as_str().unwrap());
+    let (code, out, err) = run_agentic(&config, &["real-repo-run-discard", &id], &env, &home);
+    assert_eq!(code, 0, "stdout={out} stderr={err}");
+    assert_eq!(clones(), 0, "the clone directory outlived its discard");
+}
+
+/// An interrupted run saved no list of changed files. Its status must still
+/// name what the run created, or the operator discards work unseen.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_runs_status_shows_the_files_it_created() {
+    use cgagentharness::agentic::run_store::{acquire_run_lease, new_run_id, save_run, RealRepoRunRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = loop_ctx(dir.path());
+    let clone = clone_into_workspace(&ctx, dir.path());
+    std::fs::write(clone.join(".gitignore"), "dist/\n").unwrap();
+    std::fs::create_dir(clone.join("dist")).unwrap();
+    std::fs::write(clone.join("dist/a.js"), "ignored\n").unwrap();
+    std::fs::write(clone.join("new.txt"), "work in progress\n").unwrap();
+    std::fs::write(clone.join("blob.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    let id = new_run_id();
+    drop(acquire_run_lease(&ctx.runs_dir(), &id, true).unwrap());
+    let mut record = RealRepoRunRecord::new(&id, "o/r", &clone.display().to_string(), "running");
+    save_run(&ctx.runs_dir(), &mut record).unwrap();
+    let (code, out, err) = run_agentic(
+        &dir.path().join("config.yaml"),
+        &["real-repo-run-status", &format!("--run-id={id}")],
+        &[],
+        dir.path(),
+    );
+    assert_eq!(code, 0, "{err}");
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["status"], "interrupted");
+    let diff = status["diff"].as_str().unwrap();
+    assert!(diff.contains("--- new file: new.txt ---\nwork in progress\n"), "{diff}");
+    assert!(diff.contains("--- new file: blob.bin ---\n[not shown:"), "{diff}");
+    assert!(diff.contains("Git-ignored new files are not listed"), "{diff}");
+    assert!(!diff.contains("a.js"), "{diff}");
 }
 
 /// A repo-level run feeds the planner no GitHub text (`bundle_context_text`

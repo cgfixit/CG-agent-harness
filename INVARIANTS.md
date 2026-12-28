@@ -34,8 +34,8 @@ the server or the shim.
   navigates only to a URL its task names, a granted origin's root, a page URL or an
   observed link target, else it is refused; typed text must appear in the task or the
   current page, else it is held (#901). Report and audit name origins, never paths.
-- A SIGKILL'd child may leak a clone, but cannot corrupt server memory or bypass
-  guards. The exit-code contract is 0 ok / 2 failed / 3 env_config / 4 write_refused.
+- A SIGKILL'd child may leave a clone (discard removes it), never corrupted
+  server memory or bypassed guards. The exit-code contract is 0 ok / 2 failed / 3 env_config / 4 write_refused.
 
 Process edges; update this map when adding one.
 
@@ -482,8 +482,9 @@ Every proposed file is injection-scanned and code-shape-scanned, scope-checked
 against `protected_write_paths` (name-equivalence folded), and budget-checked
 BEFORE candidate content is changed. Whole-proposal preflight precedes staging;
 application failures roll back installed replacements, and failed rollback is
-fatal/quarantined with recovery backups retained. This is not crash-atomic or
-an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared, retrieved or run-created context is refused for
+fatal/quarantined with recovery backups retained. This is neither crash-atomic nor
+a compare-and-swap against concurrent writers. A run that matches the
+base is rejected even if its checks pass. A file not shown in full through declared, retrieved or run-created context is refused for
 whole-file replacement. Exact
 edits require a fresh full-file hash and unique original text in the displayed
 excerpt. Every attempt takes new snapshots; earlier writes grant no exemption.
@@ -507,8 +508,8 @@ only owned scratch is writable. Candidate source, `.git` and shared caches stay
 read-only. Checks must use the provided temporary directory. MCP shares this
 profile with its explicitly declared write roots and optional unrestricted network.
 
-Metadata discovery remains allowed. Seatbelt is not a memory/disk quota, and the
-current process group implementation does not contain every escaped descendant.
+Metadata discovery remains allowed. Seatbelt is no memory/disk quota, and process
+groups do not contain every escaped descendant.
 Linux prefers bubblewrap with an allowlisted read-only filesystem, writable
 scratch, tmpfs `/tmp`, and `--unshare-net`. Binding the host root (`--ro-bind / /`)
 is forbidden because it exposes SSH keys and any plaintext key file. When
@@ -561,9 +562,9 @@ HTTPS credentials use identity-checked `gh`, ambient Git helpers, hooks and prom
 disabled and `child_env` gh opt-outs forced.
 Accepted SSH origins can use the operator's SSH configuration and keys.
 Current policy and separate reason/confirmation remain required;
-older records without these bindings need a new reviewed run. No transaction
-against hostile filesystem races or later remote changes is claimed.
-See [Git approval](docs/CODING_PIPELINE.md#git-approval-and-publication) for compatibility and review limits.
+older records without these need a new reviewed run. No transaction
+against hostile filesystem races or later remote changes is claimed
+([limits](docs/CODING_PIPELINE.md#git-approval-and-publication)).
 
 - Locked by: `tests/git_approval.rs`, `tests/write_policy.rs`,
   `tests/real_repo_loop.rs::loop_iterates_on_feedback_then_accepts_and_finalizes`,
@@ -915,13 +916,13 @@ A persisted schedule (`$CGAGENTHARNESS_HOME/data/agentic/console-schedules.json`
 closed, as does one naming a cloud planner (`SCHEDULED_CLOUD_PLANNER`). `confirm` is never defaulted; write gates stay closed. Each occurrence
 is consumed before the job starts (at-most-once): versioned interval/cron specs,
 occurrence identity and `next_fire_at` / `last_fired_at`
-survive process restart. Elapsed work is skipped at startup; normal polling has
+survive restart. Elapsed work is skipped at startup; normal polling has
 a bounded grace. New activation requires a single-use owner-bound preview of the
 exact reviewed request. Calendar gaps skip and repeated wall times select only
 the first UTC mapping. Stale poll snapshots cannot consume a future occurrence.
-The store lock serializes cancellation with synchronous job registration. Cancelled schedules do not fire; cancelling
-the resulting job still makes `JobStore::finish` a no-op. Start, complete and
-fail are audited (JSONL, never raises).
+The store lock serializes cancellation and registration. Cancelled schedules do not fire; cancelling
+the job makes `JobStore::finish` a no-op. Start, complete and
+fail are audited (JSONL, never raises), even if cancelled while registering.
 
 - Locked by: `src/server/agent_schedules.rs`,
   `src/server/routes/agent.rs`,

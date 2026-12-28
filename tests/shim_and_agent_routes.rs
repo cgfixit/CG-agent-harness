@@ -942,6 +942,14 @@ async fn tool_broker_denial_and_busy_gate() {
         s.post_json("/api/chat/cancel", json!({})).await;
     };
     let _ = tokio::join!(chat, run);
+    // Any other holder is named, not called a chat turn.
+    let held = s.state.generation_gate.claim("model_tune").unwrap();
+    let (status, resp) = s.post_json("/api/agent/run", run_body()).await;
+    assert_eq!(status, 409, "{resp}");
+    assert_eq!(code(&resp), "AGENT_RUN_BUSY");
+    let message = resp["detail"]["message"].as_str().unwrap();
+    assert!(message.contains("a model speed measurement"), "{message}");
+    drop(held);
     assert!(!s.state.agent_run_gate.is_held());
     assert!(!s.state.generation_gate.is_held());
 }
