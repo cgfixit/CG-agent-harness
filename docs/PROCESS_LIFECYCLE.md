@@ -1,6 +1,6 @@
 # Subprocess lifetime and capture
 
-The shim and synchronous argv runner share a subprocess owner and deadline;
+The shim and argv runner share a subprocess owner and deadline;
 stdin is written during nonblocking capture, so pipes cannot deadlock.
 Cancellation can finish shortly after its HTTP acknowledgement. The 4 MiB capture bound refuses oversized stdout/stderr:
 verification overflow is a setup error; publication overflow records an
@@ -9,7 +9,7 @@ unreaped until group signaling completes.
 
 macOS uses bounded `libproc` enumeration and identity checks for observed
 descendants across groups; Linux uses process-group cleanup. Reparenting,
-enumeration failure or a hard-killed owner can leave descendants. Browser shutdown closes
+enumeration failure or killed owners can leave descendants. Browser shutdown closes
 the sidecar's stdin, killing it after five seconds; it owns
 Chrome, so this claims no tree containment ([browser policy](Browser-Use.md)).
 
@@ -43,5 +43,6 @@ The desktop's control pipe requests backend shutdown on EOF.
 `flock` serializes home ownership; coding operations reload under the
 per-run lease. A worker is marked interrupted only once its released
 lease proves it ended; legacy running state stays unknown
-([desktop recovery](DESKTOP.md#closing-quitting-and-recovery)). Tests:
+([desktop recovery](DESKTOP.md#closing-quitting-and-recovery)). Its status shows
+edits and new files, except Git-ignored ones. Tests:
 `tests/process_lifecycle.rs` and `tests/process_writer_outcome.rs`.

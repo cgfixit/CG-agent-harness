@@ -34,8 +34,8 @@ the server or the shim.
   navigates only to a URL its task names, a granted origin's root, a page URL or an
   observed link target, else it is refused; typed text must appear in the task or the
   current page, else it is held (#901). Report and audit name origins, never paths.
-- A SIGKILL'd child may leak a clone, but cannot corrupt server memory or bypass
-  guards. The exit-code contract is 0 ok / 2 failed / 3 env_config / 4 write_refused.
+- A SIGKILL'd child may leave a clone (discard removes it), never corrupted
+  server memory or bypassed guards. The exit-code contract is 0 ok / 2 failed / 3 env_config / 4 write_refused.
 
 Process edges; update this map when adding one.
 
@@ -482,8 +482,9 @@ Every proposed file is injection-scanned and code-shape-scanned, scope-checked
 against `protected_write_paths` (name-equivalence folded), and budget-checked
 BEFORE candidate content is changed. Whole-proposal preflight precedes staging;
 application failures roll back installed replacements, and failed rollback is
-fatal/quarantined with recovery backups retained. This is not crash-atomic or
-an atomic compare-and-swap against a concurrent external writer. A file not shown in full through declared, retrieved or run-created context is refused for
+fatal/quarantined with recovery backups retained. This is neither crash-atomic nor
+a compare-and-swap against concurrent writers. A run that matches the
+base is rejected even if its checks pass. A file not shown in full through declared, retrieved or run-created context is refused for
 whole-file replacement. Exact
 edits require a fresh full-file hash and unique original text in the displayed
 excerpt. Every attempt takes new snapshots; earlier writes grant no exemption.
@@ -507,8 +508,8 @@ only owned scratch is writable. Candidate source, `.git` and shared caches stay
 read-only. Checks must use the provided temporary directory. MCP shares this
 profile with its explicitly declared write roots and optional unrestricted network.
 
-Metadata discovery remains allowed. Seatbelt is not a memory/disk quota, and the
-current process group implementation does not contain every escaped descendant.
+Metadata discovery remains allowed. Seatbelt is no memory/disk quota, and process
+groups do not contain every escaped descendant.
 Linux prefers bubblewrap with an allowlisted read-only filesystem, writable
 scratch, tmpfs `/tmp`, and `--unshare-net`. Binding the host root (`--ro-bind / /`)
 is forbidden because it exposes SSH keys and any plaintext key file. When
@@ -518,13 +519,14 @@ which ships false (#782). Only literal `true` selects `unshare --net`
 (`name()` is `linux-netns`): network isolation without filesystem confinement. Filesystem Unix sockets remain reachable, including
 user-service-manager, D-Bus/Secret Service and SSH-agent sockets; network namespaces
 do not remove that local-service authority. That opt-in is explicit in the backend name, a
-stderr warning naming the key (the shim's `stderr` field), agentic `status`, the self-test line, and
-the audit `sandbox` field. `/api/status` does not report the backend. Both backends missing is
-`HARD_SANDBOX_UNAVAILABLE` (exit 3). SIGKILL of the runner with a live grandchild is unverified. See `docs/CODING_PIPELINE.md#offline-cargo-verification` for preparation, required native tests,
-CI confinement evidence and remaining process/resource limitations.
+stderr warning naming the key (shim `stderr`), agentic `status`, the self-test line, and
+the audit `sandbox` field. `/api/status` does not report the backend. Both missing is
+`HARD_SANDBOX_UNAVAILABLE` (exit 3). Each compiling Cargo configuration must first
+build an empty crate (30 s shared), linked where needed, or refuse. SIGKILL with live grandchildren remains unverified.
+Preparation: `docs/CODING_PIPELINE.md#offline-cargo-verification`.
 
 - Locked by: `tests/macos_cargo.rs` (no sandbox capability skip),
-  `tests/linux_bwrap.rs`,
+  `tests/linux_bwrap.rs`, `tests/exact_edits.rs`,
   `src/agentic/executor/sandbox.rs::prefer_linux_sandbox_falls_back_only_when_opted_in_then_fails_closed`,
   `tests/invariant_guard.rs` (ships false).
 
@@ -561,9 +563,9 @@ HTTPS credentials use identity-checked `gh`, ambient Git helpers, hooks and prom
 disabled and `child_env` gh opt-outs forced.
 Accepted SSH origins can use the operator's SSH configuration and keys.
 Current policy and separate reason/confirmation remain required;
-older records without these bindings need a new reviewed run. No transaction
-against hostile filesystem races or later remote changes is claimed.
-See [Git approval](docs/CODING_PIPELINE.md#git-approval-and-publication) for compatibility and review limits.
+older records without these need a new reviewed run. No transaction
+against hostile filesystem races or later remote changes is claimed
+([limits](docs/CODING_PIPELINE.md#git-approval-and-publication)).
 
 - Locked by: `tests/git_approval.rs`, `tests/write_policy.rs`,
   `tests/real_repo_loop.rs::loop_iterates_on_feedback_then_accepts_and_finalizes`,
@@ -915,13 +917,13 @@ A persisted schedule (`$CGAGENTHARNESS_HOME/data/agentic/console-schedules.json`
 closed, as does one naming a cloud planner (`SCHEDULED_CLOUD_PLANNER`). `confirm` is never defaulted; write gates stay closed. Each occurrence
 is consumed before the job starts (at-most-once): versioned interval/cron specs,
 occurrence identity and `next_fire_at` / `last_fired_at`
-survive process restart. Elapsed work is skipped at startup; normal polling has
+survive restart. Elapsed work is skipped at startup; normal polling has
 a bounded grace. New activation requires a single-use owner-bound preview of the
 exact reviewed request. Calendar gaps skip and repeated wall times select only
 the first UTC mapping. Stale poll snapshots cannot consume a future occurrence.
-The store lock serializes cancellation with synchronous job registration. Cancelled schedules do not fire; cancelling
-the resulting job still makes `JobStore::finish` a no-op. Start, complete and
-fail are audited (JSONL, never raises).
+The store lock serializes cancellation and registration. Cancelled schedules do not fire; cancelling
+the job makes `JobStore::finish` a no-op. Start, complete and
+fail are audited (JSONL, never raises), even if cancelled while registering.
 
 - Locked by: `src/server/agent_schedules.rs`,
   `src/server/routes/agent.rs`,
@@ -932,28 +934,30 @@ fail are audited (JSONL, never raises).
 Cloud Grok/Claude 2xx responses and local OpenAI-compat usage append one JSONL
 row to `$CGAGENTHARNESS_HOME/logs/spend.jsonl` (or home-relative `logging.spend_file`;
 absolute values and parent-directory components fall back to `logs/spend.jsonl`) through
-the existing audit spend sink, one write per row; after a torn record (no
+the audit spend sink, one write per row; after a torn record (no
 trailing newline) the next row starts on its own line. A busy ledger is
 waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store provider, model, source
-(`chat`/`loop`/`agentic`/`eval`), token counts, optional vendor ticks, and
-`usage_missing`. They never store prompt/query/content/messages, credentials, or
+(`chat`/`loop`/`agentic`/`eval`), token counts, optional vendor ticks and
+`usage_missing`, never prompt/query/content/messages, credentials or
 `usd`. Dollars are derived at read time (`estimate_usd`): prefer Grok
 `vendor_cost_ticks` (`TICKS_PER_USD = 10_000_000_000`); otherwise the dated
 rate table (output includes reasoning, once); incomplete usage and unknown models stay unpriced; local rows are
-always `local_unpriced`. `usage_reported` is true only when both input and
-output counts parsed as JSON numbers. HTTP 2xx with an interrupted (or cancelled),
-oversized or malformed body, empty text, or a cloud reply the provider did not report as
-finished (Claude `stop_reason` other than `end_turn`, Grok `status` other than `completed`), still appends
+`local_unpriced`. `usage_reported` needs input and
+output counts that parsed as JSON numbers. HTTP 2xx with an interrupted (or cancelled),
+oversized or malformed body, empty text, leaked thinking, or a cloud reply not reported as
+finished (Claude `stop_reason` other than `end_turn`, Grok `status` other than `completed`), appends
 `outcome: failed_after_billing` then errors the chat; the text is never shown or
-saved. `TokenTally` and local prompt/compaction token estimates are context
+saved. A failed turn's row sums its calls.
+A leaked reply whose retry fails keeps its counts as an unpriced lower bound (`usage_missing: true`).
+`TokenTally` and local prompt/compaction token estimates are context
 budgets, not USD.
 `priced_as_of()` is the oldest `RATE_VERIFIED` date; a table older than 30 days
-warns once per process and does not fail the chat. Guarded
-`GET /api/spend/summary` rolls up the same file by provider/model/UTC-day with
-the same CSRF/authz class as a loaded session. Ollama pull, keep_alive warmup,
-and MCP broker dispatch are excluded from the ledger: they are not billed
-inference. If a later MCP tool bills a cloud model, it must record
-`source: "agentic"` through this same file.
+warns once per process without failing the chat. Guarded
+`GET /api/spend/summary` rolls the file up by provider/model/UTC-day with
+a loaded session's CSRF/authz class. Ollama pull, keep_alive warmup
+and MCP broker dispatch bill no inference and are excluded.
+A later MCP tool billing a cloud model must record
+`source: "agentic"` here.
 
 - Locked by: `src/llm/spend.rs`,
   `src/llm/cloud_chat.rs`,

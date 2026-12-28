@@ -13,7 +13,13 @@
 #           taking the job is the proof that it is online; with the runner off
 #           the run queues until it starts (GitHub fails it after 24 hours),
 #           so cancel it by hand.
-#   verify  Packages the arm64 app and runs the fixture contracts (no inference).
+#   verify  Packages the arm64 app, checks its hash, bundle and commit, and
+#           smoke-tests it: login, chat, restart and memory with scripted model
+#           replies. Then runs the source-built fixtures (no inference).
+#           Untick `fixtures` to skip only those; the run title then says so.
+#           Hosted CI repeats them, with one gap that a skipped run leaves
+#           open: macOS Chrome (hosted browser checks use Linux Chrome, and
+#           #1247's frame re-navigation and late-write cases depend on it).
 #   live    Installs that app and drives it against the Mac's real Ollama,
 #           Chrome and the public web (scripts/e2e-live-mac.py): first-run
 #           password replacement, model select and auto_tune, memory save and
@@ -54,10 +60,15 @@
 #        Stops anything lingering between jobs, but not the first bad job
 
 name: E2E - MacBook Pro
+run-name: ${{ inputs.fixtures && 'E2E - MacBook Pro' || 'E2E - MacBook Pro (fixtures skipped)' }}
 
 on:
   workflow_dispatch:
     inputs:
+      fixtures:
+        description: Run the source-built fixtures (cloud chat, macOS Chrome); the app smoke always runs
+        type: boolean
+        default: true
       live:
         description: Also run the live job (real model, web and Chrome)
         type: boolean
@@ -235,6 +246,7 @@ jobs:
       - name: Package and verify the arm64 app
         run: scripts/package-desktop.sh
 
+      # Never conditional: it tests the package that the live job installs.
       - name: Exercise HTTPS login, guarded requests and chat across restart
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS)
@@ -251,9 +263,11 @@ jobs:
             DesktopBoundary.test_completion_memory_uses_selected_model_and_requires_review
 
       - name: Build the test-support binary
+        if: inputs.fixtures
         run: cargo build --locked --features test-support --bin cgagentharness
 
       - name: Cloud chat answers on a loopback fixture
+        if: inputs.fixtures
         env:
           CGAH_E2E_CLOUD: "1"
           CGAH_TEST_BINARY: target/debug/cgagentharness
@@ -262,6 +276,7 @@ jobs:
         run: python3 scripts/test-desktop-backend.py -v DesktopBoundary.test_a_cloud_model_answers_without_logging_the_key
 
       - name: Prepare the sidecar (Playwright only; Chrome is the Mac's own)
+        if: inputs.fixtures
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm ci --prefix browser --ignore-scripts --no-audit --no-fund
@@ -272,6 +287,7 @@ jobs:
       # may have no GUI session. Its identity step already refused root, so
       # Chrome's sandbox stays on.
       - name: Sidecar guards and fixtures in macOS Chrome
+        if: inputs.fixtures
         env:
           GROK_API_KEY: ""
           ANTHROPIC_API_KEY: ""
@@ -296,6 +312,7 @@ jobs:
           done
 
       - name: Drive the console in Chrome with the loopback model fixture
+        if: inputs.fixtures
         run: node scripts/browse-console-acceptance.mjs target/debug/cgagentharness
 
       - name: Hand the verified app to the live job

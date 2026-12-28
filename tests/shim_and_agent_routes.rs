@@ -317,11 +317,13 @@ fn decide_status_and_setup_budgets_exceed_child_bounds() {
     // An Ollama planner reads `/api/show` once before the clone and again
     // before every request (`LocalProposerClient::invoke`), each under its own
     // bound rather than the planner timeout. The fixed overhead's slack holds
-    // them up to the iteration ceiling.
+    // them up to the iteration ceiling, with the one sandbox toolchain probe.
     let show = cgagentharness::agentic::proposer::OLLAMA_SHOW_TIMEOUT_SEC;
+    let probe = cgagentharness::agentic::executor::TOOLCHAIN_PROBE_SEC;
     for iterations in 1..=cgagentharness::agentic::real_repo_loop::MAX_ITERATIONS {
         let budget = shim::real_repo_run_shape_budget_sec(&retrieving, planner, Some(iterations as i64), 1);
-        let child = setup_bounds + show + iterations * (show + planner + shim::REAL_REPO_RUN_CHECK_SEC + listing);
+        let child =
+            setup_bounds + probe + show + iterations * (show + planner + shim::REAL_REPO_RUN_CHECK_SEC + listing);
         if budget <= child {
             short.push(format!(
                 "real-repo-run with retrieval, {iterations} iteration(s): {budget}s <= child bounds {child}s"
@@ -782,6 +784,56 @@ async fn repository_retrieval_is_counted_in_the_run_budget() {
     assert_eq!(resp["detail"]["details"]["max_iterations_that_fit"], 1);
 }
 
+/// The fixed overhead includes PR reads, one shared compiler probe, and
+/// Ollama's initial and per-iteration model checks. Refuse before queueing.
+#[tokio::test]
+async fn run_setup_budget_tracks_the_requested_work() {
+    let model = start_mock_model().await;
+    let mut body = run_body();
+    body["pr"] = json!(7);
+    body["max_iterations"] = json!(3);
+    for (timeout, required) in [("48", 897), ("49", 903), ("50", 909)] {
+        let opts = ServerOptions::default().with("agentic.gh_timeout_sec", timeout);
+        let s = spawn_server(&model.base_url(), opts).await;
+        let (status, resp) = s.post_json("/api/agent/run", body.clone()).await;
+        // An admissible shape reaches the disabled child (409).
+        assert_eq!(
+            status,
+            if required < 900 { 409 } else { 422 },
+            "timeout {timeout}: {resp}"
+        );
+        if status == 422 {
+            assert_eq!(code(&resp), "AGENTIC_BUDGET_EXCEEDED");
+            assert_eq!(resp["detail"]["details"]["estimated_sec"], required);
+            assert_eq!(resp["detail"]["details"]["cap_sec"], 900);
+            let (status, resp) = s.post_json("/api/agent/jobs", body.clone()).await;
+            assert_eq!(status, 422, "{resp}");
+            assert_eq!(code(&resp), "AGENTIC_BUDGET_EXCEEDED");
+            assert!(s.state.jobs.list("local").is_empty());
+            assert!(!s.audit_log().contains("tool_broker_decision"));
+        }
+        for checks in [json!(["cargo-fmt"]), json!(["pytest"])] {
+            let mut no_compile = body.clone();
+            no_compile["checks"] = checks;
+            let (status, resp) = s.post_json("/api/agent/run", no_compile).await;
+            assert_eq!(status, 409, "{resp}");
+        }
+        for issue in [None, Some(7)] {
+            let mut smaller = run_body();
+            smaller["issue"] = json!(issue);
+            let (status, resp) = s.post_json("/api/agent/run", smaller).await;
+            assert_eq!(status, 409, "{resp}");
+        }
+    }
+    // No local Ollama show calls for an OpenAI-compatible planner.
+    let opts = ServerOptions::default()
+        .with("agentic.gh_timeout_sec", "50")
+        .with("agentic.deepagent_github.provider", "openai_compatible");
+    let s = spawn_server(&model.base_url(), opts).await;
+    let (status, resp) = s.post_json("/api/agent/run", body).await;
+    assert_eq!(status, 409, "{resp}");
+}
+
 /// The decision reason crosses into the child as one argv element. An
 /// oversized value is the request's fault (422 naming `reason`), never a
 /// spawn failure blamed on the shim (Linux refuses one argument over 128 KiB).
@@ -942,6 +994,14 @@ async fn tool_broker_denial_and_busy_gate() {
         s.post_json("/api/chat/cancel", json!({})).await;
     };
     let _ = tokio::join!(chat, run);
+    // Any other holder is named, not called a chat turn.
+    let held = s.state.generation_gate.claim("model_tune").unwrap();
+    let (status, resp) = s.post_json("/api/agent/run", run_body()).await;
+    assert_eq!(status, 409, "{resp}");
+    assert_eq!(code(&resp), "AGENT_RUN_BUSY");
+    let message = resp["detail"]["message"].as_str().unwrap();
+    assert!(message.contains("a model speed measurement"), "{message}");
+    drop(held);
     assert!(!s.state.agent_run_gate.is_held());
     assert!(!s.state.generation_gate.is_held());
 }

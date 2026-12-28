@@ -476,7 +476,8 @@ fn sandbox_runs_checks_kills_on_timeout_and_scrubs_env() {
             vec![
                 "sh".into(),
                 "-c".into(),
-                "test -z \"$GROK_API_KEY\" && test \"$HOME\" != \"$ORIG\" && echo fine".into(),
+                // Credentials: `child_env::verification_checks_exclude_inherited_credentials_and_home`.
+                "case \"$HOME\" in */cgah-exec-home-*) echo fine ;; *) exit 1 ;; esac".into(),
             ],
         )
         .unwrap(),
@@ -857,6 +858,27 @@ fn gh_client_runs_the_fake_gh_and_enforces_the_version_floor() {
         assert!(clone["dest"].as_str().unwrap().ends_with("cloned"));
         assert!(dest.join("target.txt").exists());
         let retry_marker = dir.join("gh-retry-marker");
+        // `gh` can fail after its clone is complete (a fork's upstream fetch):
+        // the retry must not meet that directory.
+        std::fs::write(dir.join("gh-retry-enabled"), "").unwrap();
+        let retried = dir.join("retried");
+        run_read(
+            audit,
+            &ReadRequest {
+                op: "repo_clone",
+                repo: "o/r",
+                number: None,
+                limit: 30,
+                min_version: (2, 40, 0),
+                timeout_sec: 120,
+                retries: 1,
+                dest: Some(&retried),
+            },
+        )
+        .expect("the second clone attempt succeeds");
+        assert!(retried.join("target.txt").exists());
+        std::fs::remove_file(&retry_marker).unwrap();
+        std::fs::write(dir.join("audit.jsonl"), "").unwrap();
         let replacement_ran = dir.join("replacement-ran");
         std::fs::write(dir.join("gh-retry-enabled"), "").unwrap();
         std::thread::scope(|scope| {

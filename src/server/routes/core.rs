@@ -1047,9 +1047,12 @@ fn refuse_restricted_chat_extras(
 /// normally takes milliseconds; the bound only covers a stalled store write.
 const SUGGESTION_YIELD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// What a background generation-gate owner is doing, in the operator's words.
-fn busy_label(owner: &str) -> &str {
+/// What a generation-gate owner is doing, in the operator's words.
+pub(super) fn busy_label(owner: &str) -> &str {
     match owner {
+        "chat" => "a chat turn",
+        "browser" => "a browser task",
+        "attachment_unpin" => "an attachment change",
         "consolidation" => "memory consolidation",
         "web_research" => "web research",
         "agent" => "a coding run",
@@ -1952,11 +1955,7 @@ pub(crate) async fn chat_inner(
         // Usage metadata is attached only after receiving a model response.
         if e.details.get("usage_reported").is_some() {
             local_usage.lock().unwrap().pending.take();
-            record_local_failure(crate::llm::spend::UsageTokens {
-                input_tokens: e.details["prompt_tokens"].as_u64(),
-                output_tokens: e.details["completion_tokens"].as_u64(),
-                ..Default::default()
-            }, &model);
+            record_local_failure(crate::llm::spend::UsageTokens::from_failure(&e.details), &model);
         }
         // A web turn re-reads the account before each read and before its
         // answer (`web_research::authorize_owner`); a plain or log-tool turn
