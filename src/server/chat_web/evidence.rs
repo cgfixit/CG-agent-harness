@@ -739,6 +739,115 @@ pub(super) fn ordered_id_answer(question: &str, shown: &[Passage]) -> Option<Str
     Some(answer)
 }
 
+/// These formats need the complete answer and the passages before the first
+/// visible byte. Other chat replies can stream as usual.
+pub(super) enum AnswerFormat {
+    Positions(PositionReport),
+    SourceLine(String),
+}
+
+impl AnswerFormat {
+    pub(super) fn requested(question: &str) -> Option<Self> {
+        if let Some(report) = PositionReport::requested(question) {
+            return Some(Self::Positions(report));
+        }
+        static LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?i)\b(?:one|single|same)[\s-]+line\b").expect("single line request")
+        });
+        static SUPPORT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"(?i)(?:\b(?:and|with|plus|include|by|list|give|cite)\s+|[+,|:]\s*)",
+                r"(?:(?:the|each|every|both|all|its|a)\s+)?(?:supporting|source|evidence)\s+",
+                r"(?:(?:source|page)\s+)?(?:urls?|links?)\b"
+            ))
+            .expect("source URL request")
+        });
+        if !LINE.is_match(question) {
+            return None;
+        }
+        let topic = &question[..SUPPORT.find(question)?.start()];
+        let last = topic.split_whitespace().next_back()?.to_ascii_lowercase();
+        if matches!(last.as_str(), "not" | "never" | "without") || last.ends_with("n't") {
+            return None;
+        }
+        let mut words = String::from(" ");
+        for word in topic.split_whitespace().filter(|word| !word.contains("://")) {
+            words.push_str(&word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase());
+            words.push(' ');
+            if word.ends_with('?') {
+                break;
+            }
+        }
+        Some(Self::SourceLine(words))
+    }
+
+    pub(super) fn render(&self, reply: &str, shown: &[Passage]) -> Option<String> {
+        match self {
+            Self::Positions(report) => Some(report.render(shown).unwrap_or_else(|| {
+                "I cannot verify the requested positions against a single consistent listing.".into()
+            })),
+            Self::SourceLine(question) => source_line(question, reply, shown),
+        }
+    }
+}
+
+fn source_line(question: &str, reply: &str, shown: &[Passage]) -> Option<String> {
+    static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)[\s,;|:–—-]+(?:(?:supporting\s+)?(?:sources?(?:\s+urls?)?|urls?|links?)",
+            r"(?:\s+for\s+[^:]+)?\s*:?\s*)?",
+            r"(?:\[(?:source|link|\d+)\])?[<(\[]?https?://\S+",
+            r"(?:[\s,;|]+(?:and\s+)?(?:\[(?:source|link|\d+)\])?[<(\[]?https?://\S+)*$"
+        ))
+        .expect("compact list of source URLs")
+    });
+    let fields = shown.iter().flat_map(|page| {
+        page.text.lines().filter_map(move |line| {
+            let (name, value) = line.split_once(':')?;
+            let name = name.trim().trim_start_matches("- ").trim_matches('*');
+            Some((name.to_lowercase(), value, page.url.as_str()))
+        })
+    });
+    let field = fields
+        .clone()
+        .map(|(name, _, _)| name)
+        .filter(|name| !name.is_empty() && question.contains(&format!(" {name} ")))
+        .max_by_key(String::len)?;
+    let mut lines = reply.lines().map(str::trim).filter(|line| !line.is_empty());
+    let mut first = lines.next()?;
+    if let Some(from) = first.strip_prefix("From ").and_then(|rest| rest.strip_suffix(':')) {
+        if shown.iter().any(|page| page.url == from) {
+            first = lines.next()?;
+        }
+    }
+    let mut answer = first.to_owned();
+    if !first.contains("://") {
+        if let Some(next) = lines.next() {
+            answer.push(' ');
+            answer.push_str(next);
+        }
+    }
+    let claim = LINKS
+        .find(&answer)
+        .map_or(answer.as_str(), |links| &answer[..links.start()]);
+    let claim = claim
+        .split_once(':')
+        .filter(|(name, _)| name.trim().trim_matches('*').to_lowercase() == field)
+        .map_or(claim, |(_, value)| value)
+        .trim_matches('*')
+        .trim();
+    if claim.is_empty() || claim.contains("://") || claim.eq_ignore_ascii_case("unavailable") {
+        return None;
+    }
+    let mut urls = Vec::new();
+    for (name, value, url) in fields {
+        if name == field && value.split_whitespace().eq(claim.split_whitespace()) && !urls.contains(&url) {
+            urls.push(url);
+        }
+    }
+    (!urls.is_empty()).then(|| format!("{} {}", claim, urls.join(" ")))
+}
+
 /// An explicit position report has a fixed output contract. Keep it separate
 /// from retrieval intent: a query for a subset need not cover the report.
 pub(super) struct PositionReport {
@@ -1198,6 +1307,61 @@ mod tests {
             paper_request("Skip the first ten papers, with only their arXiv IDs in order."),
             None
         );
+    }
+
+    #[test]
+    fn source_line_binds_the_named_field_to_each_delivered_page() {
+        let request =
+            AnswerFormat::requested("What is the shelf code? Give the value and each supporting URL on a single line.")
+                .unwrap();
+        let page = |url: &str, text: &str| {
+            passages(
+                &revision_page(url, text.into()),
+                &crate::server::web_policy::Policy::empty(),
+            )
+            .remove(0)
+        };
+        let first = "https://docs.example/first";
+        let second = "https://docs.example/second";
+        let other = "https://docs.example/unrelated";
+        let mut shown = vec![
+            page(other, "Code: T-21\nValue: T-21\nShelf code: T-210\nBibliography: T-21"),
+            page(
+                first,
+                "Shelf code: T-21\nOfficial reference: https://example.org/unread",
+            ),
+            page(first, "Shelf code: T-21"),
+            page(second, "SHELF CODE: T-21"),
+        ];
+        for answer in [
+            "T-21",
+            "T-21 | https://example.org/unread",
+            "T-21 — https://docs.example/first, https://docs.example/unrelated",
+            "T-21\nhttps://docs.example/first\nhttps://docs.example/second",
+            "Shelf code: T-21 (https://example.org/unread)",
+            "T-21 [source](https://example.org/unread)",
+            "Shelf code: T-21\nSupporting URL: https://example.org/unread",
+            "Shelf code: T-21 — https://example.org/unread\n\nNote: The read was https://docs.example/first.",
+            "From https://docs.example/first:\n\nShelf code: T-21 — Source URL for shelf code: https://example.org/unread",
+        ] {
+            assert_eq!(request.render(answer, &shown), Some(format!("T-21 {first} {second}")));
+        }
+        for other_reply in [
+            "unavailable",
+            "I could not use https://docs.example/first as evidence.",
+            "T-21 is not supported by https://example.org/unread",
+            "T-21\nI could not use https://docs.example/first as evidence.",
+            "T-21 https://docs.example/first (I rejected https://example.org/unread)",
+            "T-2100 https://docs.example/unrelated",
+        ] {
+            assert!(request.render(other_reply, &shown).is_none());
+        }
+        let mut cut = json!({"text":"Shelf code: T-21"});
+        let partial = delivered(&mut cut, vec![shown.remove(1)]);
+        assert!(request.render("T-21", &partial).is_none());
+        assert!(AnswerFormat::requested("Discuss the supporting URLs and objections.").is_none());
+        assert!(AnswerFormat::requested("What is the shelf code? One line, no supporting URLs.").is_none());
+        assert!(AnswerFormat::requested("Give the shelf code on one line. Do not include source URLs.").is_none());
     }
 
     #[test]

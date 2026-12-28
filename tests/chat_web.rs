@@ -4438,6 +4438,8 @@ async fn source_credit_uses_the_delivered_field_in_the_answer_and_session() {
     for url in [page, second] {
         assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
     }
+    let policy = server.home.join("tools/web_allowlist.json");
+    let before_policy = std::fs::read(&policy).unwrap();
     let one = format!("Turquoise Frost {page}");
     let both = format!("{one} {second}");
     let rejection = format!("I could not use {unread} as evidence. The field is unavailable.");
@@ -4476,7 +4478,37 @@ async fn source_credit_uses_the_delivered_field_in_the_answer_and_session() {
         assert_eq!(status, 200);
         assert_eq!(session["messages"][1]["content"], expected);
         assert_eq!(reply["reply"], expected);
+        assert!(session["web_sources"].as_array().unwrap().iter().all(|row| {
+            let url = row["target"].as_str().unwrap();
+            row["cited"] == u64::from(expected.contains(url))
+        }));
     }
+    model.set_reply(json!([
+        tool_call_reply("web_fetch", &json!({"url":page}).to_string(), "read"),
+        common::ok_reply(&format!("Turquoise Frost {unread}"), 30, 6)
+    ]));
+    let message = format!("Read {page}. Give the finish and its source URL on one line.");
+    let stream = server
+        .req(reqwest::Method::POST, "/api/chat")
+        .header("Accept", "text/event-stream")
+        .json(&json!({"message":message}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let events: Vec<Value> = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(events.iter().all(|event| event["type"] != "delta"));
+    let done = events.last().unwrap();
+    assert_eq!(done["type"], "done");
+    assert_eq!(done["data"]["reply"], one);
+    assert_eq!(model.last_request().unwrap()["stream"], false);
+    assert!(std::fs::read(policy).unwrap() == before_policy);
     task.abort();
 }
 
@@ -4513,6 +4545,8 @@ async fn source_credit_mentions_do_not_displace_newer_reads_in_the_next_prompt()
         }
         let (_, saved) = server.get_json(&format!("/api/sessions/{sid}")).await;
         assert_eq!(saved["web_sources"][0]["cited"], u64::from(first.contains("{url}")));
+        let (status, preview) = server.post_json("/api/prompt/preview", json!({"session_id":sid})).await;
+        assert_eq!(status, 200);
         model.set_reply(common::ok_reply("done", 10, 2));
         assert_eq!(
             server
@@ -4523,12 +4557,14 @@ async fn source_credit_mentions_do_not_displace_newer_reads_in_the_next_prompt()
         );
         let request = model.last_request().unwrap();
         let message = common::turn_message(&request);
-        let order: Vec<_> = message
-            .lines()
-            .filter(|line| line.starts_with("- fetched "))
-            .filter_map(|line| line.split_once("?record=")?.1.split_whitespace().next())
-            .collect();
-        assert_eq!(order, ["6", "5", "4", "3", "2"]);
+        for prompt in [preview["prompt"].as_str().unwrap(), message.as_str()] {
+            let order: Vec<_> = prompt
+                .lines()
+                .filter(|line| line.starts_with("- fetched "))
+                .filter_map(|line| line.split_once("?record=")?.1.split_whitespace().next())
+                .collect();
+            assert_eq!(order, ["6", "5", "4", "3", "2"]);
+        }
         assert_eq!(hits.load(Ordering::SeqCst), 6);
         task.abort();
     }

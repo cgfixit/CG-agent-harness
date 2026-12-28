@@ -181,7 +181,7 @@ pub struct Session {
     #[serde(default)]
     pub attachment_pins: Vec<AttachmentPin>,
     /// Web reads this session's turns made: targets and counts, no page text.
-    /// Survives compaction and never enters a prompt (`web_ledger`).
+    /// Survives compaction. Only eligible rows enter later prompts through `web_ledger::carry_forward`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web_sources: Vec<crate::server::web_ledger::WebSource>,
     /// Compactions applied to `messages`; the web ledger's epoch.
