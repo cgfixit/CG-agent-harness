@@ -39,6 +39,9 @@ pub struct BrowserRunRequest {
     /// sent, and listed in the report.
     #[serde(default)]
     pub read_only: bool,
+    /// Keep the first observed pages of the final URL for comparison with the answer.
+    #[serde(default)]
+    pub include_page_evidence: bool,
 }
 
 impl Validate for BrowserRunRequest {
@@ -49,6 +52,9 @@ impl Validate for BrowserRunRequest {
         }
         if self.origins.is_empty() || Session::general(&self.origins).is_err() {
             bad.push("origins".into());
+        }
+        if self.include_page_evidence && !self.read_only {
+            bad.push("include_page_evidence".into());
         }
         bad
     }
@@ -217,6 +223,9 @@ async fn prepare(
     }
     if req.read_only {
         argv.push("--read-only".into());
+    }
+    if req.include_page_evidence {
+        argv.push("--include-page-evidence".into());
     }
     Ok(Prepared {
         session,
@@ -958,6 +967,21 @@ mod tests {
             let mut body = base.clone();
             body["read_only"] = bad.clone();
             assert!(parse(body).is_err(), "read_only {bad} was accepted");
+        }
+    }
+
+    #[test]
+    fn page_evidence_requires_an_explicit_read_only_request() {
+        let parse = |body: Value| serde_json::from_value::<BrowserRunRequest>(body);
+        let mut body = json!({"task": "read", "origins": ["https://example.com"], "include_page_evidence": true});
+        assert_eq!(parse(body.clone()).unwrap().validate(), ["include_page_evidence"]);
+        body["read_only"] = json!(true);
+        assert!(parse(body.clone()).unwrap().validate().is_empty());
+        body.as_object_mut().unwrap().remove("include_page_evidence");
+        assert!(!parse(body.clone()).unwrap().include_page_evidence);
+        for bad in [json!("true"), json!(1), json!(null)] {
+            body["include_page_evidence"] = bad;
+            assert!(parse(body.clone()).is_err());
         }
     }
 

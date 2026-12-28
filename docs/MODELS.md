@@ -26,10 +26,10 @@ environment. The derived tag is the shipped chat and planner default;
 compaction summary forces `none`). `/model use <tag>` picks the exact chat
 tag (browser tasks follow it); the planner has its own
 `agentic.deepagent_github` model, provider and endpoint. Local endpoints are
-loopback-only. Inference and the planner refuse Ollama cloud models, pulls
-refuse their tags, and warmup and `auto_tune` skip them: `:cloud`/`-cloud`
-tags (even behind `@digest` or invisible characters) and models whose
-`/api/show` names `remote_host` or fails.
+loopback-only. Pulls reject `:cloud`/`-cloud` tags even behind `@digest`
+or invisible characters. Inference, planning, warmup and `auto_tune` reject
+those tags and exclude models when Ollama's `/api/show` fails or reports a nonempty
+`remote_host` or `remote_model`.
 
 ## Exact-model diagnostics and optional fallback
 
