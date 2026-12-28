@@ -220,6 +220,24 @@ fn resolve_run_shape(state: &AppState, req: &AgentRunRequest) -> ApiResult<(Vec<
     let checks = resolve_check_profiles(&requested).map_err(|e| {
         ApiError::bad_request("UNKNOWN_CHECK_PROFILE", e.message).details(json!({"requested": requested}))
     })?;
+    let setup = crate::common::run_budget::RunSetup {
+        pr: req.pr.is_some(),
+        issue: req.issue.is_some(),
+        cloud: req.provider.is_some(),
+        compiles: checks.iter().any(|c| c["argv"][0] == "cargo" && c["argv"][1] != "fmt"),
+    };
+    if let Err(e) = setup.check(
+        &state.cfg,
+        shim::run_iterations(req.max_iterations),
+        shim::REAL_REPO_RUN_OVERHEAD_SEC,
+    ) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "AGENTIC_BUDGET_EXCEEDED",
+            e.to_string(),
+        )
+        .details(json!({"estimated_sec": e.required, "cap_sec": e.cap})));
+    }
     // A cloud planner uses the configured `planner_timeout_sec` as its HTTP
     // bound, so a speed-derived local timeout would mis-size its budget.
     let tuned_planner = if req.provider.is_some() {

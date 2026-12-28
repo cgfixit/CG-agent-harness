@@ -27,15 +27,14 @@ pub const REAL_REPO_RUN_CHECK_SEC: u64 = 120;
 /// Fixed per-run cost outside planner and check time: the gh version check,
 /// the repository context reads and the clone (each read retrying with
 /// backoff at the shipped `gh_timeout_sec`/`gh_retries`), the origin check and
-/// the acceptance manifest HEAD. The child's own bounds sum to 739 s with the
-/// shipped config, plus 30 s for the sandbox toolchain probe; a smaller value
-/// turns a slow gh into a 504 with no child record.
+/// the acceptance manifest HEAD. Run admission also counts a shared 30 s
+/// compiler probe and the local model checks when needed.
 /// `tests/shim_and_agent_routes.rs` pins the sum.
 pub const REAL_REPO_RUN_OVERHEAD_SEC: u64 = 900;
 /// Per-iteration cost when repository retrieval is on: before each planner
 /// call the child lists the clone through one validated git call (30 s for
-/// the config read, 30 s for `git ls-files`). The fixed overhead has 131 s of
-/// slack, which three such iterations exceed, so it is budgeted separately.
+/// the config read, 30 s for `git ls-files`). The fixed overhead cannot cover
+/// every listing, so they are budgeted separately.
 /// Zero when retrieval is off. `tests/shim_and_agent_routes.rs` pins it.
 pub const REAL_REPO_RUN_RETRIEVAL_SEC: u64 = 60;
 /// `real-repo-run-status` renders the pending diff through two validated git
@@ -187,7 +186,7 @@ pub fn label_for(code: i32) -> (bool, &'static str) {
     }
 }
 
-fn run_iterations(max_iterations: Option<i64>) -> u64 {
+pub(crate) fn run_iterations(max_iterations: Option<i64>) -> u64 {
     match max_iterations {
         Some(n) if n > 0 => n as u64,
         _ => REAL_REPO_RUN_DEFAULT_ITERATIONS,

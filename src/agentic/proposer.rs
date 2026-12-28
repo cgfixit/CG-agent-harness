@@ -16,7 +16,7 @@ use crate::common::errors::{HarnessError, Result};
 /// timeout, which the shim's `real-repo-run` budget counts once per iteration:
 /// a stalled read then spent a second planner timeout the budget never held.
 /// `tests/shim_and_agent_routes.rs` adds this to the child's bounds.
-pub const OLLAMA_SHOW_TIMEOUT_SEC: u64 = 5;
+pub use crate::common::run_budget::OLLAMA_SHOW_TIMEOUT_SEC;
 
 /// What the loop reads off a planner response: only `content`.
 pub trait ProposerClient {

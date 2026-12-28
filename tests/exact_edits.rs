@@ -423,8 +423,12 @@ fn a_compiler_that_cannot_run_in_the_sandbox_refuses_before_the_planner() {
     .unwrap();
     prepare_cargo(&clone, dir.path());
     let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
-    let run = |argv: &[&str]| {
-        let checks = [Check::new("check", argv.iter().map(|a| a.to_string()).collect()).unwrap()];
+    let run = |commands: &[&[&str]]| {
+        let checks: Vec<_> = commands
+            .iter()
+            .enumerate()
+            .map(|(n, argv)| Check::new(&format!("check-{n}"), argv.iter().map(|a| a.to_string()).collect()).unwrap())
+            .collect();
         let mut p = params(&checks, &[], &[]);
         p.max_iterations = 1;
         let model = ScriptedProposer::new(&[&block("note.txt", "hello")]);
@@ -432,10 +436,32 @@ fn a_compiler_that_cannot_run_in_the_sandbox_refuses_before_the_planner() {
         let _ = std::fs::remove_file(clone.join("note.txt"));
         (result, model.prompts.into_inner().len())
     };
-    for argv in [&["cargo", "test", "--quiet"][..], &["cargo", "check"]] {
-        let (result, planner_calls) = run(argv);
-        assert!(result.unwrap().accepted, "{argv:?}");
-        assert_eq!(planner_calls, 1, "{argv:?}");
+    let test: &[&str] = &["cargo", "test", "--quiet"];
+    let check: &[&str] = &["cargo", "check"];
+    let other: &[&str] = &["cargo", "check", "--config=build.jobs=1"];
+    for commands in [&[test][..], &[check], &[test, other]] {
+        let (result, planner_calls) = run(commands);
+        assert!(result.unwrap().accepted, "{commands:?}");
+        assert_eq!(planner_calls, 1, "{commands:?}");
+    }
+    let refused = |commands: &[&[&str]]| {
+        let (result, planner_calls) = run(commands);
+        let error = result.expect_err("an unusable compiler must refuse the run");
+        assert_eq!(error.code, "HARD_SANDBOX_UNAVAILABLE", "{commands:?}");
+        assert_eq!(cgagentharness::agentic::cli::exit_code_for(&error), 3, "{commands:?}");
+        assert!(error.message.contains("compiler-wrapper"), "{}", error.message);
+        assert_eq!(planner_calls, 0, "{commands:?}");
+    };
+    // A working test proves nothing about another check's compiler.
+    for sub in ["test", "check"] {
+        let bad = [
+            "cargo",
+            sub,
+            "--config",
+            "build.rustc-wrapper='/nonexistent/compiler-wrapper'",
+        ];
+        refused(&[test, &bad]);
+        refused(&[&bad, test]);
     }
 
     std::fs::create_dir(clone.join(".cargo")).unwrap();
@@ -444,15 +470,9 @@ fn a_compiler_that_cannot_run_in_the_sandbox_refuses_before_the_planner() {
         "[build]\nrustc-wrapper = '/nonexistent/compiler-wrapper'\n",
     )
     .unwrap();
-    for argv in [&["cargo", "test", "--quiet"][..], &["cargo", "check"]] {
-        let (result, planner_calls) = run(argv);
-        let error = result.expect_err("an unusable compiler must refuse the run");
-        assert_eq!(error.code, "HARD_SANDBOX_UNAVAILABLE", "{argv:?}");
-        assert_eq!(cgagentharness::agentic::cli::exit_code_for(&error), 3, "{argv:?}");
-        assert!(error.message.contains("compiler-wrapper"), "{}", error.message);
-        assert_eq!(planner_calls, 0, "{argv:?}");
-    }
-    let (result, planner_calls) = run(&["cargo", "fmt", "--check"]);
+    refused(&[test]);
+    refused(&[check]);
+    let (result, planner_calls) = run(&[&["cargo", "fmt", "--check"]]);
     assert!(result.unwrap().accepted);
     assert_eq!(planner_calls, 1);
 }

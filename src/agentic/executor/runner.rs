@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -73,6 +74,10 @@ impl Check {
         (self.argv.first()? == "cargo").then(|| self.argv.get(1).map_or("", String::as_str))
     }
 
+    pub(crate) fn compiles(&self) -> bool {
+        self.cargo_subcommand().is_some_and(|sub| sub != "fmt")
+    }
+
     /// The `--target` and `--config` options of a Cargo check: they decide which
     /// linker and target it compiles with, over the clone's own configuration.
     fn target_options(&self) -> Vec<&str> {
@@ -82,8 +87,8 @@ impl Check {
             if ["--target", "--config"].contains(&arg) {
                 options.push(arg);
                 options.extend(args.next());
-            } else if arg.starts_with("--target=") || arg.starts_with("--config=") {
-                options.push(arg);
+            } else if let Some((flag @ ("--target" | "--config"), value)) = arg.split_once('=') {
+                options.extend([flag, value]);
             }
         }
         options
@@ -143,9 +148,19 @@ impl CheckHome {
     }
 }
 
-/// Wall-clock bound of [`probe_toolchain`]. The slack in the shim's fixed run
-/// overhead covers it at the shipped config (`tests/shim_and_agent_routes.rs`).
-pub const TOOLCHAIN_PROBE_SEC: u64 = 30;
+/// One wall-clock allowance shared by all compiling configurations in a run.
+pub use crate::common::run_budget::TOOLCHAIN_PROBE_SEC;
+
+/// Preserve option order (later settings can override earlier ones). Only a
+/// test with the same settings subsumes a compile-only probe.
+fn toolchain_probes(checks: &[Check]) -> BTreeMap<Vec<&str>, bool> {
+    let mut probes = BTreeMap::new();
+    for check in checks.iter().filter(|check| check.compiles()) {
+        let link = probes.entry(check.target_options()).or_default();
+        *link |= check.cargo_subcommand() == Some("test");
+    }
+    probes
+}
 
 /// Prove that Cargo can compile, link and run a build script inside `sandbox`
 /// before a planner is asked for anything: a host that cannot fails every check
@@ -163,12 +178,25 @@ pub fn probe_toolchain(
     sandbox: &dyn HardSandbox,
     prepared_root: Option<&Path>,
 ) -> Result<()> {
-    let compiles = |c: &&Check| c.cargo_subcommand().is_some_and(|sub| sub != "fmt");
-    let tests = |c: &&Check| c.cargo_subcommand() == Some("test");
-    let Some(check) = checks.iter().find(tests).or_else(|| checks.iter().find(compiles)) else {
-        return Ok(());
-    };
-    let CheckHome { home, env, cargo } = CheckHome::new(worktree, checks, prepared_root)?;
+    let deadline = Instant::now() + Duration::from_secs(TOOLCHAIN_PROBE_SEC);
+    for (options, link) in toolchain_probes(checks) {
+        // A prior configuration's fresh Cargo artifacts must not mask a bad compiler.
+        let scratch = CheckHome::new(worktree, checks, prepared_root)?;
+        probe_configuration(worktree, scratch, &options, link, audit, sandbox, deadline)?;
+    }
+    Ok(())
+}
+
+fn probe_configuration(
+    worktree: &Path,
+    scratch: CheckHome,
+    options: &[&str],
+    link: bool,
+    audit: &Audit,
+    sandbox: &dyn HardSandbox,
+    deadline: Instant,
+) -> Result<()> {
+    let CheckHome { home, env, cargo } = scratch;
     let cargo = cargo.expect("a Cargo check loads prepared inputs");
     let krate = home.path().join("probe");
     std::fs::create_dir(&krate)?;
@@ -183,11 +211,7 @@ pub fn probe_toolchain(
         std::fs::write(krate.join(name), text)?;
     }
     let manifest = krate.join("Cargo.toml").display().to_string();
-    let build: &[&str] = if tests(&check) {
-        &["test", "--no-run"]
-    } else {
-        &["check"]
-    };
+    let build: &[&str] = if link { &["test", "--no-run"] } else { &["check"] };
     // Not `CargoInputs::argv`: its `--frozen` would refuse this crate wherever
     // the clone's configuration holds a `[patch]`, which Cargo writes to the lock.
     let program = cargo.cargo.display().to_string();
@@ -196,24 +220,35 @@ pub fn probe_toolchain(
         .iter()
         .chain(build)
         .chain(&["--offline", "--quiet", "--manifest-path", &manifest])
-        .chain(&check.target_options())
+        .chain(options)
         .map(|arg| arg.to_string())
         .collect();
-    let outcome = sandbox.run_prepared(
-        &argv,
-        worktree,
-        &env,
-        TOOLCHAIN_PROBE_SEC,
-        home.path(),
-        &cargo.read_roots,
-    );
-    let ok = outcome.exit_code == 0 && !outcome.timed_out;
+    // The sandbox accepts whole seconds. Never round up or start a new
+    // compiler when less than one second remains.
+    let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
+    let outcome = if remaining == 0 {
+        SandboxOutcome {
+            exit_code: -1,
+            timed_out: true,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    } else {
+        sandbox.run_prepared(&argv, worktree, &env, remaining, home.path(), &cargo.read_roots)
+    };
+    let timed_out = outcome.timed_out || Instant::now() >= deadline;
+    let ok = outcome.exit_code == 0 && !timed_out;
     audit.log(json!({
         "event": "agentic_executor_toolchain_probe", "exit_code": outcome.exit_code,
-        "ok": ok, "timed_out": outcome.timed_out, "sandbox": sandbox.name(),
+        "ok": ok, "timed_out": timed_out, "sandbox": sandbox.name(),
     }));
     if ok {
         return Ok(());
+    }
+    if timed_out {
+        return Err(HarnessError::sandbox_unavailable(format!(
+            "Cargo toolchain checks timed out within the shared {TOOLCHAIN_PROBE_SEC}s budget; no planner was called"
+        )));
     }
     Err(HarnessError::sandbox_unavailable(format!(
         "Cargo cannot build an empty crate inside the {} sandbox, so no planner was called; \
@@ -402,8 +437,31 @@ fn cargo_preparation_failure(stderr: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cargo_preparation_failure, scrubbed_env, ALLOWED_ENV_VARS};
+    use super::{cargo_preparation_failure, scrubbed_env, toolchain_probes, Check, ALLOWED_ENV_VARS};
     use crate::common::child_env::{telemetry_opt_outs, Child};
+
+    #[test]
+    fn toolchain_probes_share_only_equivalent_options_and_link_when_needed() {
+        let checks = [
+            "cargo check --target host --config build.jobs=1",
+            "cargo test --target=host --config=build.jobs=1 -- --target ignored",
+            "cargo clippy --target host --config build.jobs=1",
+            "cargo check --target other --config build.jobs=1",
+            "cargo check --target host --config build.jobs=2",
+            "cargo fmt --check",
+            "python3 -m pytest",
+        ]
+        .map(|cmd| Check::new("fixture", cmd.split_whitespace().map(str::to_owned).collect()).unwrap());
+        let probes = toolchain_probes(&checks);
+        assert_eq!(probes.len(), 3);
+        for (target, jobs, link) in [
+            ("host", "build.jobs=1", true),
+            ("other", "build.jobs=1", false),
+            ("host", "build.jobs=2", false),
+        ] {
+            assert_eq!(probes[&vec!["--target", target, "--config", jobs]], link);
+        }
+    }
 
     #[test]
     fn scrubbed_env_is_the_allowlist_plus_proxy_hostility_plus_the_verifier_opt_outs() {

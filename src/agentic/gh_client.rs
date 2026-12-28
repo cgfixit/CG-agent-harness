@@ -23,22 +23,10 @@ pub const DEFAULT_MIN_GH: (u32, u32, u32) = (2, 40, 0);
 pub const MAX_LIST_LIMIT: u64 = 1000;
 pub const MAX_DIFF_CHARS: usize = 200_000;
 pub const CLONE_DEPTH: u32 = 1;
-pub const DEFAULT_CLONE_TIMEOUT_SEC: u64 = 120;
-/// `gh --version` runs once per child process: this many attempts, each
-/// bounded by the timeout, with the delay between them. The deadline is a
-/// ceiling for a hung binary, not an expected duration: a cold `gh` on a
-/// contended CI runner has exceeded 10 s on both attempts twice (#700),
-/// failing an unrelated PR. `tests/shim_and_agent_routes.rs` pins the sum of these bounds under
-/// `shim::REAL_REPO_RUN_OVERHEAD_SEC`.
-pub const VERSION_CHECK_ATTEMPTS: u32 = 2;
-pub const VERSION_CHECK_TIMEOUT_SEC: u64 = 30;
-pub const VERSION_CHECK_RETRY_DELAY_SEC: u64 = 1;
-const MAX_BACKOFF_SEC: f64 = 30.0;
-
-/// Sleep before retry `attempt + 1` of a read: 2 s, 4 s, 8 s ... capped.
-pub fn retry_backoff_sec(attempt: u32) -> f64 {
-    (2.0f64 * 2f64.powi(attempt as i32 - 1)).min(MAX_BACKOFF_SEC)
-}
+pub use crate::common::run_budget::{
+    retry_backoff_sec, DEFAULT_CLONE_TIMEOUT_SEC, VERSION_CHECK_ATTEMPTS, VERSION_CHECK_RETRY_DELAY_SEC,
+    VERSION_CHECK_TIMEOUT_SEC,
+};
 
 #[derive(Debug)]
 struct CheckedGh {

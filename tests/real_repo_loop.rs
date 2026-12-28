@@ -2203,6 +2203,60 @@ async fn real_repo_run_removes_the_clone_when_it_fails_before_a_record_exists() 
     assert!(leftovers.is_empty(), "clone leaked without a run record: {leftovers:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_setup_budget_refuses_before_the_clone_or_planner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_with(&install_fake_gh(dir.path(), &dir.path().join("unused")));
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let checks = home.join("checks.json");
+    // The first case hits the exact limit. Even without a compiler, four
+    // Ollama reads alone can exhaust the slack in the last case.
+    for (timeout, iterations, sub, reserved) in [
+        ("46", "6", "test", 900),
+        ("50", "3", "test", 909),
+        ("54", "3", "fmt", 903),
+    ] {
+        config_with(
+            &home,
+            &[
+                ("agentic.enabled", "true"),
+                ("agentic.gh_timeout_sec", timeout),
+                ("agentic.deepagent_github.enabled", "true"),
+                ("agentic.deepagent_github.allow_git_write_tools", "true"),
+                ("agentic.deepagent_github.model", "\"mock-model\""),
+                ("agentic.deepagent_github.planner_timeout_sec", "30"),
+            ],
+        );
+        std::fs::write(&checks, json!([{"name":"custom","argv":["cargo",sub]}]).to_string()).unwrap();
+        let (code, _, err) = run_agentic(
+            &home.join("config.yaml"),
+            &[
+                "real-repo-run",
+                "--pr=7",
+                "--max-iterations",
+                iterations,
+                "--instruction=x",
+                "--checks-file",
+                checks.to_str().unwrap(),
+                "--branch=claude/setup",
+                "--commit-message=m",
+                "--reason=r",
+                "--confirm",
+            ],
+            &[("PATH", &path), ("GROK_API_KEY", ""), ("ANTHROPIC_API_KEY", "")],
+            &home,
+        );
+        assert_eq!(code, 3, "{err}");
+        assert!(err.contains(&format!("run setup reserves {reserved}s")), "{err}");
+    }
+    let calls = std::fs::read_to_string(dir.path().join("gh.log")).unwrap();
+    assert!(!calls.contains("repo clone"));
+    let audit = std::fs::read_to_string(home.join("logs/audit.jsonl")).unwrap();
+    assert!(!audit.contains("agentic_harness_proposer_model_invoked"));
+}
+
 /// A repo-level run feeds the planner no GitHub text (`bundle_context_text`
 /// reads only PR/issue/diff), so a third-party issue title that trips the
 /// scanner must not refuse it. A PR run feeds that text and still refuses.
