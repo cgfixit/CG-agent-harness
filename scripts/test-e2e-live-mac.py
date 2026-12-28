@@ -101,6 +101,12 @@ class Coverage(unittest.TestCase):
         self.assertEqual(counted('| Title | Channel | Reaction | Views |\n| A walk | Outdoors | Over a million |'), 0)
         self.assertEqual(counted('Video title | Channel name | My reaction\n42 | Maths | I loved it.'), 1)
         self.assertEqual(counted(header + rows + '\n\n| 42 | Numberphile | I love this explanation. |'), 1)
+        for label in ('Reaction', 'Immediate one-sentence reaction', 'My immediate reaction', 'Reaction (one sentence)'):
+            table = f'| # | Title | Channel | {label} |\n|---|---|---|---|\n| 1 | A walk | Outdoors |'
+            self.assertEqual(counted(table + ' Beautiful light on the hills. |'), 1, label)
+            self.assertEqual(counted(table + ' |'), 0, label)
+            self.assertEqual(counted(table), 0, label)
+        self.assertEqual(counted('| # | Title | Reaction channel |\n|---|---|---|\n| 1 | A walk | A Good Channel |'), 0)
 
     def test_quoted_video_titles_keep_their_channel_and_ignore_version_notes(self):
         counted = e2e.video_coverage

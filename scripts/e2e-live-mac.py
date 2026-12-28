@@ -668,8 +668,9 @@ def check_papers(run, top, answer, listing_text):
 def video_fields(answer):
     """A table header fixes the field positions until the end of that table."""
     required = ('title', 'channel', 'reaction')
-    aliases = {'video': 'title', 'video title': 'title', 'channel name': 'channel',
-               'my reaction': 'reaction', 'immediate reaction': 'reaction', 'one sentence reaction': 'reaction'}
+    aliases = {'video': 'title', 'video title': 'title', 'channel name': 'channel'}
+    # The task asks for an "immediate one-sentence reaction", so a heading may repeat any of that.
+    reaction_label = r'(?:(?:my|your|immediate|one|1|sentence) )*reaction(?: (?:one|1) sentence)?'
     header = None
     items = entries(answer)
     for index, item in enumerate(items):
@@ -685,7 +686,8 @@ def video_fields(answer):
                       *re.split(r'[ \t]+[-–—][ \t]+|\n|\.[ \t]+', quoted[3], maxsplit=1)]
         elif '|' in item:
             fields = item.removeprefix('|').removesuffix('|').split('|')
-            labels = [aliases.get(label, label) for label in map(words, fields)]
+            labels = ['reaction' if re.fullmatch(reaction_label, label) else aliases.get(label, label)
+                      for label in map(words, fields)]
             # A Markdown separator also identifies headers with unfamiliar or missing labels.
             following = items[index + 1] if index + 1 < len(items) else ''
             separator = '|' in following and re.fullmatch(r'[ \t:|-]+', following)
