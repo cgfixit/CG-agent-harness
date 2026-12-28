@@ -31,6 +31,7 @@ pub mod private_sqlite;
 pub mod process;
 pub mod ratelimit;
 pub mod repo_paths;
+pub(crate) mod run_budget;
 pub mod sandbox_wrap;
 pub mod tool_broker;
 pub mod typed_urls;

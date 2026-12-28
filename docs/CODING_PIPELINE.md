@@ -2,32 +2,33 @@
 
 ## 9. (Optional, advanced) Arm the coding pipeline
 
-The pipeline, a
-[separate process](../INVARIANTS.md#i6--process-isolation-between-the-console-and-the-agentic-pipeline),
-plans bounded edits in a disposable clone, runs a fixed check and keeps
-the candidate for review. The five write gates are `agentic.enabled`,
+The
+[separate process](../INVARIANTS.md#i6--process-isolation-between-the-console-and-the-agentic-pipeline)
+plans bounded edits in a disposable clone, runs fixed checks and retains
+candidates for review. Writes require `agentic.enabled`,
 `mode: write`, `writes_enabled`, `deepagent_github.enabled` and
-`allow_git_write_tools`; the master, child and Git write switches ship
-false. Each mutation also needs a reason and confirmation
+`allow_git_write_tools`. The master, child and Git write switches ship
+false. Mutations require reasons and confirmation
 ([write invariants](../INVARIANTS.md#every-write-to-a-repository-is-gated)).
 
 ### 9.1 Install and authenticate the GitHub CLI
 
-For remote work, install `gh` and run `gh auth login`; that grants no
-harness writes.
+Install `gh` and run `gh auth login`. Harness writes remain gated.
 
 ### 9.2 Edit the configuration file
 
-Merge the gates and explicit `agentic.repo` (`owner/name`) into the active
-`config.yaml`, and choose the exact installed tag, provider and endpoint
-under `agentic.deepagent_github`. Runs bind startup planner and retrieval
-settings (restart after changing them); the child refuses drift and an
-Ollama cloud model as the local planner. Cloud-provider flags
-(`allow_cloud_providers`, `providers.<name>.enabled`) ship true; an enabled
-provider without a string `model` refuses to load (exit 3); a cloud
-planner needs a per-run `confirm-online`
-([egress](#cloud-planner-data-egress)). `gh_timeout_sec` and `gh_retries`
-must fit the run setup deadline.
+In `config.yaml`, set the gates, `agentic.repo` (`owner/name`) and
+`agentic.deepagent_github` (exact installed tag, provider, endpoint).
+Restart after planner or retrieval changes. The child refuses drift
+and local use of Ollama cloud models. Cloud flags
+(`allow_cloud_providers`, `providers.<name>.enabled`) ship true.
+Enabled providers require a string `model` (otherwise exit 3).
+Cloud runs require [`confirm-online`](#cloud-planner-data-egress).
+
+Setup must stay below 900 s including GitHub retries, compiler probes
+and local Ollama model checks (5 s before cloning and per iteration).
+On `AGENTIC_BUDGET_EXCEEDED` during setup, lower `gh_timeout_sec` or
+`gh_retries` and restart.
 
 ### 9.3 Run it from the console
 
@@ -90,9 +91,8 @@ workspace concurrently.
 ## Optional repository retrieval
 
 Literal `agentic.deepagent_github.retrieval.enabled` ships true. After
-explicit and model-requested reads, the local planner gets bounded Tantivy
-matches under the [clone jail](../INVARIANTS.md#the-clone-jail); cloud
-planners receive none. An oversized path listing disables retrieval for
+those reads, the local planner gets bounded Tantivy matches under the
+[clone jail](../INVARIANTS.md#the-clone-jail); cloud planners receive none. An oversized path listing disables retrieval for
 that step.
 
 ## Cloud planner data egress
@@ -111,30 +111,33 @@ than Grok `stop` or Claude `end_turn` fails without applying or retrying.
 committed lock into `data/agentic/cargo-prepared/<lock-sha256>`, offline
 unless given `--online`; snapshots are never overwritten. Keep the home
 outside the candidate; a changed lock, toolchain or SDK needs fresh
-preparation; pin the toolchain via `PATH` and, for rustup,
-`RUSTUP_TOOLCHAIN`. Preparation ignores candidate workspace configuration
+preparation; pin the toolchain via `PATH` (rustup:
+`RUSTUP_TOOLCHAIN`). Preparation ignores candidate workspace configuration
 and runs no build scripts or tests.
 
 ### Execution boundary
 
-Cargo runs in owned scratch with isolated HOME/CARGO_HOME, pinned inputs, `CARGO_NET_OFFLINE=true` and `--frozen` except fmt, under macOS
-Seatbelt or Linux bubblewrap. The opt-in Linux network-namespace fallback
-does not confine the filesystem; see the
-[Cargo boundary](../INVARIANTS.md#native-macos-cargo-boundary).
+Cargo checks run offline under Seatbelt or bubblewrap with isolated
+HOME/CARGO_HOME, pinned inputs and `--frozen` except fmt. Before planning,
+compiling checks share 30 s to build an empty crate per distinct
+`--target`/`--config` combination, linked where `cargo build` links.
+Every iteration rechecks permissions. On `HARD_SANDBOX_UNAVAILABLE` (exit 3),
+check the compiler, linker and `.cargo/config.toml`.
+The opt-in Linux network-namespace fallback does not
+confine the filesystem ([boundary](../INVARIANTS.md#native-macos-cargo-boundary)).
 
 ### Required native gate
 
-On macOS with usable Seatbelt and cached dependencies, run `cargo test
---test macos_cargo --locked --offline` with cloud keys empty and
-`CARGO_NET_OFFLINE=true`. A skip is not confinement evidence.
+On macOS (cached dependencies), run `cargo test --test macos_cargo
+--locked --offline` with cloud keys empty. Skips prove nothing.
 
 ## Git approval and publication
 
 [Approval](../INVARIANTS.md#approval-is-bound-to-what-was-reviewed) binds
 the reviewed bytes, modes and base and refuses foreign staged changes. A
 candidate's includes, helpers, filters, transport rewrites and
-content-transforming attributes refuse. After a durable commit a failure
-may be indeterminate: inspect the commit and clone before discarding;
+content-transforming attributes refuse. A failure after a durable commit
+may be indeterminate: inspect commit and clone before discarding;
 approving again completes a killed approve.
 
 Push pins the recorded origin, destination and approved object ID; publish

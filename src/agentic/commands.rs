@@ -483,6 +483,18 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
             return Ok(EXIT_ENV);
         }
     };
+    // The console checks before dispatch. The child also admits direct CLI
+    // requests with custom checks and reads its own current configuration.
+    let setup = crate::common::run_budget::RunSetup {
+        pr: opts.get("pr").is_some(),
+        issue: opts.get("issue").is_some(),
+        cloud: provider.is_some(),
+        compiles: checks.iter().any(Check::compiles),
+    };
+    if let Err(e) = setup.check(&ctx.cfg, max_iterations, super::config::REAL_REPO_RUN_SETUP_BUDGET_SEC) {
+        err(&e.to_string());
+        return Ok(EXIT_ENV);
+    }
     let mut plan = String::new();
     if let Some(pf) = opts.get("plan-file") {
         plan = match std::fs::read_to_string(pf) {

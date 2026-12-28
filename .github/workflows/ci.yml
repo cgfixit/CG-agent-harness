@@ -276,10 +276,11 @@ jobs:
         run: cargo fetch --locked --manifest-path tests/fixtures/cargo-sandbox/Cargo.toml
       - name: Test
         id: full-test
-        # Seatbelt always exists on macOS runners, so the check-sandbox smoke
-        # must not skip there. Linux coverage runs in linux-bwrap below.
+        # Seatbelt and, on this Ubuntu image, bubblewrap both work, so no
+        # sandbox test may skip. linux-bwrap below repeats them on Debian.
         run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then export CGAH_REQUIRE_CHECK_SANDBOX=1; fi
+          export CGAH_REQUIRE_CHECK_SANDBOX=1
+          if [ "$RUNNER_OS" = "Linux" ]; then export CGAH_REQUIRE_LINUX_BWRAP=1 CGAH_REQUIRE_LINUX_MCP=1; fi
           cargo test --all-targets --locked --no-fail-fast -- --nocapture
         env:
           # The operator's real keys must never reach a CI test process.

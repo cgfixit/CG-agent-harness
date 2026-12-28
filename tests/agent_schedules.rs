@@ -234,7 +234,8 @@ async fn cron_activation_requires_exact_fresh_single_use_preview_and_retains_fir
 #[tokio::test]
 async fn preview_and_create_refuse_the_shapes_the_run_and_job_routes_refuse() {
     let model = start_mock_model().await;
-    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let opts = ServerOptions::default().with("agentic.gh_timeout_sec", "50");
+    let s = spawn_server(&model.base_url(), opts).await;
     let staged = staged_request(&s).await;
     let routes = ["/api/agent/schedules/preview", "/api/agent/schedules"];
     // The schema refuses a caller-supplied argv nested in the request or beside it.
@@ -267,9 +268,14 @@ async fn preview_and_create_refuse_the_shapes_the_run_and_job_routes_refuse() {
     let mut over_budget = staged.clone();
     over_budget["max_iterations"] = json!(10);
     over_budget["checks"] = json!(["cargo-test", "cargo-clippy", "cargo-fmt", "pytest", "ruff"]);
+    let mut setup_over_budget = staged.clone();
+    setup_over_budget["pr"] = json!(7);
+    setup_over_budget["max_iterations"] = json!(3);
+    setup_over_budget["checks"] = json!(["cargo-test"]);
     for (req, expected_status, expected_code) in [
         (unknown, 400, "UNKNOWN_CHECK_PROFILE"),
         (over_budget, 422, "AGENTIC_BUDGET_EXCEEDED"),
+        (setup_over_budget, 422, "AGENTIC_BUDGET_EXCEEDED"),
     ] {
         for route in routes {
             let (status, resp) = s
