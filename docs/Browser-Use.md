@@ -38,8 +38,8 @@ Three consecutive failures stop work. Stuck frames have bounded waits.
 - `read_only: true` holds writes without prompting or stopping. Only then
   can `include_page_evidence: true` keep consecutive unfiltered text pages
   1–3 for the final URL. Changed text drops subsequent pages. Later
-  unfiltered pages include prior text as `earlier_pages` for the model,
-  never expired refs.
+  unfiltered observations include the earliest whole pages fitting the
+  prompt budget as `earlier_pages`, without expired refs.
   The [Mac check](../scripts/e2e-live-mac.py) saves `report.page_evidence` and
   the answer under `youtube_evidence` in `--out` (seven-day workflow artifact).
   Check first-ten rank manually alongside automated title/channel order.

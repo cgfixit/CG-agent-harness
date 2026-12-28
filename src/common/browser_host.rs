@@ -41,7 +41,8 @@ const MODEL_CALL_TIMEOUT: Duration = Duration::from_secs(180);
 const OUT_OF_TIME: &str = "the task's time budget ran out";
 /// Prompt tokens a task needs room for, by the bytes/4 estimate: the tool list,
 /// the system text, a `MAX_TASK_CHARS` task, 12 turns of calls and one live
-/// observation at the sidecar's caps (older ones are retired). An estimate.
+/// observation at the sidecar's caps (older ones are retired). Opt-in text
+/// from earlier pages uses only the remaining space in this estimate.
 pub const TASK_PROMPT_TOKENS: u64 = 12_000;
 /// Characters of a link target an observation shows the model.
 const MAX_SHOWN_HREF_CHARS: usize = 300;
@@ -1709,20 +1710,21 @@ fn model_loop(
                 stopped = Some("needs the operator: a step was handed off or a request was held".to_string());
                 break 'turns;
             }
+            let mut earlier = &[][..];
             if outcome.get("elements").is_some() {
                 retire_observations(&mut messages);
                 if let (Some(pages), Some(op)) = (&page_evidence, &wire) {
                     let page = op["page"].as_u64().unwrap_or(1);
                     if page > 1 && op["find"].is_null() && !pages.is_empty() {
                         let count = pages.len().min((page - 1) as usize);
-                        outcome["earlier_pages"] = json!(&pages[..count]);
+                        earlier = &pages[..count];
                     }
                 }
             }
             let failed = action_failed(&outcome);
             failed_this_turn |= blocks_finish(&outcome);
             refused_in_a_row = if failed { refused_in_a_row + 1 } else { 0 };
-            messages.push(json!({"role":"tool","tool_name": name,"content": outcome.to_string()}));
+            messages.push(tool_result(&messages, &name, outcome, earlier));
             // A model that keeps retrying refused actions only spends the deadline.
             if refused_in_a_row >= MAX_REFUSALS_IN_A_ROW {
                 stopped = Some("three refused or failed actions in a row".to_string());
@@ -1770,6 +1772,26 @@ fn model_loop(
         report["page_evidence"] = json!(pages);
     }
     Ok(report)
+}
+
+fn tool_result(messages: &[Value], name: &str, mut outcome: Value, earlier: &[String]) -> Value {
+    let message = |body: &Value| json!({"role":"tool","tool_name":name,"content":body.to_string()});
+    if earlier.is_empty() {
+        return message(&outcome);
+    }
+    // Count encoded bytes, including JSON escapes, after retiring old observations.
+    // Keep the live page intact and the full evidence in the operator's report.
+    let used = browser_tools().to_string().len() + 2 + messages.iter().map(|m| m.to_string().len() + 1).sum::<usize>();
+    let room = (TASK_PROMPT_TOKENS as usize * 4).saturating_sub(used);
+    let plain = message(&outcome);
+    for end in (1..=earlier.len()).rev() {
+        outcome["earlier_pages"] = json!(&earlier[..end]);
+        let candidate = message(&outcome);
+        if candidate.to_string().len() <= room {
+            return candidate;
+        }
+    }
+    plain
 }
 
 fn retain_observed_page(pages: &mut Vec<String>, op: &Value, text: &str) {
@@ -5970,6 +5992,20 @@ mod tests {
         retain_observed_page(&mut pages, &json!({"page":1}), "reloaded");
         retain_observed_page(&mut pages, &json!({"page":3}), "gap");
         assert_eq!(pages, ["reloaded"]);
+    }
+
+    #[test]
+    fn page_evidence_fits_whole_earlier_pages_in_the_remaining_prompt_budget() {
+        let earlier = ["林".repeat(4000), "森".repeat(4000), "山".repeat(4000)];
+        let live = json!({"text": "水".repeat(4000)});
+        let read = |history: &[Value]| {
+            let message = tool_result(history, "observe", live.clone(), &earlier);
+            serde_json::from_str::<Value>(message["content"].as_str().unwrap()).unwrap()
+        };
+        let partial = read(&[]);
+        assert_eq!(partial["earlier_pages"], json!(&earlier[..2]));
+        assert_eq!(partial["text"], live["text"]);
+        assert_eq!(read(&[json!({"content": "a".repeat(30_000)})]), live);
     }
 
     #[test]
