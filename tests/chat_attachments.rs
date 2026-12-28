@@ -706,6 +706,88 @@ async fn session_clear_reports_an_uploaded_note_it_could_not_delete() {
     assert_eq!(s.get_json("/api/notes-corpus").await.1["count"], 0);
 }
 
+/// #1524: the sweep after an account deletion counts what it removed and
+/// audits what it could not, in both stores, instead of answering `0`.
+#[tokio::test]
+async fn account_deletion_audits_a_sweep_that_could_not_finish() {
+    use axum::extract::{Path, State};
+    use cgagentharness::server::{attachments::IncomingFile, routes::auth};
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default().with("auth.enabled", "true")).await;
+    let mgr = s.state.auth.clone().unwrap();
+    let password = cgagentharness::common::random_hex(24);
+    for (name, role) in [("boss", "admin"), ("first", "operator"), ("second", "operator")] {
+        mgr.create_user(name, &password, role).unwrap();
+    }
+    mgr.set_password("boss", &password).unwrap();
+    // Files left by two accounts deleted earlier; each store keeps one of them stuck.
+    let file = [IncomingFile {
+        filename: "left.txt".into(),
+        data: b"left behind".to_vec(),
+    }];
+    let mut stuck = Vec::new();
+    for owner in ["a-gone", "b-gone"] {
+        let blob = s.state.attachments.store(owner, &file).unwrap().remove(0);
+        let note = s.state.notes_corpus.store(owner, &file).unwrap().remove(0);
+        if owner == "a-gone" {
+            stuck = [blob.id, note.id].to_vec();
+        }
+    }
+    let stuck: Vec<_> = walkdir::WalkDir::new(&s.home)
+        .into_iter()
+        .flatten()
+        .filter(|entry| stuck.iter().any(|id| entry.file_name() == id.as_str()))
+        .map(walkdir::DirEntry::into_path)
+        .collect();
+    assert_eq!(stuck.len(), 2, "one stored file per store");
+    // A directory where a file was: its unlink fails, and not as "absent".
+    for path in &stuck {
+        std::fs::remove_file(path).unwrap();
+        std::fs::create_dir(path).unwrap();
+    }
+    let delete = |name: &str| {
+        let mut request = axum::http::Request::delete("/")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(mgr.get_user("boss").unwrap());
+        auth::delete_user(State(s.state.clone()), Path(name.to_string()), request)
+    };
+    let incomplete = || {
+        s.audit_log()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["event"].as_str().unwrap().ends_with("_sweep_incomplete"))
+            .map(|row| (row["event"].as_str().unwrap().to_string(), row["details"].clone()))
+            .collect::<Vec<_>>()
+    };
+
+    let answer = delete("first").await.ok().unwrap().0;
+    assert_eq!(
+        (&answer["swept"], &answer["notes_swept"]),
+        (&json!(1), &json!(1)),
+        "{answer}"
+    );
+    let details = json!({"removed": 1, "retained": 1});
+    assert_eq!(
+        incomplete(),
+        [
+            ("chat_attachments_sweep_incomplete".to_string(), details.clone()),
+            ("notes_corpus_sweep_incomplete".to_string(), details),
+        ]
+    );
+    // Once the files can be removed, the next deletion finishes the job quietly.
+    for path in &stuck {
+        std::fs::remove_dir(path).unwrap();
+    }
+    let answer = delete("second").await.ok().unwrap().0;
+    assert_eq!(
+        (&answer["swept"], &answer["notes_swept"]),
+        (&json!(1), &json!(1)),
+        "{answer}"
+    );
+    assert_eq!(incomplete().len(), 2);
+}
+
 #[tokio::test]
 async fn notes_ingest_honors_default_file_count() {
     let model = start_mock_model().await;

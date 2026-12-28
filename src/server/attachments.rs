@@ -309,10 +309,17 @@ impl AttachmentStore {
     /// cleanup can retry it, and the failure is reported after the manifest
     /// is saved. `retained` counts those blobs only, not other owners' rows.
     pub fn unlink_owner(&self, owner: &str) -> Result<usize> {
+        self.unlink_where(&|candidate| candidate == owner)
+    }
+
+    fn unlink_where(&self, doomed: &dyn Fn(&str) -> bool) -> Result<usize> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let jail = &self.jail;
         let mut manifest = self.load_manifest()?;
-        let (mut keep, drop): (Vec<_>, Vec<_>) = manifest.blobs.drain(..).partition(|b| b.owner != owner);
+        let (drop, mut keep): (Vec<_>, Vec<_>) = manifest.blobs.drain(..).partition(|b| doomed(&b.owner));
+        if drop.is_empty() {
+            return Ok(0);
+        }
         let (mut removed, mut retained) = (0usize, 0usize);
         let mut first_error: Option<std::io::Error> = None;
         let forgotten: Vec<String> = drop
@@ -338,7 +345,8 @@ impl AttachmentStore {
             }
         }
         manifest.blobs = keep;
-        self.save_manifest(&manifest)?;
+        self.save_manifest(&manifest)
+            .map_err(|e| e.detail("removed", removed).detail("retained", retained))?;
         crate::common::pdf_text::forget(&forgotten);
         if let Some(e) = first_error {
             return Err(
@@ -362,24 +370,10 @@ impl AttachmentStore {
     /// for a post-deletion cleanup that failed part-way: the retained rows
     /// still name the dead owner, so a later sweep (run at boot and after
     /// every account deletion) can finish the job. Same retention rule as
-    /// [`unlink_owner`](Self::unlink_owner).
+    /// [`unlink_owner`](Self::unlink_owner): one blob that cannot be removed
+    /// does not stop the rest.
     pub fn sweep_dead_owners(&self, live: &dyn Fn(&str) -> bool) -> Result<usize> {
-        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
-        let manifest = self.load_manifest()?;
-        let dead: Vec<String> = manifest
-            .blobs
-            .iter()
-            .filter(|b| !live(&b.owner))
-            .map(|b| b.owner.clone())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        drop(_g);
-        let mut removed = 0usize;
-        for owner in dead {
-            removed += self.unlink_owner(&owner)?;
-        }
-        Ok(removed)
+        self.unlink_where(&|owner| !live(owner))
     }
 
     /// Removes files under the root that no manifest row references: blobs
@@ -1505,6 +1499,35 @@ mod tests {
         assert_eq!(store.sweep_dead_owners(&|o| o == "alive").unwrap(), 2);
         assert_eq!(store.blob_count(), 1);
         assert_eq!(store.sweep_dead_owners(&|o| o == "alive").unwrap(), 0);
+    }
+
+    #[test]
+    fn one_stuck_file_does_not_stop_the_sweep_of_other_deleted_accounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = AttachmentStore::open(tmp.path()).unwrap();
+        // Sorts first, so a sweep that stops at a failure never reaches the rest.
+        let first = store.store("a-dead", &[part("a.txt", "1")]).unwrap();
+        for owner in ["b-dead", "c-dead", "live"] {
+            store.store(owner, &[part("f.txt", owner)]).unwrap();
+        }
+        let owners = || {
+            let manifest = store.load_manifest().unwrap();
+            manifest.blobs.into_iter().map(|b| b.owner).collect::<Vec<_>>()
+        };
+        // A directory where the blob was: the unlink fails, and not as "absent".
+        let stuck = blob_path(tmp.path(), &first[0]).unwrap();
+        std::fs::remove_file(&stuck).unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+        for removed in [2, 0] {
+            let failed = store.sweep_dead_owners(&|o| o == "live").unwrap_err();
+            assert_eq!(failed.code, "IO_ERROR");
+            assert_eq!(failed.details, json!({"removed": removed, "retained": 1}));
+            assert_eq!(owners(), ["live", "a-dead"]);
+        }
+        // The row stayed listed, so a later sweep finishes the job.
+        std::fs::remove_dir(&stuck).unwrap();
+        assert_eq!(store.sweep_dead_owners(&|o| o == "live").unwrap(), 1);
+        assert_eq!(owners(), ["live"]);
     }
 
     #[test]
