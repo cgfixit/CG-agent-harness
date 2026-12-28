@@ -23,22 +23,10 @@ pub const DEFAULT_MIN_GH: (u32, u32, u32) = (2, 40, 0);
 pub const MAX_LIST_LIMIT: u64 = 1000;
 pub const MAX_DIFF_CHARS: usize = 200_000;
 pub const CLONE_DEPTH: u32 = 1;
-pub const DEFAULT_CLONE_TIMEOUT_SEC: u64 = 120;
-/// `gh --version` runs once per child process: this many attempts, each
-/// bounded by the timeout, with the delay between them. The deadline is a
-/// ceiling for a hung binary, not an expected duration: a cold `gh` on a
-/// contended CI runner has exceeded 10 s on both attempts twice (#700),
-/// failing an unrelated PR. `tests/shim_and_agent_routes.rs` pins the sum of these bounds under
-/// `shim::REAL_REPO_RUN_OVERHEAD_SEC`.
-pub const VERSION_CHECK_ATTEMPTS: u32 = 2;
-pub const VERSION_CHECK_TIMEOUT_SEC: u64 = 30;
-pub const VERSION_CHECK_RETRY_DELAY_SEC: u64 = 1;
-const MAX_BACKOFF_SEC: f64 = 30.0;
-
-/// Sleep before retry `attempt + 1` of a read: 2 s, 4 s, 8 s ... capped.
-pub fn retry_backoff_sec(attempt: u32) -> f64 {
-    (2.0f64 * 2f64.powi(attempt as i32 - 1)).min(MAX_BACKOFF_SEC)
-}
+pub use crate::common::run_budget::{
+    retry_backoff_sec, DEFAULT_CLONE_TIMEOUT_SEC, VERSION_CHECK_ATTEMPTS, VERSION_CHECK_RETRY_DELAY_SEC,
+    VERSION_CHECK_TIMEOUT_SEC,
+};
 
 #[derive(Debug)]
 struct CheckedGh {
@@ -481,6 +469,12 @@ pub fn run_read(audit: &Audit, req: &ReadRequest<'_>) -> Result<Value> {
     if let Some(template) = &clone_template {
         super::git::isolate_clone_environment(&mut env, template.path());
     }
+    // Git refuses a non-empty destination, so a retry starts from none.
+    let clear_partial_clone = || {
+        if let Some(dest) = req.dest.filter(|_| req.op == "repo_clone") {
+            let _ = std::fs::remove_dir_all(dest);
+        }
+    };
     let attempts = req.retries + 1;
     let mut completed: Option<process::Output> = None;
     for attempt in 1..=attempts {
@@ -497,6 +491,7 @@ pub fn run_read(audit: &Audit, req: &ReadRequest<'_>) -> Result<Value> {
             Ok(out) => {
                 if out.status != Some(0) && attempt < attempts && is_transient_gh_error(&out.stderr) {
                     audit.log(json!({"event": "agentic_read_retry", "op": req.op, "repo": req.repo, "attempt": attempt, "exit_code": out.status}));
+                    clear_partial_clone();
                     std::thread::sleep(Duration::from_secs_f64(retry_backoff_sec(attempt)));
                     continue;
                 }
@@ -506,11 +501,7 @@ pub fn run_read(audit: &Audit, req: &ReadRequest<'_>) -> Result<Value> {
             Err(process::ProcessError::Timeout { .. }) => {
                 audit.log(json!({"event": "agentic_read_timeout", "op": req.op, "repo": req.repo, "attempt": attempt}));
                 if attempt < attempts {
-                    if req.op == "repo_clone" {
-                        if let Some(d) = req.dest {
-                            let _ = std::fs::remove_dir_all(d);
-                        }
-                    }
+                    clear_partial_clone();
                     std::thread::sleep(Duration::from_secs_f64(retry_backoff_sec(attempt)));
                     continue;
                 }

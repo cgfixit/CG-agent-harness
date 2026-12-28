@@ -483,6 +483,18 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
             return Ok(EXIT_ENV);
         }
     };
+    // The console checks before dispatch. The child also admits direct CLI
+    // requests with custom checks and reads its own current configuration.
+    let setup = crate::common::run_budget::RunSetup {
+        pr: opts.get("pr").is_some(),
+        issue: opts.get("issue").is_some(),
+        cloud: provider.is_some(),
+        compiles: checks.iter().any(Check::compiles),
+    };
+    if let Err(e) = setup.check(&ctx.cfg, max_iterations, super::config::REAL_REPO_RUN_SETUP_BUDGET_SEC) {
+        err(&e.to_string());
+        return Ok(EXIT_ENV);
+    }
     let mut plan = String::new();
     if let Some(pf) = opts.get("plan-file") {
         plan = match std::fs::read_to_string(pf) {
@@ -526,41 +538,38 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
     }
     let runs_dir = ctx.runs_dir();
     let run_id = new_run_id();
-    let tools = match RepoWorkspace::clone(ctx) {
-        Ok(t) => t,
-        Err(e) => {
-            err(&message_with_cause(&e));
-            return Ok(exit_code_for(&e));
-        }
-    };
-    let dest = tools.worktree().display().to_string();
-    // Until `save_run` succeeds there is no record, so no run id can reach
-    // `real-repo-run-discard`: a failure here must remove the clone itself.
-    let _run_lease = match super::run_store::acquire_run_lease(&runs_dir, &run_id, true) {
-        Ok(lease) => lease,
-        Err(e) => {
-            tools.close();
-            return Err(e);
-        }
-    };
-    // Persisted BEFORE the loop runs so a killed process still leaves a record.
-    let mut record = RealRepoRunRecord::new(&run_id, &ctx.acfg.repo, &dest, "running");
-    record.origin_url = match tools.origin_url() {
-        Ok(url) => Some(url),
-        Err(e) => {
-            tools.close();
-            return Err(e);
-        }
-    };
+    let _run_lease = super::run_store::acquire_run_lease(&runs_dir, &run_id, true)?;
+    let dest = RepoWorkspace::reserve(ctx)?;
+    // Persisted BEFORE the clone, which can take minutes: a process killed
+    // during it, or during the loop, still leaves a run id that
+    // `real-repo-run-discard` can use to remove the directory.
+    let mut record = RealRepoRunRecord::new(&run_id, &ctx.acfg.repo, &dest.display().to_string(), "running");
     record.provider = provider.clone();
     record.plan_sha256 = plan_sha.clone();
     if let Err(e) = save_run(&runs_dir, &mut record) {
-        tools.close();
+        RepoWorkspace::remove(ctx, &dest)?;
         return Err(e);
     }
 
     // The record now says "running". A failure from here on must settle it,
     // or reconcile later reports a clean failure as an interrupted worker.
+    let tools = match RepoWorkspace::clone_into(ctx, &dest) {
+        Ok(t) => t,
+        Err(e) => {
+            settle_failed(&runs_dir, &mut record, &e);
+            err(&message_with_cause(&e));
+            return Ok(exit_code_for(&e));
+        }
+    };
+    let origin = tools.origin_url().and_then(|url| {
+        record.origin_url = Some(url);
+        save_run(&runs_dir, &mut record)
+    });
+    if let Err(e) = origin {
+        settle_failed(&runs_dir, &mut record, &e);
+        tools.close();
+        return Err(e);
+    }
     let mut local_client;
     let cloud_client;
     let client: &dyn ProposerClient = match &provider {
@@ -734,6 +743,39 @@ pub fn render_pending_diff(tools: &RepoWorkspace<'_>, changed_files: &[String]) 
     if text.is_empty() {
         return "[no diff to show -- the candidate reported changed files, but none were tracked or new]".into();
     }
+    clip_diff(text)
+}
+
+/// What an interrupted run left in its clone. Its record names no changed
+/// files (they are saved only when a candidate is accepted), so new files come
+/// from `git status`, which cannot list ignored ones: the text says so. This
+/// is evidence to inspect, never a candidate to approve.
+fn render_interrupted_diff(tools: &RepoWorkspace<'_>) -> String {
+    let (edits, new_files) = match tools.diff().and_then(|d| Ok((d, tools.untracked_files()?))) {
+        Ok(found) => found,
+        Err(e) => return format!("[diff unavailable: {}]", e.message),
+    };
+    if edits.is_empty() && new_files.is_empty() {
+        return "[no diff to show -- the clone has no tracked edit and no new file; Git-ignored files are not checked]"
+            .into();
+    }
+    let mut text = String::from("[interrupted run: Git-ignored new files are not listed]");
+    if !edits.is_empty() {
+        text.push_str(&format!("\n\n{edits}"));
+    }
+    for path in &new_files {
+        if text.len() > MAX_STATUS_DIFF_CHARS * 4 {
+            break;
+        }
+        let content = tools
+            .read_file(path)
+            .unwrap_or_else(|e| format!("[not shown: {}]", e.message));
+        text.push_str(&format!("\n\n--- new file: {path} ---\n{content}"));
+    }
+    clip_diff(text)
+}
+
+fn clip_diff(text: String) -> String {
     if text.chars().count() > MAX_STATUS_DIFF_CHARS {
         return format!(
             "{}\n... [diff truncated at {MAX_STATUS_DIFF_CHARS} chars]",
@@ -798,7 +840,8 @@ fn cmd_real_repo_run_status(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
     let mut payload = record.to_json();
     if record.status == PENDING_DECISION || record.status == "interrupted" {
         payload["diff"] = json!(match RepoWorkspace::attach(ctx, Path::new(&record.dest)) {
-            Ok(tools) => render_pending_diff(&tools, &record.changed_files),
+            Ok(tools) if record.status == PENDING_DECISION => render_pending_diff(&tools, &record.changed_files),
+            Ok(tools) => render_interrupted_diff(&tools),
             Err(e) => format!("[diff unavailable: {}]", e.message),
         });
     }
@@ -1118,11 +1161,7 @@ fn cmd_real_repo_run_discard(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
         ));
         return Ok(EXIT_FAIL);
     }
-    let dest = Path::new(&record.dest);
-    if dest.is_dir() {
-        let tools = RepoWorkspace::attach(ctx, dest)?;
-        tools.close();
-    }
+    RepoWorkspace::remove(ctx, Path::new(&record.dest))?;
     record.status = "discarded".into();
     save_run(&runs_dir, &mut record)?;
     print_json(&record.to_json());

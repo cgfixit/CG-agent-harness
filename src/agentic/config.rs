@@ -11,6 +11,7 @@ use regex::Regex;
 
 use crate::common::config::AppConfig;
 use crate::common::errors::{HarnessError, Result};
+use crate::common::run_budget::{DEFAULT_GH_RETRIES, DEFAULT_GH_TIMEOUT_SEC};
 use crate::llm::backend::is_loopback_url;
 
 pub const DEFAULT_REPO: &str = "";
@@ -284,38 +285,11 @@ fn bool_field(cfg: &AppConfig, key: &str, default: bool) -> Result<bool> {
     }
 }
 
-/// Wall-clock bounds of one `real-repo-run` before the planner starts, from
-/// the constants the child uses: the `gh --version` check, the PR context
-/// reads (pr_view plus pr_diff, the largest fetched shape), the clone, each
-/// gh read retrying with backoff, then two validated git calls (the origin
-/// check and the acceptance-manifest HEAD). Saturating: an extreme operator
-/// value must refuse, not wrap. Constant time in `gh_retries`: once the clone
-/// attempts alone reach the setup budget, that lower bound is returned without
-/// summing per-retry backoff, so a `u32::MAX` retry count cannot stall a load.
+/// Reject an impossible GitHub budget at load, using the largest context
+/// (PR view and diff). Run admission also accounts for the selected checks,
+/// planner and iteration count, which are unknown at load.
 pub fn setup_bounds_sec(gh_timeout_sec: u64, gh_retries: u32) -> u64 {
-    use super::gh_client::{
-        retry_backoff_sec, DEFAULT_CLONE_TIMEOUT_SEC, VERSION_CHECK_ATTEMPTS, VERSION_CHECK_RETRY_DELAY_SEC,
-        VERSION_CHECK_TIMEOUT_SEC,
-    };
-    use super::git::VALIDATE_TIMEOUT_SEC as GIT_VALIDATE_TIMEOUT_SEC;
-    use super::workspace::DEFAULT_GIT_WRITE_TIMEOUT_SEC;
-    let attempts = u64::from(gh_retries) + 1;
-    let clone_floor = attempts.saturating_mul(DEFAULT_CLONE_TIMEOUT_SEC);
-    if clone_floor >= REAL_REPO_RUN_SETUP_BUDGET_SEC {
-        return clone_floor;
-    }
-    let backoff = (1..=gh_retries).map(retry_backoff_sec).sum::<f64>().ceil() as u64;
-    let gh_read = attempts.saturating_mul(gh_timeout_sec).saturating_add(backoff);
-    let clone = attempts
-        .saturating_mul(DEFAULT_CLONE_TIMEOUT_SEC)
-        .saturating_add(backoff);
-    let version_check = u64::from(VERSION_CHECK_ATTEMPTS) * VERSION_CHECK_TIMEOUT_SEC
-        + u64::from(VERSION_CHECK_ATTEMPTS - 1) * VERSION_CHECK_RETRY_DELAY_SEC;
-    let git_op = GIT_VALIDATE_TIMEOUT_SEC + DEFAULT_GIT_WRITE_TIMEOUT_SEC;
-    version_check
-        .saturating_add(gh_read.saturating_mul(2))
-        .saturating_add(clone)
-        .saturating_add(git_op * 2)
+    crate::common::run_budget::git_bounds_sec(gh_timeout_sec, gh_retries, 2, REAL_REPO_RUN_SETUP_BUDGET_SEC)
 }
 
 fn positive_int(cfg: &AppConfig, key: &str, default: u64) -> Result<u64> {
@@ -365,9 +339,9 @@ pub fn load_agentic_config(cfg: &AppConfig, home_root: &Path) -> Result<AgenticC
     if cfg.get("agentic.allowed_read_ops").is_none() {
         allowed_read_ops = DEFAULT_ALLOWED_READ_OPS.iter().map(|s| s.to_string()).collect();
     }
-    let gh_timeout_sec = positive_int(cfg, "agentic.gh_timeout_sec", 30)?;
+    let gh_timeout_sec = positive_int(cfg, "agentic.gh_timeout_sec", DEFAULT_GH_TIMEOUT_SEC)?;
     let gh_retries = match cfg.get("agentic.gh_retries") {
-        None | Some(serde_yaml_ng::Value::Null) => 2,
+        None | Some(serde_yaml_ng::Value::Null) => DEFAULT_GH_RETRIES,
         Some(serde_yaml_ng::Value::Number(n)) => match n.as_i64() {
             Some(v) if (0..=i64::from(u32::MAX)).contains(&v) => v as u32,
             _ => return Err(cfg_err("agentic.gh_retries must be an integer >= 0")),

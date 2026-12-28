@@ -1303,14 +1303,23 @@ fn deny_lists_ban_the_same_telemetry_crates() {
 }
 
 /// A test that reads `CGAH_REQUIRE_CHECK_SANDBOX` skips green where no hard
-/// sandbox exists. CI sets it for the full run only on macOS; on Linux only the
-/// `linux-bwrap` job sets it, and that job runs tests by name. So each such test
-/// must be named there, or a Linux runner that loses its sandbox skips it and
-/// nothing goes red.
+/// sandbox exists. CI sets it and the two Linux gates for the full run: that is
+/// the Ubuntu acceptance. The Debian `linux-bwrap` job runs tests by
+/// name, so each such test must be named there or Debian never runs it.
 #[test]
 fn every_sandbox_gated_test_is_required_in_linux_bwrap() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ci = std::fs::read_to_string(repo.join(".github/workflows/ci.yml")).unwrap();
+    let full_run = &ci[ci.find("id: full-test").expect("ci.yml has a full test step")..];
+    let full_run = &full_run[..full_run
+        .find("cargo test --all-targets")
+        .expect("the full test command")];
+    for line in [
+        "\n          export CGAH_REQUIRE_CHECK_SANDBOX=1\n",
+        "if [ \"$RUNNER_OS\" = \"Linux\" ]; then export CGAH_REQUIRE_LINUX_BWRAP=1 CGAH_REQUIRE_LINUX_MCP=1; fi\n",
+    ] {
+        assert!(full_run.contains(line), "the full test step must keep: {}", line.trim());
+    }
     let start = ci.find("\n  linux-bwrap:\n").expect("ci.yml has a linux-bwrap job");
     let rest = &ci[start + 1..];
     let job = regex::Regex::new(r"\n  [A-Za-z0-9_-]+:\n")
@@ -2382,6 +2391,8 @@ const BLOCKING_METHODS: &[&str] = &[
     "execute_batch",
     "tempfile",
     "tempfile_in",
+    "tempdir",
+    "tempdir_in",
     "sync_all",
     "sync_data",
 ];
@@ -2440,13 +2451,15 @@ fn blocking_call(path: &syn::Path) -> Option<String> {
     };
     let named = match (prev, last) {
         ("fs", f) if FS.contains(&f) => true,
-        // These web-policy entry points read disk. Their unqualified names
-        // are shared with other helpers and so cannot be followed by name.
-        ("Policy", "read" | "load") => true,
+        // These entry points touch the disk. Their unqualified names are
+        // shared with other helpers and so cannot be followed by name.
+        ("Policy", "read" | "load") | ("mcp_worker", "prepare") => true,
         ("File", "open" | "create") | ("OpenOptions", "new") => true,
         ("Connection", "open" | "open_in_memory") => true,
         // The persona read in #1007 opened a cap_std directory; the task file in #1046 was a tempfile.
         ("Dir", "open_ambient_dir") | ("NamedTempFile", "new" | "new_in") | ("tempfile", "tempfile") => true,
+        // What `mcp_worker::prepare` does for the strict supervisor's socket and program.
+        ("TempDir", "new" | "new_in") | ("tempfile", "tempdir" | "tempdir_in") | ("dunce", "canonicalize") => true,
         (_, h) if HASH.contains(&h) => true,
         _ => false,
     };
@@ -2863,6 +2876,10 @@ fn the_async_blocking_scan_reads_what_it_claims_to() {
     ))
     .is_empty());
     assert_eq!(flagged("async fn a() { Policy::load(p, n); }"), ["x.rs :: a"]);
+    assert_eq!(
+        flagged("async fn a() { super::mcp_worker::prepare(c, e, t, l)?; }"),
+        ["x.rs :: a"]
+    );
     assert!(flagged("#[tokio::test] async fn a() { std::fs::read(p); }").is_empty());
     assert!(flagged("#[cfg(test)] mod t { async fn a() { std::fs::read(p); } }").is_empty());
     // A sync fn that blocks is fine on its own.
@@ -2882,6 +2899,18 @@ fn the_async_blocking_scan_reads_what_it_claims_to() {
         flagged(&format!("{task_file} async fn a() {{ write_task_file(); }}")),
         ["x.rs :: a"]
     );
+    // The strict MCP supervisor's socket directory and program lookup, from a sync helper.
+    for call in [
+        "tempfile::Builder::new().tempdir_in(p)",
+        "tempfile::tempdir()",
+        "dunce::canonicalize(p)",
+    ] {
+        assert_eq!(
+            flagged(&format!("fn service() {{ {call}; }} async fn a() {{ service(); }}")),
+            ["x.rs :: a"],
+            "{call}"
+        );
+    }
     // A `select!` arm and a `join!` argument are the function's own work.
     assert_eq!(
         flagged("async fn a() { tokio::select! { r = f() => { std::fs::read(p); } _ = c.cancelled() => {} } }"),

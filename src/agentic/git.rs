@@ -7,13 +7,13 @@ use crate::common::{
 };
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+/// Bound for one metadata-sized operation (rev-parse, check-attr, index, tree
+/// and ref writes). Network operations carry their own, larger bounds.
+pub use crate::common::run_budget::GIT_OP_TIMEOUT_SEC as DEFAULT_OP_TIMEOUT_SEC;
 /// Every `run`/`checked` call first reads the local config through `validate`,
 /// bounded by this; the operation's own bound comes on top. The shim budgets in
 /// `tests/shim_and_agent_routes.rs` sum both.
-pub const VALIDATE_TIMEOUT_SEC: u64 = 30;
-/// Bound for one metadata-sized operation (rev-parse, check-attr, index, tree
-/// and ref writes). Network operations carry their own, larger bounds.
-pub const DEFAULT_OP_TIMEOUT_SEC: u64 = 30;
+pub use crate::common::run_budget::GIT_VALIDATE_TIMEOUT_SEC as VALIDATE_TIMEOUT_SEC;
 
 pub(super) fn environment(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = [

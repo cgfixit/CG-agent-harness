@@ -73,11 +73,12 @@ outcome. Backups and proposals share 32 records, at most 16 proposals; decided
 ones make way.
 
 `/prompt` previews the next local turn. The system prompt holds enabled
-persona, style, selected skills, goal, pinned notes and chosen web
-context. Local chat fences web receipts, facts, manual excerpts,
-attachments, uploaded notes and staged diagnostics before the new message
-(loops: in the system prompt); this counts toward the prompt, stays out of
-saved history, is untrusted and reflects current gates.
+persona, style, selected skills, goal, pinned notes and selected web context.
+Local chat fences web receipts, facts, manual excerpts, attachments,
+uploaded notes and staged diagnostics before messages. Loops use the system prompt.
+This untrusted context respects current permissions, consumes tokens and
+stays outside saved history. [Prior reads](WEB_DECISION_ROUTER.md#passage-selection-and-loop-carryover)
+rank by goal relevance, then recency.
 `diagnostics.self_knowledge` and `diagnostics.live_state` add the bundled
 self-manual and live status. An excerpt needs enough manual words and a
 harness word or `/command` in the message
@@ -151,8 +152,9 @@ split the reason at the last `::`. In web queries `--` ends flags.
 | `/web search [--count 1..10] [--engine google\|pages] [--group name] <query>` | Google listings by default; a group searches permitted pages |
 | `/web fetch`, `pages`, `research [--engine provider]`, `job`, `jobs`, `cancel`, `inject`, `forget` | [Read, search or research](SECURE_RESEARCH.md#fetch-discovery-and-research) permitted URLs (check redirects in coverage); manage owned jobs and extracts |
 
-`/agent checks` lists the fixed profiles `cargo-test`, `cargo-fmt`,
-`cargo-clippy`, `pytest` and `ruff`; no shell command is accepted.
+`/agent checks` lists fixed profiles `cargo-test`, `cargo-fmt`,
+`cargo-clippy`, `pytest` and `ruff`. Shell commands are refused.
+`cargo-test` and `cargo-clippy` share one [compiler check](CODING_PIPELINE.md#execution-boundary) before planning.
 
 ### Text-file attachments and prompt preview
 
