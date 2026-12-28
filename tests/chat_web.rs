@@ -4419,6 +4419,121 @@ async fn listing_title_survives_navigation_and_a_new_cached_focus_can_still_add_
     task.abort();
 }
 
+#[tokio::test]
+async fn source_credit_uses_the_delivered_field_in_the_answer_and_session() {
+    let page = "http://docs.example/catalog"; // DevSkim: ignore DS137138 because only the loopback fixture serves these records.
+    let second = "http://docs.example/second"; // DevSkim: ignore DS137138 because both sources share the loopback fixture.
+    let unread = "https://register.invalid/official";
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let origin = Router::new().fallback(get(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async { "Transit Cabinet\nFinish: Turquoise Frost\nOfficial reference: https://register.invalid/official" }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, origin).await.unwrap() });
+    let model = common::start_mock_model().await;
+    let server = listing_spawn(&model, address, common::ServerOptions::default()).await;
+    for url in [page, second] {
+        assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    }
+    let one = format!("Turquoise Frost {page}");
+    let both = format!("{one} {second}");
+    let rejection = format!("I could not use {unread} as evidence. The field is unavailable.");
+    for (two, proposed, expected) in [
+        (false, format!("Turquoise Frost {unread}"), one.as_str()),
+        (false, format!("Turquoise Frost — {page}, {unread}"), &one),
+        (false, "Turquoise Frost".into(), &one),
+        (true, both.clone(), &both),
+        (false, rejection.clone(), &rejection),
+        (false, "unavailable".into(), "unavailable"),
+    ] {
+        let urls = if two { vec![page, second] } else { vec![page] };
+        let args: Vec<_> = urls.iter().map(|url| json!({"url":url}).to_string()).collect();
+        let batch: Vec<_> = args.iter().map(|arg| ("web_fetch", arg.as_str())).collect();
+        model.set_reply(json!([tool_batch(&batch), common::ok_reply(&proposed, 30, 6)]));
+        let message = format!("Read {}. What is the finish of the Transit Cabinet? Return only the value and each supporting URL on one line. If unavailable, say unavailable.", urls.join(" and "));
+        let before = hits.load(Ordering::SeqCst);
+        let requests = model.requests.lock().unwrap().len();
+        let (status, reply) = server.post_json("/api/chat", json!({"message":message})).await;
+        assert_eq!(status, 200);
+        assert_eq!(hits.load(Ordering::SeqCst) - before, urls.len());
+        assert_eq!(model.requests.lock().unwrap().len() - requests, 2);
+        assert_eq!(model.last_request().unwrap()["tools"].as_array().unwrap().len(), 2);
+        let reads = reply["web_tools"].as_array().unwrap();
+        assert_eq!(reads.len(), urls.len());
+        for (read, url) in reads.iter().zip(urls) {
+            assert_eq!(read["result"]["url"], url);
+            assert!(read["result"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Finish: Turquoise Frost"));
+            assert!(read["result"]["receipts"][0]["id"].is_string());
+        }
+        let sid = reply["session_id"].as_str().unwrap();
+        let (status, session) = server.get_json(&format!("/api/sessions/{sid}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(session["messages"][1]["content"], expected);
+        assert_eq!(reply["reply"], expected);
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn source_credit_mentions_do_not_displace_newer_reads_in_the_next_prompt() {
+    for first in [
+        "unavailable",
+        "I could not use {url} as evidence. The field is unavailable.",
+        "Value from {url}",
+    ] {
+        let (address, hits, task) = listing_fixture().await;
+        let model = common::start_mock_model().await;
+        let server = listing_spawn(&model, address, common::ServerOptions::default()).await;
+        let (_, session) = server.post_json("/api/sessions", json!({})).await;
+        let sid = session["session_id"].as_str().unwrap();
+        for i in 1..=6 {
+            let url = format!("http://docs.example/page?record={i}"); // DevSkim: ignore DS137138 because the fake catalog resolves only to loopback.
+            assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+            let answer = if i == 1 {
+                first.replace("{url}", &url)
+            } else {
+                "unavailable".into()
+            };
+            model.set_reply(json!([
+                tool_call_reply("web_fetch", &json!({"url":url}).to_string(), "read"),
+                common::ok_reply(&answer, 10, 2)
+            ]));
+            let (status, reply) = server
+                .post_json("/api/chat", json!({"session_id":sid, "message":format!("Read {url}")}))
+                .await;
+            assert_eq!(status, 200);
+            assert_eq!(reply["web_tools"][0]["ok"], true);
+            assert_eq!(reply["reply"], answer);
+        }
+        let (_, saved) = server.get_json(&format!("/api/sessions/{sid}")).await;
+        assert_eq!(saved["web_sources"][0]["cited"], u64::from(first.contains("{url}")));
+        model.set_reply(common::ok_reply("done", 10, 2));
+        assert_eq!(
+            server
+                .post_json("/api/chat", json!({"session_id":sid, "message":"What did you read?"}))
+                .await
+                .0,
+            200
+        );
+        let request = model.last_request().unwrap();
+        let message = common::turn_message(&request);
+        let order: Vec<_> = message
+            .lines()
+            .filter(|line| line.starts_with("- fetched "))
+            .filter_map(|line| line.split_once("?record=")?.1.split_whitespace().next())
+            .collect();
+        assert_eq!(order, ["6", "5", "4", "3", "2"]);
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        task.abort();
+    }
+}
+
 /// A server whose public search is `listing_fixture`, with no URL rule yet.
 async fn listing_spawn(
     model: &common::MockModel,
