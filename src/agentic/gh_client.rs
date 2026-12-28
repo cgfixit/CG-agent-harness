@@ -481,6 +481,12 @@ pub fn run_read(audit: &Audit, req: &ReadRequest<'_>) -> Result<Value> {
     if let Some(template) = &clone_template {
         super::git::isolate_clone_environment(&mut env, template.path());
     }
+    // Git refuses a non-empty destination, so a retry starts from none.
+    let clear_partial_clone = || {
+        if let Some(dest) = req.dest.filter(|_| req.op == "repo_clone") {
+            let _ = std::fs::remove_dir_all(dest);
+        }
+    };
     let attempts = req.retries + 1;
     let mut completed: Option<process::Output> = None;
     for attempt in 1..=attempts {
@@ -497,6 +503,7 @@ pub fn run_read(audit: &Audit, req: &ReadRequest<'_>) -> Result<Value> {
             Ok(out) => {
                 if out.status != Some(0) && attempt < attempts && is_transient_gh_error(&out.stderr) {
                     audit.log(json!({"event": "agentic_read_retry", "op": req.op, "repo": req.repo, "attempt": attempt, "exit_code": out.status}));
+                    clear_partial_clone();
                     std::thread::sleep(Duration::from_secs_f64(retry_backoff_sec(attempt)));
                     continue;
                 }
@@ -506,11 +513,7 @@ pub fn run_read(audit: &Audit, req: &ReadRequest<'_>) -> Result<Value> {
             Err(process::ProcessError::Timeout { .. }) => {
                 audit.log(json!({"event": "agentic_read_timeout", "op": req.op, "repo": req.repo, "attempt": attempt}));
                 if attempt < attempts {
-                    if req.op == "repo_clone" {
-                        if let Some(d) = req.dest {
-                            let _ = std::fs::remove_dir_all(d);
-                        }
-                    }
+                    clear_partial_clone();
                     std::thread::sleep(Duration::from_secs_f64(retry_backoff_sec(attempt)));
                     continue;
                 }

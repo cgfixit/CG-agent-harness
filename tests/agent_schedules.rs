@@ -446,3 +446,37 @@ async fn a_scheduled_job_stopped_mid_run_still_audits_its_end() {
     assert!(audit.contains(&job_id), "{audit}");
     assert!(audit.contains("cancelled"), "{audit}");
 }
+
+/// The job is registered, so it can be cancelled, before its goal stage is
+/// claimed with a session save. A cancel in that window ends the occurrence too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_job_cancelled_while_it_registers_still_audits_its_end() {
+    let model = start_mock_model().await;
+    let dir = tempfile::tempdir().unwrap();
+    let options = ServerOptions {
+        shim_exe: Some(slow_shim(dir.path(), 30)),
+        ..Default::default()
+    };
+    let s = spawn_server(&model.base_url(), options).await;
+    let req = staged_request(&s).await;
+    let (status, created) = s.post_json("/api/agent/schedules", preview_body(&s, req).await).await;
+    assert_eq!(status, 201, "{created}");
+    let t0 = created["created_at"].as_f64().unwrap();
+    let state = s.state.clone();
+    let cancel = std::thread::spawn(move || {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while state.jobs.cancel_owner("local") == 0 {
+            assert!(std::time::Instant::now() < give_up, "no job was registered");
+            std::hint::spin_loop();
+        }
+    });
+    cgagentharness::server::routes::agent::tick_schedules(&s.state, t0 + 60.0).await;
+    cancel.join().unwrap();
+    eventually("the occurrence's end record", || {
+        s.audit_log().contains("agent_schedule_failed")
+    })
+    .await;
+    let audit = s.audit_log();
+    assert_eq!(audit.matches("\"agent_schedule_start\"").count(), 1, "{audit}");
+    assert_eq!(audit.matches("\"agent_schedule_failed\"").count(), 1, "{audit}");
+}
