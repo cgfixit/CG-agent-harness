@@ -11,7 +11,7 @@ use crate::common::audit::Audit;
 use crate::common::child_env::{self, Child};
 use crate::common::errors::{HarnessError, Result};
 
-use super::prepared::CargoInputs;
+use super::prepared::{read_untrusted, CargoInputs};
 use super::sandbox::{production_sandbox, HardSandbox, SandboxOutcome};
 
 pub const DEFAULT_CHECK_TIMEOUT_SEC: u64 = 120;
@@ -151,13 +151,24 @@ impl CheckHome {
 /// One wall-clock allowance shared by all compiling configurations in a run.
 pub use crate::common::run_budget::TOOLCHAIN_PROBE_SEC;
 
+/// The compiling checks that share one ordered set of target options.
+#[derive(Default)]
+struct ProbeGroup<'a> {
+    test: bool,
+    builds: Vec<&'a Check>,
+}
+
 /// Preserve option order (later settings can override earlier ones). Only a
 /// test with the same settings subsumes a compile-only probe.
-fn toolchain_probes(checks: &[Check]) -> BTreeMap<Vec<&str>, bool> {
-    let mut probes = BTreeMap::new();
+fn toolchain_probes(checks: &[Check]) -> BTreeMap<Vec<&str>, ProbeGroup<'_>> {
+    let mut probes: BTreeMap<_, ProbeGroup> = BTreeMap::new();
     for check in checks.iter().filter(|check| check.compiles()) {
-        let link = probes.entry(check.target_options()).or_default();
-        *link |= check.cargo_subcommand() == Some("test");
+        let group = probes.entry(check.target_options()).or_default();
+        match check.cargo_subcommand() {
+            Some("test") => group.test = true,
+            Some("build") => group.builds.push(check),
+            _ => {}
+        }
     }
     probes
 }
@@ -169,8 +180,9 @@ fn toolchain_probes(checks: &[Check]) -> BTreeMap<Vec<&str>, bool> {
 /// The probe crate is ours and correct, so a failure is the host's or the
 /// clone's own Cargo configuration's, which the planner may not write. It runs
 /// from the worktree so that configuration (linker, target, wrapper) applies.
-/// `cargo test` also has to link for the target; other checks only compile for
-/// it, so a `no_std` target passes them here as it would there.
+/// `cargo test` also has to link for the target. `cargo build` does only where
+/// it builds a binary or dynamic library, so Cargo is asked first. Other checks
+/// only compile for it, so a `no_std` target passes them here as it would there.
 pub fn probe_toolchain(
     worktree: &Path,
     checks: &[Check],
@@ -179,83 +191,171 @@ pub fn probe_toolchain(
     prepared_root: Option<&Path>,
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(TOOLCHAIN_PROBE_SEC);
-    for (options, link) in toolchain_probes(checks) {
+    for (options, group) in toolchain_probes(checks) {
         // A prior configuration's fresh Cargo artifacts must not mask a bad compiler.
-        let scratch = CheckHome::new(worktree, checks, prepared_root)?;
-        probe_configuration(worktree, scratch, &options, link, audit, sandbox, deadline)?;
+        let probe = Probe {
+            worktree,
+            scratch: CheckHome::new(worktree, checks, prepared_root)?,
+            audit,
+            sandbox,
+            deadline,
+        };
+        let build: &[&str] = if group.test { &["test", "--no-run"] } else { &["check"] };
+        let outcome = probe.empty_crate("lib", "#![no_std]\n#![allow(warnings)]\n", build, &options)?;
+        if outcome.exit_code != 0 {
+            return Err(probe.refusal(&outcome));
+        }
+        if group.test {
+            continue;
+        }
+        for check in group.builds {
+            if !probe.links_for_target(check)? {
+                continue;
+            }
+            // A target without `std` cannot build this program although the
+            // clone's own may, so only the linker's failure refuses.
+            let outcome = probe.empty_crate("bin", "fn main() {}\n", &["build"], &options)?;
+            if outcome.exit_code != 0 && linker_failed(&outcome.stderr) {
+                return Err(probe.refusal(&outcome));
+            }
+            break;
+        }
     }
     Ok(())
 }
 
-fn probe_configuration(
-    worktree: &Path,
-    scratch: CheckHome,
-    options: &[&str],
-    link: bool,
-    audit: &Audit,
-    sandbox: &dyn HardSandbox,
-    deadline: Instant,
-) -> Result<()> {
-    let CheckHome { home, env, cargo } = scratch;
-    let cargo = cargo.expect("a Cargo check loads prepared inputs");
-    let krate = home.path().join("probe");
-    std::fs::create_dir(&krate)?;
-    for (name, text) in [
-        (
-            "Cargo.toml",
-            "[package]\nname = \"cgah-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[lib]\npath = \"lib.rs\"\n[workspace]\n",
-        ),
-        ("build.rs", "#![allow(warnings)]\nfn main() {}\n"),
-        ("lib.rs", "#![no_std]\n#![allow(warnings)]\n"),
-    ] {
-        std::fs::write(krate.join(name), text)?;
-    }
-    let manifest = krate.join("Cargo.toml").display().to_string();
-    let build: &[&str] = if link { &["test", "--no-run"] } else { &["check"] };
-    // Not `CargoInputs::argv`: its `--frozen` would refuse this crate wherever
-    // the clone's configuration holds a `[patch]`, which Cargo writes to the lock.
-    let program = cargo.cargo.display().to_string();
-    let config = cargo.config.display().to_string();
-    let argv: Vec<String> = [program.as_str(), "--config", &config]
-        .iter()
-        .chain(build)
-        .chain(&["--offline", "--quiet", "--manifest-path", &manifest])
-        .chain(options)
-        .map(|arg| arg.to_string())
-        .collect();
-    // The sandbox accepts whole seconds. Never round up or start a new
-    // compiler when less than one second remains.
-    let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
-    let outcome = if remaining == 0 {
-        SandboxOutcome {
-            exit_code: -1,
-            timed_out: true,
-            stdout: String::new(),
-            stderr: String::new(),
-        }
-    } else {
-        sandbox.run_prepared(&argv, worktree, &env, remaining, home.path(), &cargo.read_roots)
+/// rustc's two linker errors: the program is missing, or it failed.
+fn linker_failed(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .any(|line| line.starts_with("error: linker `") || line.starts_with("error: linking with `"))
+}
+
+/// True where Cargo's unit graph holds an artifact linked for an explicit
+/// target. One without a platform is the host's, which the build script covers.
+fn graph_links_for_target(graph: &serde_json::Value) -> bool {
+    let linked = |unit: &serde_json::Value| {
+        unit["mode"] == "build"
+            && !unit["platform"].is_null()
+            && unit["target"]["crate_types"].as_array().is_some_and(|kinds| {
+                kinds
+                    .iter()
+                    .any(|kind| kind == "bin" || kind == "cdylib" || kind == "dylib")
+            })
     };
-    let timed_out = outcome.timed_out || Instant::now() >= deadline;
-    let ok = outcome.exit_code == 0 && !timed_out;
-    audit.log(json!({
-        "event": "agentic_executor_toolchain_probe", "exit_code": outcome.exit_code,
-        "ok": ok, "timed_out": timed_out, "sandbox": sandbox.name(),
-    }));
-    if ok {
-        return Ok(());
+    graph["units"].as_array().is_some_and(|units| units.iter().any(linked))
+}
+
+/// One configuration's isolated scratch, under the deadline all of them share.
+struct Probe<'a> {
+    worktree: &'a Path,
+    scratch: CheckHome,
+    audit: &'a Audit,
+    sandbox: &'a dyn HardSandbox,
+    deadline: Instant,
+}
+
+impl Probe<'_> {
+    fn cargo(&self) -> &CargoInputs {
+        self.scratch
+            .cargo
+            .as_ref()
+            .expect("a Cargo check loads prepared inputs")
     }
-    if timed_out {
-        return Err(HarnessError::sandbox_unavailable(format!(
-            "Cargo toolchain checks timed out within the shared {TOOLCHAIN_PROBE_SEC}s budget; no planner was called"
-        )));
+
+    /// Build a crate of ours that holds a build script and one `kind` target.
+    fn empty_crate(&self, kind: &str, source: &str, build: &[&str], options: &[&str]) -> Result<SandboxOutcome> {
+        let krate = self.scratch.home.path().join(format!("probe-{kind}"));
+        std::fs::create_dir(&krate)?;
+        let header = if kind == "bin" {
+            "[[bin]]\nname = \"cgah-probe\""
+        } else {
+            "[lib]"
+        };
+        let manifest = format!(
+            "[package]\nname = \"cgah-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{header}\npath = \"{kind}.rs\"\n[workspace]\n"
+        );
+        std::fs::write(krate.join("Cargo.toml"), manifest)?;
+        std::fs::write(krate.join("build.rs"), "#![allow(warnings)]\nfn main() {}\n")?;
+        std::fs::write(krate.join(format!("{kind}.rs")), source)?;
+        let manifest = krate.join("Cargo.toml").display().to_string();
+        // Not `CargoInputs::argv`: its `--frozen` would refuse this crate wherever
+        // the clone's configuration holds a `[patch]`, which Cargo writes to the lock.
+        let program = self.cargo().cargo.display().to_string();
+        let config = self.cargo().config.display().to_string();
+        let argv: Vec<String> = [program.as_str(), "--config", &config]
+            .iter()
+            .chain(build)
+            .chain(&["--offline", "--quiet", "--manifest-path", &manifest])
+            .chain(options)
+            .map(|arg| arg.to_string())
+            .collect();
+        self.run(kind, &argv, &self.scratch.env)
     }
-    Err(HarnessError::sandbox_unavailable(format!(
-        "Cargo cannot build an empty crate inside the {} sandbox, so no planner was called; \
-         fix the host's compiler and linker or the repository's Cargo configuration: {}",
-        sandbox.name(),
-        crate::common::clip_chars(outcome.stderr.trim(), 600)
-    )))
+
+    /// Whether this `cargo build` links anything for its target, from Cargo's
+    /// own plan: package and target selection are its rules, not ours. The plan
+    /// is an unstable option of the pinned toolchain. Where Cargo gives none,
+    /// the check is left to fail or pass by itself.
+    fn links_for_target(&self, check: &Check) -> Result<bool> {
+        let mut plan: Vec<String> = check.argv.iter().take_while(|arg| *arg != "--").cloned().collect();
+        plan.extend(["--unit-graph", "-Z", "unstable-options"].map(String::from));
+        // A real plan exceeds the sandbox's captured output, so it goes to a file.
+        let file = self.scratch.home.path().join("unit-graph.json");
+        let mut argv: Vec<String> = ["/bin/sh", "-c", "out=$1; shift; exec \"$@\" >\"$out\"", "sh"]
+            .map(String::from)
+            .to_vec();
+        argv.push(file.display().to_string());
+        argv.extend(self.cargo().argv(&plan)?);
+        let mut env = self.scratch.env.clone();
+        env.insert("RUSTC_BOOTSTRAP".into(), "1".into());
+        if self.run("plan", &argv, &env)?.exit_code != 0 {
+            return Ok(false);
+        }
+        let graph = read_untrusted(&file, "the build plan")
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok());
+        Ok(graph.is_some_and(|graph| graph_links_for_target(&graph)))
+    }
+
+    /// Run one step in the sandbox. Running out of the shared time refuses.
+    fn run(&self, step: &str, argv: &[String], env: &BTreeMap<String, String>) -> Result<SandboxOutcome> {
+        // The sandbox accepts whole seconds. Never round up or start a new
+        // compiler when less than one second remains.
+        let remaining = self.deadline.saturating_duration_since(Instant::now()).as_secs();
+        let outcome = if remaining == 0 {
+            SandboxOutcome {
+                exit_code: -1,
+                timed_out: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }
+        } else {
+            let (home, reads) = (self.scratch.home.path(), &self.cargo().read_roots);
+            self.sandbox
+                .run_prepared(argv, self.worktree, env, remaining, home, reads)
+        };
+        let timed_out = outcome.timed_out || Instant::now() >= self.deadline;
+        self.audit.log(json!({
+            "event": "agentic_executor_toolchain_probe", "step": step, "exit_code": outcome.exit_code,
+            "ok": outcome.exit_code == 0 && !timed_out, "timed_out": timed_out, "sandbox": self.sandbox.name(),
+        }));
+        if timed_out {
+            return Err(HarnessError::sandbox_unavailable(format!(
+                "Cargo toolchain checks timed out within the shared {TOOLCHAIN_PROBE_SEC}s budget; no planner was called"
+            )));
+        }
+        Ok(outcome)
+    }
+
+    fn refusal(&self, outcome: &SandboxOutcome) -> HarnessError {
+        HarnessError::sandbox_unavailable(format!(
+            "Cargo cannot build an empty crate inside the {} sandbox, so no planner was called; \
+             fix the host's compiler and linker or the repository's Cargo configuration: {}",
+            self.sandbox.name(),
+            crate::common::clip_chars(outcome.stderr.trim(), 600)
+        ))
+    }
 }
 
 /// Run every check sequentially inside the sandbox. `sandbox` is for tests;
@@ -459,7 +559,7 @@ mod tests {
             ("other", "build.jobs=1", false),
             ("host", "build.jobs=2", false),
         ] {
-            assert_eq!(probes[&vec!["--target", target, "--config", jobs]], link);
+            assert_eq!(probes[&vec!["--target", target, "--config", jobs]].test, link);
         }
     }
 

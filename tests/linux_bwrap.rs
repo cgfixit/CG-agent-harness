@@ -538,6 +538,18 @@ fn linux_bwrap_toolchain_probe_refuses_a_missing_linker() {
     }
     probe_with(&["cargo", "test", "--target", &host]).unwrap();
     probe_with(&["cargo", "test", "--", "--target", &host]).unwrap_err();
+
+    // The host's linker works and the target's does not: only a build that
+    // links for the target needs it. The crate is a library until then.
+    configure("");
+    let broken = format!("target.{host}.rustflags=['-Clinker=/nonexistent/target-linker']");
+    let build = ["cargo", "build", "--target", &host, "--config", &broken];
+    probe_with(&build).unwrap();
+    std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let refused = probe_with(&build).unwrap_err();
+    assert_eq!(refused.code, "HARD_SANDBOX_UNAVAILABLE");
+    assert!(refused.message.contains("target-linker"), "{}", refused.message);
+    probe_with(&["cargo", "build", "--target", &host]).unwrap();
 }
 
 #[cfg(not(target_os = "linux"))]

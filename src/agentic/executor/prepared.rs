@@ -26,8 +26,8 @@ pub struct CargoInputs {
     linker: Option<PathBuf>,
 }
 
-/// Largest `Cargo.lock` read from a clone. Real locks are well under 1 MiB.
-const MAX_LOCK_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest file `read_untrusted` reads. Real locks and build plans are well under 1 MiB.
+const MAX_UNTRUSTED_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(crate) fn missing(detail: &str) -> HarnessError {
     HarnessError::config(format!("offline Cargo verification is not prepared: {detail}; run scripts/prepare-cargo.py REPOSITORY HARNESS_HOME after provisioning the required toolchain/dependencies (use --online only for authorized preparation)"))
@@ -37,19 +37,20 @@ fn executable(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// Read the clone's `Cargo.lock`. The repository chose that entry, so it is
+fn read_lock(worktree: &Path) -> Result<Vec<u8>> {
+    let path = worktree.join("Cargo.lock");
+    std::fs::symlink_metadata(&path).map_err(|_| missing("Cargo.lock is required"))?;
+    read_untrusted(&path, "the clone's Cargo.lock")
+}
+
+/// Read a file the clone's code could have chosen, such as its lock. It is
 /// opened as the clone jail opens a file: a link is refused rather than
 /// followed (to `/dev/zero`, a FIFO or a host file), and so is anything but a
-/// regular file of at most `MAX_LOCK_BYTES`.
-fn read_lock(worktree: &Path) -> Result<Vec<u8>> {
+/// regular file of at most `MAX_UNTRUSTED_BYTES`.
+pub(super) fn read_untrusted(path: &Path, name: &str) -> Result<Vec<u8>> {
     use std::io::Read;
-    let refused = |what: &str| {
-        HarnessError::config(format!(
-            "offline Cargo verification refused: the clone's Cargo.lock is {what}"
-        ))
-    };
-    let path = worktree.join("Cargo.lock");
-    let entry = std::fs::symlink_metadata(&path).map_err(|_| missing("Cargo.lock is required"))?;
+    let refused = |what: &str| HarnessError::config(format!("offline Cargo verification refused: {name} is {what}"));
+    let entry = std::fs::symlink_metadata(path)?;
     if !entry.file_type().is_file() {
         return Err(refused("not a regular file (a link is never followed)"));
     }
@@ -62,20 +63,20 @@ fn read_lock(worktree: &Path) -> Result<Vec<u8>> {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let file = options
-        .open(&path)
+        .open(path)
         .map_err(|_| refused("not a regular file (a link is never followed)"))?;
     let opened = file.metadata()?;
     if !opened.is_file() {
         return Err(refused("not a regular file (a link is never followed)"));
     }
-    let too_large = || refused(&format!("larger than {MAX_LOCK_BYTES} bytes"));
-    if opened.len() > MAX_LOCK_BYTES {
+    let too_large = || refused(&format!("larger than {MAX_UNTRUSTED_BYTES} bytes"));
+    if opened.len() > MAX_UNTRUSTED_BYTES {
         return Err(too_large());
     }
     let mut lock = Vec::new();
     // One byte past the cap catches a file that grew after the size check.
-    file.take(MAX_LOCK_BYTES + 1).read_to_end(&mut lock)?;
-    if lock.len() as u64 > MAX_LOCK_BYTES {
+    file.take(MAX_UNTRUSTED_BYTES + 1).read_to_end(&mut lock)?;
+    if lock.len() as u64 > MAX_UNTRUSTED_BYTES {
         return Err(too_large());
     }
     Ok(lock)
@@ -237,7 +238,7 @@ mod tests {
         // One byte over the cap is refused by size instead of read and hashed.
         std::fs::File::create(&lock)
             .unwrap()
-            .set_len(super::MAX_LOCK_BYTES + 1)
+            .set_len(super::MAX_UNTRUSTED_BYTES + 1)
             .unwrap();
         assert!(refusal(&worktree, &prepared).contains("larger than"));
 

@@ -477,6 +477,65 @@ fn a_compiler_that_cannot_run_in_the_sandbox_refuses_before_the_planner() {
     assert_eq!(planner_calls, 1);
 }
 
+/// `cargo build` links for its target only where it builds a program or dynamic
+/// library. The target's linker is broken here and the host's, which links the
+/// build script, is not: a check that needs it refuses before the planner, and
+/// one that does not still runs.
+#[test]
+fn a_cargo_build_is_refused_for_its_target_linker_only_where_it_links() {
+    let version = std::process::Command::new("rustc").arg("-vV").output().unwrap().stdout;
+    let version = String::from_utf8(version).unwrap();
+    let host = version.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let broken = format!("target.{host}.rustflags=['-Clinker=/nonexistent/target-linker']");
+    let run = |program: bool, crate_type: &str, args: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = loop_ctx(dir.path());
+        let clone = clone_into_workspace(&ctx, dir.path());
+        std::fs::create_dir_all(clone.join("src")).unwrap();
+        std::fs::write(clone.join("src/lib.rs"), "").unwrap();
+        if program {
+            std::fs::write(clone.join("src/main.rs"), "fn main() {}\n").unwrap();
+        }
+        let manifest = "[package]\nname='probe-target'\nversion='0.1.0'\nedition='2021'\n[lib]\ncrate-type=";
+        std::fs::write(clone.join("Cargo.toml"), format!("{manifest}['{crate_type}']\n")).unwrap();
+        prepare_cargo(&clone, dir.path());
+        let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+        let argv = [&["cargo", "build", "--target", host][..], args].concat();
+        let checks = [Check::new("build", argv.iter().map(|a| a.to_string()).collect()).unwrap()];
+        let mut p = params(&checks, &[], &[]);
+        p.max_iterations = 1;
+        // The probe asks Cargo through a shell, which Seatbelt has to allow too.
+        if cfg!(target_os = "macos") {
+            p.sandbox = None;
+        }
+        let model = ScriptedProposer::new(&[&block("note.txt", "hello")]);
+        let result = run_real_repo_loop(&ctx, &ws, &model, &p);
+        (result, model.prompts.into_inner().len())
+    };
+    let config = ["--config", broken.as_str()];
+    for (program, crate_type, extra) in [
+        (true, "lib", None),
+        (true, "lib", Some("--bins")),
+        (false, "cdylib", None),
+    ] {
+        let args: Vec<_> = config.into_iter().chain(extra).collect();
+        let (result, planner_calls) = run(program, crate_type, &args);
+        let error = result.expect_err("a build that cannot link must refuse the run");
+        assert_eq!(error.code, "HARD_SANDBOX_UNAVAILABLE", "{crate_type} {extra:?}");
+        assert!(error.message.contains("target-linker"), "{}", error.message);
+        assert_eq!(planner_calls, 0, "{crate_type} {extra:?}");
+    }
+    for (program, args) in [
+        (false, &config[..]),
+        (true, &[config[0], config[1], "--lib"]),
+        (true, &[]),
+    ] {
+        let (result, planner_calls) = run(program, "lib", args);
+        assert!(result.unwrap().accepted, "{program} {args:?}");
+        assert_eq!(planner_calls, 1, "{program} {args:?}");
+    }
+}
+
 /// Turns one setting off while the toolchain probe runs, as an operator could.
 struct RevokingSandbox<'a> {
     config: &'a Path,

@@ -520,8 +520,8 @@ user-service-manager, D-Bus/Secret Service and SSH-agent sockets; network namesp
 do not remove that local-service authority. That opt-in is explicit in the backend name, a
 stderr warning naming the key (shim `stderr`), agentic `status`, the self-test line, and
 the audit `sandbox` field. `/api/status` does not report the backend. Both missing is
-`HARD_SANDBOX_UNAVAILABLE` (exit 3). Compiling Cargo checks must build an empty crate per configuration
-before planning (30 s shared), or likewise refuse. SIGKILL with live grandchildren remains unverified.
+`HARD_SANDBOX_UNAVAILABLE` (exit 3). Each compiling Cargo configuration must first
+build an empty crate (30 s shared), linked where needed, or refuse. SIGKILL with live grandchildren remains unverified.
 Preparation: `docs/CODING_PIPELINE.md#offline-cargo-verification`.
 
 - Locked by: `tests/macos_cargo.rs` (no sandbox capability skip),

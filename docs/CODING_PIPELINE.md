@@ -120,8 +120,8 @@ and runs no build scripts or tests.
 Cargo checks run offline under Seatbelt or bubblewrap with isolated
 HOME/CARGO_HOME, pinned inputs and `--frozen` except fmt. Before planning,
 compiling checks share 30 s to build an empty crate per distinct
-`--target`/`--config` combination. Every iteration rechecks permissions,
-including the first after probing. On `HARD_SANDBOX_UNAVAILABLE` (exit 3),
+`--target`/`--config` combination, linked where `cargo build` links.
+Every iteration rechecks permissions. On `HARD_SANDBOX_UNAVAILABLE` (exit 3),
 check the compiler, linker and `.cargo/config.toml`.
 The opt-in Linux network-namespace fallback does not
 confine the filesystem ([boundary](../INVARIANTS.md#native-macos-cargo-boundary)).
