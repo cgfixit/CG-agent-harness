@@ -808,8 +808,9 @@ class DesktopBoundary(unittest.TestCase):
     def test_a_cloud_model_answers_without_logging_the_key(self):
         """A test-support binary sends one cloud chat to a loopback fixture.
 
-        The packaged app has no fixture switch, so ordinary CI skips this.
-        The Mac job sets CGAH_E2E_CLOUD=1 and points at the test-support build.
+        Release and plain debug builds have no fixture switch, so runs against
+        them skip this. ci.yml's browser-guards job (Linux) and macbook-e2e.yml
+        set CGAH_E2E_CLOUD=1 and point at the test-support build.
         """
         if os.environ.get('CGAH_E2E_CLOUD') != '1':
             self.skipTest('cloud fixture runs only when CGAH_E2E_CLOUD=1')
