@@ -824,8 +824,13 @@ case "$1" in
       view) echo '{{"name":"repo","description":"fake","defaultBranchRef":{{"name":"main"}},"url":"https://example.invalid/r"}}'; exit 0 ;;
       clone)
         DEST="$4"
-        git clone -q --depth 1 "$BARE" "$DEST"
-        exit $? ;;
+        git clone -q --depth 1 "$BARE" "$DEST" || exit $?
+        if [ -e '{retry_enabled}' ] && [ ! -e "$RETRY_MARKER" ]; then
+          : > "$RETRY_MARKER"
+          echo "HTTP 502 transient fixture after the clone" 1>&2
+          exit 1
+        fi
+        exit 0 ;;
     esac ;;
   pr)
     case "$2" in

@@ -208,6 +208,21 @@ assert_eq!(status, 200, "{first}"); // lint-diff: allow CG011 until 2001-01-01 a
         unapproved = 'assert_eq!(status, 200, "{first}"); // lint-diff: allow CG011 until 2099-01-01'
         self.assertEqual(module.message_leaks([unapproved], 0, bound, today), ["first"])
 
+    def test_a_body_from_a_credentialed_method_is_bound_too(self):
+        # tests/mcp_client.rs: `get_as` is a method that sends the session cookie.
+        source = """impl Portal {
+    async fn get_as(&self, path: &str, cookie: &str) -> (u16, Value) {
+        self.client.get(path).header("cookie", cookie)
+    }
+    async fn plain(&self) -> (u16, Value) { todo!() }
+}
+let (status, mine) = portal.get_as("/api/mcp", &admin).await;
+let (status, nested) = self.server
+    .get_as("/api/mcp", &admin).await;
+let (status, other) = portal.plain().await;
+"""
+        self.assertEqual(module.credentialed_bodies(source), {"mine", "nested"})
+
     def test_reference_needle_names_shared_basenames_by_folder(self):
         tracked = ["a/SKILL.md", "b/SKILL.md", "docs/GUIDE.md"]
         self.assertEqual(module.reference_needle("a/SKILL.md", tracked), "a/")

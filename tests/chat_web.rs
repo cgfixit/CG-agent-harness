@@ -3839,6 +3839,78 @@ async fn non_length_goal_digest_failure_counts_reported_usage() {
     fixture.abort();
 }
 
+/// A revision run sends its digest without a retry, so a leaked one ends the
+/// turn. The tokens it used still belong in the run's total and the ledger.
+#[tokio::test]
+async fn a_leaked_revision_digest_counts_its_usage_once() {
+    let router = common::ollama_router()
+        .route(
+            "/docs/item",
+            get(|| async { ([("content-type", "text/plain")], "Relevant source passage.") }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                if body["response_format"]["type"] == "json_object" {
+                    return Json(common::ok_reply("Thinking process: list the claims first.", 100, 40));
+                }
+                Json(tool_call_reply(
+                    "web_fetch",
+                    &json!({"url":"http://docs.example/docs/item","query":"source"}).to_string(), // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+                    "read",
+                ))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let fixture = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let s = common::spawn_server(
+        &format!("http://{address}/v1"), // DevSkim: ignore DS137138 because this synthetic model binds only to loopback.
+        common::ServerOptions {
+            web_resolve: Some(("docs.example".into(), address)),
+            ..legacy_options()
+                .with("loop.max_failures", "1")
+                .with("web.typed_selection", "true")
+        },
+    )
+    .await;
+    s.post_json("/api/web/allow", json!({"url":"http://docs.example/docs/*"})) // DevSkim: ignore DS137138 because this synthetic host resolves only to the loopback fixture.
+        .await;
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    s.post_json(
+        &format!("/api/sessions/{sid}/goal"),
+        json!({"goal":"Compare the original outlook and the published correction.", "web_mode":"fetch"}),
+    )
+    .await;
+    let (status, started) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":1,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let run = s.loop_run(run_id).await;
+            if run["state"] != "running" {
+                break run.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["stats"]["total_completion_tokens"], 42, "{run}");
+    s.state.audit.flush_async().await;
+    let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
+    let row: Value = serde_json::from_str(ledger.lines().last().unwrap()).unwrap();
+    assert_eq!(row["output_tokens"], 42, "{row}");
+    fixture.abort();
+}
+
 #[tokio::test]
 async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
     for (report_usage, typed_selection, early_done) in [
@@ -3887,7 +3959,9 @@ async fn truncated_goal_digest_retains_both_receipts_and_reported_usage() {
                         if body["response_format"]["type"] == "json_object"
                             && !content.contains("this is the final turn. No web tools are available.")
                         {
-                            let mut reply = common::ok_reply("TRUNCATED_DIGEST", 100, 40);
+                            // Cut off while thinking: still a truncation, not a leak that ends the turn.
+                            let text = if typed_selection { "Thinking process: TRUNCATED_DIGEST" } else { "TRUNCATED_DIGEST" };
+                            let mut reply = common::ok_reply(text, 100, 40);
                             reply["choices"][0]["finish_reason"] = json!("length");
                             if !report_usage {
                                 reply["usage"].as_object_mut().unwrap().remove("completion_tokens");

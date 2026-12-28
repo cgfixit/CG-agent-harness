@@ -106,7 +106,8 @@ ASSERT_MACRO = re.compile(
 INTERPOLATED = re.compile(r"\{(\w+)(?::[^{}]*)?\}")
 POSITIONAL = re.compile(r"\{(?::[^{}]*)?\}")
 RESPONSE_TUPLE = re.compile(
-    r"\blet\s+\(\s*(?:status|status_code|code|st)\s*,\s*(?:mut\s+)?(\w+)\s*\)\s*=\s*(\w+)\s*\("
+    r"\blet\s+\(\s*(?:status|status_code|code|st)\s*,\s*(?:mut\s+)?(\w+)\s*\)\s*=\s*"
+    r"(?:\w+\s*\.\s*)*(\w+)\s*\("
 )
 HELPER_FN = re.compile(r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?fn\s+(\w+)", re.M)
 SECRET_NAMES = frozenset({

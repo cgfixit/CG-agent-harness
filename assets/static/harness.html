@@ -3722,6 +3722,8 @@ function showAgentRecord(rec) {
     } else {
       sys('approval withheld — the diff is unavailable or truncated');
     }
+  } else if (rec.status === 'interrupted' && typeof rec.diff === 'string' && rec.diff) {
+    sys('work left in the clone (an interrupted run cannot be approved)\n' + rec.diff);
   } else if (rec.status === 'pending_decision') {
     sys('diff not loaded — inspect with /agent status ' + rec.run_id + ' before deciding');
   }

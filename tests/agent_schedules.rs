@@ -234,7 +234,8 @@ async fn cron_activation_requires_exact_fresh_single_use_preview_and_retains_fir
 #[tokio::test]
 async fn preview_and_create_refuse_the_shapes_the_run_and_job_routes_refuse() {
     let model = start_mock_model().await;
-    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let opts = ServerOptions::default().with("agentic.gh_timeout_sec", "50");
+    let s = spawn_server(&model.base_url(), opts).await;
     let staged = staged_request(&s).await;
     let routes = ["/api/agent/schedules/preview", "/api/agent/schedules"];
     // The schema refuses a caller-supplied argv nested in the request or beside it.
@@ -267,9 +268,14 @@ async fn preview_and_create_refuse_the_shapes_the_run_and_job_routes_refuse() {
     let mut over_budget = staged.clone();
     over_budget["max_iterations"] = json!(10);
     over_budget["checks"] = json!(["cargo-test", "cargo-clippy", "cargo-fmt", "pytest", "ruff"]);
+    let mut setup_over_budget = staged.clone();
+    setup_over_budget["pr"] = json!(7);
+    setup_over_budget["max_iterations"] = json!(3);
+    setup_over_budget["checks"] = json!(["cargo-test"]);
     for (req, expected_status, expected_code) in [
         (unknown, 400, "UNKNOWN_CHECK_PROFILE"),
         (over_budget, 422, "AGENTIC_BUDGET_EXCEEDED"),
+        (setup_over_budget, 422, "AGENTIC_BUDGET_EXCEEDED"),
     ] {
         for route in routes {
             let (status, resp) = s
@@ -445,4 +451,38 @@ async fn a_scheduled_job_stopped_mid_run_still_audits_its_end() {
     .expect("a stopped scheduled job must leave a failure record next to its start record");
     assert!(audit.contains(&job_id), "{audit}");
     assert!(audit.contains("cancelled"), "{audit}");
+}
+
+/// The job is registered, so it can be cancelled, before its goal stage is
+/// claimed with a session save. A cancel in that window ends the occurrence too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_job_cancelled_while_it_registers_still_audits_its_end() {
+    let model = start_mock_model().await;
+    let dir = tempfile::tempdir().unwrap();
+    let options = ServerOptions {
+        shim_exe: Some(slow_shim(dir.path(), 30)),
+        ..Default::default()
+    };
+    let s = spawn_server(&model.base_url(), options).await;
+    let req = staged_request(&s).await;
+    let (status, created) = s.post_json("/api/agent/schedules", preview_body(&s, req).await).await;
+    assert_eq!(status, 201, "{created}");
+    let t0 = created["created_at"].as_f64().unwrap();
+    let state = s.state.clone();
+    let cancel = std::thread::spawn(move || {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while state.jobs.cancel_owner("local") == 0 {
+            assert!(std::time::Instant::now() < give_up, "no job was registered");
+            std::hint::spin_loop();
+        }
+    });
+    cgagentharness::server::routes::agent::tick_schedules(&s.state, t0 + 60.0).await;
+    cancel.join().unwrap();
+    eventually("the occurrence's end record", || {
+        s.audit_log().contains("agent_schedule_failed")
+    })
+    .await;
+    let audit = s.audit_log();
+    assert_eq!(audit.matches("\"agent_schedule_start\"").count(), 1, "{audit}");
+    assert_eq!(audit.matches("\"agent_schedule_failed\"").count(), 1, "{audit}");
 }

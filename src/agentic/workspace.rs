@@ -154,15 +154,40 @@ pub struct RepoWorkspace<'a> {
 }
 
 impl<'a> RepoWorkspace<'a> {
-    /// Clone `ctx.acfg.repo` into a fresh `<workspace_root>/<tmp>/repo`.
-    pub fn clone(ctx: &'a AgenticCtx) -> Result<Self> {
+    /// Create a fresh `<workspace_root>/<tmp>` and return the `repo` path in it
+    /// for [`Self::clone_into`]. The caller records the path before it clones,
+    /// so a run killed meanwhile leaves a clone that discard can find.
+    pub fn reserve(ctx: &AgenticCtx) -> Result<PathBuf> {
         let root = &ctx.acfg.deepagent.workspace_root;
         std::fs::create_dir_all(root)?;
         let tmp = tempfile::Builder::new()
             .prefix("cgah-repo-clone-")
             .tempdir_in(root)?
             .keep();
-        let dest = tmp.join("repo");
+        Ok(tmp.join("repo"))
+    }
+
+    /// Remove a recorded clone, or the empty directory reserved for a clone
+    /// that never arrived.
+    pub fn remove(ctx: &'a AgenticCtx, dest: &Path) -> Result<()> {
+        if dest.is_dir() {
+            Self::attach(ctx, dest)?.close();
+            return Ok(());
+        }
+        let root = &ctx.acfg.deepagent.workspace_root;
+        if let (Some(tmp), Ok(root)) = (dest.parent(), dunce::canonicalize(root)) {
+            let reserved = dunce::canonicalize(tmp).is_ok_and(|tmp| tmp.parent() == Some(root.as_path()));
+            if reserved {
+                // Never recursive: anything in it did not come from a clone.
+                let _ = std::fs::remove_dir(tmp);
+            }
+        }
+        Ok(())
+    }
+
+    /// Clone `ctx.acfg.repo` into `dest`, a path from [`Self::reserve`]. A
+    /// failed clone removes the reserved directory.
+    pub fn clone_into(ctx: &'a AgenticCtx, dest: &Path) -> Result<Self> {
         let cloned = run_read(
             &ctx.audit,
             &ReadRequest {
@@ -173,25 +198,30 @@ impl<'a> RepoWorkspace<'a> {
                 min_version: ctx.acfg.gh_min_version,
                 timeout_sec: DEFAULT_CLONE_TIMEOUT_SEC,
                 retries: ctx.acfg.gh_retries,
-                dest: Some(&dest),
+                dest: Some(dest),
             },
         );
+        let drop_reserved = || {
+            if let Some(tmp) = dest.parent() {
+                rmtree_best_effort(tmp);
+            }
+        };
         if let Err(e) = cloned {
-            rmtree_best_effort(&tmp);
+            drop_reserved();
             ctx.audit
                 .log(json!({"event": "agentic_repo_workspace_clone_failed", "repo": ctx.acfg.repo}));
             return Err(e);
         }
         if !dest.is_dir() {
-            rmtree_best_effort(&tmp);
+            drop_reserved();
             return Err(
                 HarnessError::agentic("clone produced no repository directory").detail("repo", ctx.acfg.repo.clone())
             );
         }
         ctx.audit.log(json!({"event": "agentic_repo_workspace_cloned", "repo": ctx.acfg.repo, "dest": dest.display().to_string()}));
-        let dir = open_jail_dir(&dest)?;
+        let dir = open_jail_dir(dest)?;
         Ok(Self {
-            dest,
+            dest: dest.to_path_buf(),
             dir,
             audit: &ctx.audit,
             ctx,
@@ -990,9 +1020,9 @@ impl<'a> RepoWorkspace<'a> {
         Ok(out)
     }
 
-    /// Untracked, non-ignored paths: a test probe only. `status` hides ignored
-    /// files that approve would still commit, so review uses [`Self::tracked_files`].
-    #[cfg(any(test, feature = "test-support"))]
+    /// Untracked, non-ignored paths, for an interrupted run whose record names
+    /// no files. `status` hides ignored files that approve would still commit,
+    /// so review of a pending candidate uses [`Self::tracked_files`].
     pub fn untracked_files(&self) -> Result<Vec<String>> {
         let tool = "status";
         let out = self.run_git(

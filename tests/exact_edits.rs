@@ -3,7 +3,7 @@ mod common;
 use cgagentharness::{
     agentic::{
         ctx::AgenticCtx,
-        executor::{ArgvListSandbox, Check},
+        executor::{sandbox::SandboxOutcome, ArgvListSandbox, Check, HardSandbox},
         proposer::ProposerClient,
         real_repo_loop::*,
         workspace::RepoWorkspace,
@@ -11,7 +11,7 @@ use cgagentharness::{
     common::errors::Result,
 };
 use common::*;
-use std::{cell::RefCell, path::Path};
+use std::{cell::RefCell, collections::BTreeMap, path::Path};
 #[cfg(unix)]
 struct ScriptedProposer {
     provider: &'static str,
@@ -238,6 +238,58 @@ fn created_file_context_adds_no_undeclared_or_denied_file() {
     }
 }
 
+/// A created file longer than one read is shown only in part, so the planner
+/// corrects it with an exact edit: a whole-file replacement would drop the text
+/// it was not shown. A local planner may READ the rest. A cloud planner may not,
+/// so for it a line past the excerpt stays out of reach.
+#[test]
+fn a_long_created_file_is_corrected_by_exact_edits_to_what_was_shown() {
+    let created = format!("head = 1\n{}tail = 1\n", "# padding\n".repeat(500));
+    assert!(created.len() > MAX_READ_FILE_CHARS);
+    let create = block("new.txt", created.trim_end());
+    let run = |provider: &'static str, wanted: &str, corrections: [&str; 2]| {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = loop_ctx(dir.path());
+        let clone = clone_into_workspace(&ctx, dir.path());
+        let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+        let grep = format!("grep -q '{wanted}' new.txt");
+        let checks = [Check::new("wanted", vec!["sh".into(), "-c".into(), grep]).unwrap()];
+        let mut p = params(&checks, &[], &[]);
+        p.max_write_budget_bytes = Some(100_000);
+        let model = ScriptedProposer {
+            provider,
+            ..ScriptedProposer::new(&[&create, corrections[0], corrections[1]])
+        };
+        let result = run_real_repo_loop(&ctx, &ws, &model, &p).unwrap();
+        let text = std::fs::read_to_string(clone.join("new.txt")).unwrap();
+        (result, model.prompts.into_inner(), text)
+    };
+
+    let whole = block("new.txt", "head = 2");
+    let edit = exact("new.txt", &created, "head = 1", "head = 2");
+    for provider in ["scripted", "claude"] {
+        let (result, prompts, text) = run(provider, "head = 2", [&whole, &edit]);
+        assert!(prompts[1].contains("--- EXISTING FILE: new.txt ---"), "{provider}");
+        assert!(prompts[1].contains("complete: false"), "{provider}");
+        assert!(!prompts[1].contains("tail = 1"), "{provider}");
+        assert!(result.iterations[1].changed_files.is_empty(), "{provider}");
+        assert!(result.accepted, "{provider}: {:?}", result.iterations[2].decision);
+        assert_eq!(text, created.replace("head = 1", "head = 2"), "{provider}");
+    }
+
+    let read = "=== READ new.txt#L502-L502 ===";
+    let edit = exact("new.txt", &created, "tail = 1", "tail = 2");
+    let (result, prompts, text) = run("scripted", "tail = 2", [read, &edit]);
+    assert!(prompts[2].contains("tail = 1"));
+    assert!(result.accepted, "{:?}", result.iterations[2].decision);
+    assert_eq!(text, created.replace("tail = 1", "tail = 2"));
+
+    let (result, prompts, text) = run("claude", "tail = 2", [read, &edit]);
+    assert!(!prompts[2].contains("tail = 1"));
+    assert!(!result.accepted);
+    assert_eq!(text, created);
+}
+
 #[test]
 fn bounded_multifile_edits_preserve_unrelated_data_and_refuse_landed_protected_paths() {
     let dir = tempfile::tempdir().unwrap();
@@ -336,6 +388,224 @@ fn proposal_refuses_symlink_destination_to_unprotected_file() {
     assert_eq!(std::fs::read_to_string(clone.join("loose.txt")).unwrap(), "loose\n");
 }
 
+/// Lock the clone's crate and prepare it as the operator does before a run.
+fn prepare_cargo(clone: &Path, home: &Path) {
+    let out = std::process::Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(clone)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let out = std::process::Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/prepare-cargo.py"))
+        .arg(clone)
+        .arg(home)
+        .env("CARGO_NET_OFFLINE", "true")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// The probe runs before the first planner call and only for a check that
+/// compiles: a compiler that cannot start is the host's fault, so no planner
+/// turn is spent on it. A formatting check needs no compiler and still runs.
+#[test]
+fn a_compiler_that_cannot_run_in_the_sandbox_refuses_before_the_planner() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = loop_ctx(dir.path());
+    let clone = clone_into_workspace(&ctx, dir.path());
+    std::fs::create_dir_all(clone.join("src")).unwrap();
+    std::fs::write(clone.join("src/lib.rs"), "pub fn value() -> u8 {\n    1\n}\n").unwrap();
+    std::fs::write(
+        clone.join("Cargo.toml"),
+        "[package]\nname='probe-target'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    prepare_cargo(&clone, dir.path());
+    let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+    let run = |commands: &[&[&str]]| {
+        let checks: Vec<_> = commands
+            .iter()
+            .enumerate()
+            .map(|(n, argv)| Check::new(&format!("check-{n}"), argv.iter().map(|a| a.to_string()).collect()).unwrap())
+            .collect();
+        let mut p = params(&checks, &[], &[]);
+        p.max_iterations = 1;
+        let model = ScriptedProposer::new(&[&block("note.txt", "hello")]);
+        let result = run_real_repo_loop(&ctx, &ws, &model, &p);
+        let _ = std::fs::remove_file(clone.join("note.txt"));
+        (result, model.prompts.into_inner().len())
+    };
+    let test: &[&str] = &["cargo", "test", "--quiet"];
+    let check: &[&str] = &["cargo", "check"];
+    let other: &[&str] = &["cargo", "check", "--config=build.jobs=1"];
+    for commands in [&[test][..], &[check], &[test, other]] {
+        let (result, planner_calls) = run(commands);
+        assert!(result.unwrap().accepted, "{commands:?}");
+        assert_eq!(planner_calls, 1, "{commands:?}");
+    }
+    let refused = |commands: &[&[&str]]| {
+        let (result, planner_calls) = run(commands);
+        let error = result.expect_err("an unusable compiler must refuse the run");
+        assert_eq!(error.code, "HARD_SANDBOX_UNAVAILABLE", "{commands:?}");
+        assert_eq!(cgagentharness::agentic::cli::exit_code_for(&error), 3, "{commands:?}");
+        assert!(error.message.contains("compiler-wrapper"), "{}", error.message);
+        assert_eq!(planner_calls, 0, "{commands:?}");
+    };
+    // A working test proves nothing about another check's compiler.
+    for sub in ["test", "check"] {
+        let bad = [
+            "cargo",
+            sub,
+            "--config",
+            "build.rustc-wrapper='/nonexistent/compiler-wrapper'",
+        ];
+        refused(&[test, &bad]);
+        refused(&[&bad, test]);
+    }
+
+    std::fs::create_dir(clone.join(".cargo")).unwrap();
+    std::fs::write(
+        clone.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = '/nonexistent/compiler-wrapper'\n",
+    )
+    .unwrap();
+    refused(&[test]);
+    refused(&[check]);
+    let (result, planner_calls) = run(&[&["cargo", "fmt", "--check"]]);
+    assert!(result.unwrap().accepted);
+    assert_eq!(planner_calls, 1);
+}
+
+/// `cargo build` links for its target only where it builds a program or dynamic
+/// library. The target's linker is broken here and the host's, which links the
+/// build script, is not: a check that needs it refuses before the planner, and
+/// one that does not still runs.
+#[test]
+fn a_cargo_build_is_refused_for_its_target_linker_only_where_it_links() {
+    let version = std::process::Command::new("rustc").arg("-vV").output().unwrap().stdout;
+    let version = String::from_utf8(version).unwrap();
+    let host = version.lines().find_map(|line| line.strip_prefix("host: ")).unwrap();
+    let broken = format!("target.{host}.rustflags=['-Clinker=/nonexistent/target-linker']");
+    let run = |program: bool, crate_type: &str, args: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = loop_ctx(dir.path());
+        let clone = clone_into_workspace(&ctx, dir.path());
+        std::fs::create_dir_all(clone.join("src")).unwrap();
+        std::fs::write(clone.join("src/lib.rs"), "").unwrap();
+        if program {
+            std::fs::write(clone.join("src/main.rs"), "fn main() {}\n").unwrap();
+        }
+        let manifest = "[package]\nname='probe-target'\nversion='0.1.0'\nedition='2021'\n[lib]\ncrate-type=";
+        std::fs::write(clone.join("Cargo.toml"), format!("{manifest}['{crate_type}']\n")).unwrap();
+        prepare_cargo(&clone, dir.path());
+        let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+        let argv = [&["cargo", "build", "--target", host][..], args].concat();
+        let checks = [Check::new("build", argv.iter().map(|a| a.to_string()).collect()).unwrap()];
+        let mut p = params(&checks, &[], &[]);
+        p.max_iterations = 1;
+        // The probe asks Cargo through a shell, which Seatbelt has to allow too.
+        if cfg!(target_os = "macos") {
+            p.sandbox = None;
+        }
+        let model = ScriptedProposer::new(&[&block("note.txt", "hello")]);
+        let result = run_real_repo_loop(&ctx, &ws, &model, &p);
+        (result, model.prompts.into_inner().len())
+    };
+    let config = ["--config", broken.as_str()];
+    for (program, crate_type, extra) in [
+        (true, "lib", None),
+        (true, "lib", Some("--bins")),
+        (false, "cdylib", None),
+    ] {
+        let args: Vec<_> = config.into_iter().chain(extra).collect();
+        let (result, planner_calls) = run(program, crate_type, &args);
+        let error = result.expect_err("a build that cannot link must refuse the run");
+        assert_eq!(error.code, "HARD_SANDBOX_UNAVAILABLE", "{crate_type} {extra:?}");
+        assert!(error.message.contains("target-linker"), "{}", error.message);
+        assert_eq!(planner_calls, 0, "{crate_type} {extra:?}");
+    }
+    for (program, args) in [
+        (false, &config[..]),
+        (true, &[config[0], config[1], "--lib"]),
+        (true, &[]),
+    ] {
+        let (result, planner_calls) = run(program, "lib", args);
+        assert!(result.unwrap().accepted, "{program} {args:?}");
+        assert_eq!(planner_calls, 1, "{program} {args:?}");
+    }
+}
+
+/// Turns one setting off while the toolchain probe runs, as an operator could.
+struct RevokingSandbox<'a> {
+    config: &'a Path,
+    on: &'a str,
+    off: &'a str,
+}
+
+impl HardSandbox for RevokingSandbox<'_> {
+    fn run(&self, _: &[String], _: &Path, _: &BTreeMap<String, String>, _: u64) -> SandboxOutcome {
+        let policy = std::fs::read_to_string(self.config).unwrap();
+        let next = policy.replacen(self.on, self.off, 1);
+        assert_ne!(next, policy, "the fixture config has no setting to turn off");
+        std::fs::write(self.config, next).unwrap();
+        SandboxOutcome {
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: false,
+        }
+    }
+    fn name(&self) -> &'static str {
+        "revoking"
+    }
+}
+
+/// The probe can take `TOOLCHAIN_PROBE_SEC`, so authority read before it is
+/// stale: a gate or provider turned off meanwhile gets no first prompt.
+#[test]
+fn authority_revoked_during_the_toolchain_probe_stops_the_first_prompt() {
+    let writes = ("writes_enabled: true", "writes_enabled: false");
+    let claude = (
+        "      claude:\n        enabled: true",
+        "      claude:\n        enabled: false",
+    );
+    for (provider, (on, off), gate) in [
+        ("scripted", writes, "writes_enabled"),
+        ("claude", claude, "cloud_provider"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = loop_ctx(dir.path());
+        let clone = clone_into_workspace(&ctx, dir.path());
+        std::fs::create_dir_all(clone.join("src")).unwrap();
+        std::fs::write(clone.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            clone.join("Cargo.toml"),
+            "[package]\nname='probe-target'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        prepare_cargo(&clone, dir.path());
+        let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
+        let checks = [Check::new("check", vec!["cargo".into(), "check".into()]).unwrap()];
+        let sandbox = RevokingSandbox {
+            config: &ctx.config_path,
+            on,
+            off,
+        };
+        let mut p = params(&checks, &[], &[]);
+        p.sandbox = Some(&sandbox);
+        let model = ScriptedProposer {
+            provider,
+            ..ScriptedProposer::new(&[&block("note.txt", "hello")])
+        };
+        let result = run_real_repo_loop(&ctx, &ws, &model, &p);
+        assert_eq!(model.prompts.borrow().len(), 0, "{gate}: prompted on stale authority");
+        let error = result.expect_err("revoked authority must refuse the run");
+        assert_eq!(cgagentharness::agentic::cli::exit_code_for(&error), 4, "{gate}");
+        assert_eq!(error.details["failed_gate"], gate);
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn large_file_window_edit_gets_real_cargo_failure_feedback_then_corrects() {
@@ -354,20 +624,7 @@ fn large_file_window_edit_gets_real_cargo_failure_feedback_then_corrects() {
         "[package]\nname='large-edit'\nversion='0.1.0'\nedition='2021'\n",
     )
     .unwrap();
-    let out = std::process::Command::new("cargo")
-        .args(["generate-lockfile", "--offline"])
-        .current_dir(&clone)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let out = std::process::Command::new("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/prepare-cargo.py"))
-        .arg(&clone)
-        .arg(dir.path())
-        .env("CARGO_NET_OFFLINE", "true")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    prepare_cargo(&clone, dir.path());
     let ws = RepoWorkspace::attach(&ctx, &clone).unwrap();
     let reads = ["src/lib.rs#L599-L603".into()];
     let checks =
