@@ -1650,132 +1650,11 @@ impl StructuredMemoryStore {
 
     pub fn create_proposal(&self, owner: &str, draft: ProposalDraft<'_>) -> Result<Proposal> {
         Self::require_owner(owner)?;
-        if !valid_action(draft.action) {
-            return Err(HarnessError::new(
-                "STRUCTURED_MEMORY_ACTION",
-                "proposal action must be add, update, or deactivate",
-            ));
-        }
-        let content = match draft.content {
-            Some(text) if draft.action != "deactivate" => {
-                Some(self.clean_text(text, self.limits.max_fact_chars, false)?)
-            }
-            Some(_) => None,
-            None if draft.action == "add" || draft.action == "update" => {
-                return Err(HarnessError::new(
-                    "STRUCTURED_MEMORY_CONTENT",
-                    "add and update proposals require content",
-                ))
-            }
-            None => None,
-        };
-        let category = match draft.category {
-            Some(text) => Some(self.clean_text(text, self.limits.max_category_chars, true)?),
-            None => None,
-        };
-        if matches!(draft.action, "update" | "deactivate") {
-            let target = draft.target_fact_id.unwrap_or("");
-            if !valid_public_id(target) || draft.expected_revision.unwrap_or(0) < 1 {
-                return Err(HarnessError::new(
-                    "STRUCTURED_MEMORY_PROPOSAL",
-                    "update and deactivate proposals must bind a fact id and revision",
-                ));
-            }
-            let digest = draft.expected_digest.unwrap_or("");
-            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(HarnessError::new(
-                    "STRUCTURED_MEMORY_PROPOSAL",
-                    "update and deactivate proposals must bind the expected content digest",
-                ));
-            }
-            let _ = self.get_fact(owner, target)?;
-        }
-        let mut sources = Vec::new();
-        for id in draft.source_episode_ids {
-            if !valid_public_id(id) {
-                return Err(HarnessError::new(
-                    "STRUCTURED_MEMORY_PROPOSAL",
-                    "source episode ids must be opaque 32-hex identifiers",
-                ));
-            }
-            sources.push(id.clone());
-        }
-        sources.sort();
-        sources.dedup();
-        let revision = proposal_revision(
-            draft.action,
-            content.as_deref(),
-            category.as_deref(),
-            draft.target_fact_id,
-            draft.expected_revision,
-            draft.expected_digest,
-        );
         let mut conn = self.lock();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
-        let pending: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM proposals WHERE owner_id=?1 AND status='pending'",
-                params![owner],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        if pending >= self.limits.max_proposals_per_owner as i64 {
-            return Err(HarnessError::new(
-                "STRUCTURED_MEMORY_CAP",
-                format!(
-                    "at most {} pending proposals per owner",
-                    self.limits.max_proposals_per_owner
-                ),
-            )
-            .detail("max_proposals", self.limits.max_proposals_per_owner as u64));
-        }
-        let id = crate::common::random_hex(16);
-        let now = crate::common::now_ts();
-        tx.execute(
-            "INSERT INTO proposals(public_id,owner_id,action,content,category,target_fact_id,expected_revision,expected_digest,proposal_revision,status,created_ts)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending',?10)",
-            params![
-                id,
-                owner,
-                draft.action,
-                content,
-                category,
-                draft.target_fact_id,
-                draft.expected_revision,
-                draft.expected_digest,
-                revision,
-                now
-            ],
-        )
-        .map_err(sql)?;
-        let loaded = tx
-            .query_row(
-                "SELECT public_id,owner_id,action,content,category,target_fact_id,expected_revision,expected_digest,proposal_revision,status,created_ts,decided_ts
-                 FROM proposals WHERE public_id=?1",
-                params![id],
-                Self::map_proposal,
-            )
-            .map_err(sql)?;
-        for episode_id in &sources {
-            let exists: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM episodes WHERE owner_id=?1 AND public_id=?2",
-                    params![owner, episode_id],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
-            if exists == 0 {
-                return Err(HarnessError::new("STRUCTURED_MEMORY_NOT_FOUND", "unknown episode"));
-            }
-            tx.execute(
-                "INSERT INTO proposal_episode_refs(owner_id,proposal_id,episode_id) VALUES(?1,?2,?3)",
-                params![owner, id, episode_id],
-            )
-            .map_err(sql)?;
-        }
-        let proposal = Self::attach_refs(&tx, owner, loaded)?;
+        let proposal = self.insert_proposal_in_tx(&tx, owner, &draft)?;
         tx.commit().map_err(sql)?;
         Ok(proposal)
     }
@@ -3032,23 +2911,7 @@ impl StructuredMemoryStore {
         if current.state != "running" {
             return Ok(current);
         }
-        let pending: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM proposals WHERE owner_id=?1 AND status='pending'",
-                params![owner],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        if pending + drafts.len() as i64 > self.limits.max_proposals_per_owner as i64 {
-            return Err(HarnessError::new(
-                "STRUCTURED_MEMORY_CAP",
-                format!(
-                    "at most {} pending proposals per owner",
-                    self.limits.max_proposals_per_owner
-                ),
-            )
-            .detail("max_proposals", self.limits.max_proposals_per_owner as u64));
-        }
+        self.require_proposal_room(&tx, owner, drafts.len())?;
         let mut proposal_ids = Vec::new();
         for draft in drafts {
             let proposal = self.insert_proposal_in_tx(&tx, owner, draft)?;
@@ -3175,6 +3038,28 @@ impl StructuredMemoryStore {
         Ok(())
     }
 
+    /// Refuses `adding` more pending proposals when they would pass the owner's cap.
+    fn require_proposal_room(&self, tx: &rusqlite::Transaction<'_>, owner: &str, adding: usize) -> Result<()> {
+        let pending: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM proposals WHERE owner_id=?1 AND status='pending'",
+                params![owner],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        if pending + adding as i64 > self.limits.max_proposals_per_owner as i64 {
+            return Err(HarnessError::new(
+                "STRUCTURED_MEMORY_CAP",
+                format!(
+                    "at most {} pending proposals per owner",
+                    self.limits.max_proposals_per_owner
+                ),
+            )
+            .detail("max_proposals", self.limits.max_proposals_per_owner as u64));
+        }
+        Ok(())
+    }
+
     fn insert_proposal_in_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -3250,6 +3135,7 @@ impl StructuredMemoryStore {
             draft.expected_revision,
             draft.expected_digest,
         );
+        self.require_proposal_room(tx, owner, 1)?;
         let id = crate::common::random_hex(16);
         let now = crate::common::now_ts();
         tx.execute(

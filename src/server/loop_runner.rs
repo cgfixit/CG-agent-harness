@@ -837,7 +837,7 @@ async fn run_turns(
     let mut busy_retries: u32 = 0;
     // When the current run of consecutive failures began (#1225 outage grace).
     let mut failure_streak_started: Option<tokio::time::Instant> = None;
-    loop {
+    let (run, final_state, reason) = loop {
         let (mut run, user, synthesis, revision_started) = {
             let runs = state.loops.runs.lock().unwrap_or_else(|p| p.into_inner());
             let Some(entry) = runs.get(&run_id) else { return };
@@ -849,25 +849,14 @@ async fn run_turns(
             )
         };
         if cancel.is_cancelled() {
-            finish(
-                &state,
-                &run_id,
-                run,
-                LoopRunState::Stopped,
-                "stopped by operator".into(),
-                &events,
-                &dir,
-            )
-            .await;
-            return;
+            break (run, LoopRunState::Stopped, "stopped by operator".into());
         }
         if run.config.max_turns > 0 && run.stats.turns_completed >= run.config.max_turns {
             let reason = match synthesis {
                 Some(limit) => format!("{limit}; loop turn limit reached before synthesis"),
                 None => format!("loop budget exhausted ({} turn(s))", run.stats.turns_completed),
             };
-            finish(&state, &run_id, run, LoopRunState::Done, reason, &events, &dir).await;
-            return;
+            break (run, LoopRunState::Done, reason);
         }
         if run.config.max_total_completion_tokens > 0
             && run.stats.total_completion_tokens >= run.config.max_total_completion_tokens
@@ -879,31 +868,19 @@ async fn run_turns(
             if let Some(limit) = synthesis {
                 reason = format!("{limit}; {reason} before synthesis");
             }
-            finish(&state, &run_id, run, LoopRunState::Done, reason, &events, &dir).await;
-            return;
+            break (run, LoopRunState::Done, reason);
         }
         match wait_for_model(&state, &cancel, MODEL_BUSY_WAIT, &run_id).await {
             Ok(()) => {}
             Err(BusyWait::Stopped) => {
-                finish(
-                    &state,
-                    &run_id,
-                    run,
-                    LoopRunState::Stopped,
-                    "stopped by operator".into(),
-                    &events,
-                    &dir,
-                )
-                .await;
-                return;
+                break (run, LoopRunState::Stopped, "stopped by operator".into());
             }
             Err(BusyWait::TimedOut) => {
                 let reason = format!(
                     "loop aborted — the local model stayed busy for {} minutes",
                     MODEL_BUSY_WAIT.as_secs() / 60
                 );
-                finish(&state, &run_id, run, LoopRunState::Failed, reason, &events, &dir).await;
-                return;
+                break (run, LoopRunState::Failed, reason);
             }
         }
         // After the wait, never before it: the wait can last as long as a
@@ -922,17 +899,7 @@ async fn run_turns(
         let (user, sign_ins) = match checked {
             Ok(checked) => checked,
             Err(reason) => {
-                finish(
-                    &state,
-                    &run_id,
-                    run,
-                    LoopRunState::Failed,
-                    format!("loop aborted — {reason}"),
-                    &events,
-                    &dir,
-                )
-                .await;
-                return;
+                break (run, LoopRunState::Failed, format!("loop aborted — {reason}"));
             }
         };
         // The turn this pass runs: a failed or busy-retried turn is attempted
@@ -1148,17 +1115,16 @@ async fn run_turns(
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {
-                        finish(&state, &run_id, run, LoopRunState::Stopped, "stopped by operator".into(), &events, &dir).await;
-                        return;
+                        break (run, LoopRunState::Stopped, "stopped by operator".into());
                     }
                     _ = tokio::time::sleep(pause) => {}
                 }
             }
             continue;
         };
-        finish(&state, &run_id, run, final_state, reason, &events, &dir).await;
-        return;
-    }
+        break (run, final_state, reason);
+    };
+    finish(&state, &run_id, run, final_state, reason, &events, &dir).await;
 }
 
 async fn finish(
