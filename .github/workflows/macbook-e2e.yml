@@ -13,7 +13,13 @@
 #           taking the job is the proof that it is online; with the runner off
 #           the run queues until it starts (GitHub fails it after 24 hours),
 #           so cancel it by hand.
-#   verify  Packages the arm64 app and runs the fixture contracts (no inference).
+#   verify  Packages the arm64 app and checks its hash, bundle and commit, then
+#           runs the fixture contracts (scripted model replies, no inference).
+#           Untick `fixtures` to skip only those contracts; the run title then
+#           says so. Hosted CI repeats most of them, with two gaps that a
+#           skipped run leaves open: macOS Chrome (hosted browser checks use
+#           Linux Chrome, and #1247's frame re-navigation and late-write cases
+#           depend on it) and the cloud chat fixture, which runs only here.
 #   live    Installs that app and drives it against the Mac's real Ollama,
 #           Chrome and the public web (scripts/e2e-live-mac.py): first-run
 #           password replacement, model select and auto_tune, memory save and
@@ -54,10 +60,15 @@
 #        Stops anything lingering between jobs, but not the first bad job
 
 name: E2E - MacBook Pro
+run-name: ${{ inputs.fixtures && 'E2E - MacBook Pro' || 'E2E - MacBook Pro (fixtures skipped)' }}
 
 on:
   workflow_dispatch:
     inputs:
+      fixtures:
+        description: Run the fixture contracts (scripted replies, macOS Chrome guards)
+        type: boolean
+        default: true
       live:
         description: Also run the live job (real model, web and Chrome)
         type: boolean
@@ -235,25 +246,41 @@ jobs:
       - name: Package and verify the arm64 app
         run: scripts/package-desktop.sh
 
-      - name: Exercise HTTPS login, guarded requests and chat across restart
+      # Never conditional: the live job installs this archive.
+      - name: Verify the packaged archive, bundle and commit
+        id: package
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS)
           scratch=$(mktemp -d "$RUNNER_TEMP/macbook-e2e.XXXXXX")
-          trap 'rm -rf "$scratch"' EXIT
+          echo "scratch=$scratch" >> "$GITHUB_OUTPUT"
           ditto -x -k dist/CG-Agent-Harness-macos-arm64.zip "$scratch"
           app="$scratch/CG Agent Harness.app"
           scripts/verify-desktop-bundle.sh "$app" arm64
           test "$(cat "$app/Contents/Resources/COMMIT")" = "$GITHUB_SHA"
-          CGAH_TEST_BINARY="$app/Contents/MacOS/cgagentharness" python3 scripts/test-desktop-backend.py -v \
+
+      - name: Exercise HTTPS login, guarded requests and chat across restart
+        if: inputs.fixtures
+        env:
+          SCRATCH: ${{ steps.package.outputs.scratch }}
+        run: |
+          CGAH_TEST_BINARY="$SCRATCH/CG Agent Harness.app/Contents/MacOS/cgagentharness" python3 scripts/test-desktop-backend.py -v \
             DesktopBoundary.test_fresh_home_requires_https_login_and_password_replacement \
             DesktopBoundary.test_chat_goal_memory_and_model_survive_authenticated_backend_restart \
             DesktopBoundary.test_goal_loop_and_web_allowlist_on_a_local_model \
             DesktopBoundary.test_completion_memory_uses_selected_model_and_requires_review
 
+      - name: Remove the unpacked app
+        if: always() && steps.package.outputs.scratch != ''
+        env:
+          SCRATCH: ${{ steps.package.outputs.scratch }}
+        run: rm -rf "$SCRATCH"
+
       - name: Build the test-support binary
+        if: inputs.fixtures
         run: cargo build --locked --features test-support --bin cgagentharness
 
       - name: Cloud chat answers on a loopback fixture
+        if: inputs.fixtures
         env:
           CGAH_E2E_CLOUD: "1"
           CGAH_TEST_BINARY: target/debug/cgagentharness
@@ -262,6 +289,7 @@ jobs:
         run: python3 scripts/test-desktop-backend.py -v DesktopBoundary.test_a_cloud_model_answers_without_logging_the_key
 
       - name: Prepare the sidecar (Playwright only; Chrome is the Mac's own)
+        if: inputs.fixtures
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm ci --prefix browser --ignore-scripts --no-audit --no-fund
@@ -272,6 +300,7 @@ jobs:
       # may have no GUI session. Its identity step already refused root, so
       # Chrome's sandbox stays on.
       - name: Sidecar guards and fixtures in macOS Chrome
+        if: inputs.fixtures
         env:
           GROK_API_KEY: ""
           ANTHROPIC_API_KEY: ""
@@ -296,6 +325,7 @@ jobs:
           done
 
       - name: Drive the console in Chrome with the loopback model fixture
+        if: inputs.fixtures
         run: node scripts/browse-console-acceptance.mjs target/debug/cgagentharness
 
       - name: Hand the verified app to the live job
