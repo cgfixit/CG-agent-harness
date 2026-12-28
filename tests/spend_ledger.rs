@@ -277,6 +277,31 @@ async fn rejected_local_replies_record_usage_once_without_saving_an_exchange() {
     }
 }
 
+/// Both replies were metered, so the refused turn records both outputs. The
+/// prompt count is the first request's, as it is when the retry succeeds.
+#[tokio::test]
+async fn a_twice_leaked_local_reply_records_both_metered_outputs() {
+    let model = start_mock_model().await;
+    for web in [false, true] {
+        let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+        assert_eq!(s.post_json("/api/web", json!({"enabled":web})).await.0, 200);
+        model.set_reply(ok_reply("Thinking process: PRIVATE_REASONING", 14, 6));
+        let before = model.requests.lock().unwrap().len();
+        let (status, reply) = s.post_json("/api/chat", json!({"message":"PRIVATE_PROMPT"})).await;
+        assert_eq!(status, 502, "{reply}");
+        assert_eq!(reply["detail"]["details"]["think_leak"], true);
+        assert_eq!(model.requests.lock().unwrap().len(), before + 2);
+        s.state.audit.flush_async().await;
+        let text = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).expect("the row is on disk");
+        assert_eq!(text.lines().count(), 1, "one row per refused turn");
+        let row: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(row["outcome"], "failed_after_billing");
+        assert_eq!(row["input_tokens"], 14);
+        assert_eq!(row["output_tokens"], 12);
+        assert!(!text.contains("PRIVATE_"), "ledger contains private content");
+    }
+}
+
 #[tokio::test]
 async fn local_upstream_http_error_does_not_invent_spend() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.

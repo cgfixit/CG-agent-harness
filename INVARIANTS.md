@@ -942,18 +942,18 @@ waited for (`logging.audit_lease_wait_ms`) outside the append mutex. Rows store 
 rate table (output includes reasoning, once); incomplete usage and unknown models stay unpriced; local rows are
 always `local_unpriced`. `usage_reported` is true only when both input and
 output counts parsed as JSON numbers. HTTP 2xx with an interrupted (or cancelled),
-oversized or malformed body, empty text, or a cloud reply the provider did not report as
+oversized or malformed body, empty text, leaked thinking, or a cloud reply the provider did not report as
 finished (Claude `stop_reason` other than `end_turn`, Grok `status` other than `completed`), still appends
 `outcome: failed_after_billing` then errors the chat; the text is never shown or
-saved. `TokenTally` and local prompt/compaction token estimates are context
+saved. A failed turn's row sums its calls. `TokenTally` and local prompt/compaction token estimates are context
 budgets, not USD.
 `priced_as_of()` is the oldest `RATE_VERIFIED` date; a table older than 30 days
-warns once per process and does not fail the chat. Guarded
+warns once per process without failing the chat. Guarded
 `GET /api/spend/summary` rolls up the same file by provider/model/UTC-day with
-the same CSRF/authz class as a loaded session. Ollama pull, keep_alive warmup,
-and MCP broker dispatch are excluded from the ledger: they are not billed
-inference. If a later MCP tool bills a cloud model, it must record
-`source: "agentic"` through this same file.
+the same CSRF/authz class as a loaded session. Ollama pull, keep_alive warmup
+and MCP broker dispatch bill no inference and are excluded.
+If a later MCP tool bills a cloud model, it must record
+`source: "agentic"` here.
 
 - Locked by: `src/llm/spend.rs`,
   `src/llm/cloud_chat.rs`,

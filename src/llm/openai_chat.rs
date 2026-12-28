@@ -230,16 +230,24 @@ fn response_think_leak(parsed: &Value) -> bool {
         .is_some_and(|content| residual_think_leak(strip_leading_reasoning(content)))
 }
 
-/// A metered tool request cannot retry a leaking reply or expose its tool calls.
+/// `failure` with the usage of the leaked reply it withholds, so the caller can
+/// record what the model server metered.
+pub(crate) fn with_leak_usage(failure: HarnessError, metered: &Value) -> HarnessError {
+    let input = metered["usage"]["prompt_tokens"].as_u64();
+    let output = metered["usage"]["completion_tokens"].as_u64();
+    failure
+        .detail("think_leak", true)
+        .detail("prompt_tokens", json!(input))
+        .detail("completion_tokens", json!(output))
+        .detail("usage_reported", input.is_some() && output.is_some())
+}
+
+/// A metered request that cannot be retried refuses a leaking reply and never
+/// exposes its tool calls.
 pub(crate) fn check_tool_reply(parsed: Value) -> Result<Value> {
     if response_think_leak(&parsed) {
-        let input = parsed["usage"]["prompt_tokens"].as_u64();
-        let output = parsed["usage"]["completion_tokens"].as_u64();
-        return Err(llm_err("tool reply looked like leaked thinking and was withheld")
-            .detail("think_leak", true)
-            .detail("prompt_tokens", json!(input))
-            .detail("completion_tokens", json!(output))
-            .detail("usage_reported", input.is_some() && output.is_some()));
+        let refusal = llm_err("tool reply looked like leaked thinking and was withheld");
+        return Err(with_leak_usage(refusal, &parsed));
     }
     Ok(parsed)
 }
@@ -595,14 +603,19 @@ impl ChatClient {
         if !response_think_leak(&first) {
             return Ok(first);
         }
-        let second = self.send_payload(payload, output, deadline).await?;
-        if response_think_leak(&second) {
-            return Err(
-                llm_err("model reply still looked like leaked thinking after one retry; it was not saved")
-                    .detail("think_leak", true),
-            );
+        // A withheld reply was still metered: its usage goes with the refusal.
+        let second = match self.send_payload(payload, output, deadline).await {
+            Ok(second) => second,
+            // The retry's own usage is unknown, so the pair is incomplete.
+            Err(failure) => return Err(with_leak_usage(failure, &first).detail("usage_reported", false)),
+        };
+        let leaked = response_think_leak(&second);
+        let merged = merge_usage(second, &first);
+        if leaked {
+            let refusal = llm_err("model reply still looked like leaked thinking after one retry; it was not saved");
+            return Err(with_leak_usage(refusal, &merged));
         }
-        Ok(merge_usage(second, &first))
+        Ok(merged)
     }
 
     /// Standard OpenAI tool protocol; the server validates and executes the

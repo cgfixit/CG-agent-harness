@@ -107,14 +107,15 @@ clone_ok() {
   case "$h/" in "$root"/*) return 1 ;; esac
   [ "$(printf '%s' "$root" | tr -cd / | wc -c | tr -d ' ')" -ge 3 ]
 }
-# Local work a deleted clone would lose: uncommitted changes, or commits on no
-# remote (branches and a detached HEAD). A state Git cannot report counts as unsaved.
+# Local work a deleted clone would lose: uncommitted changes, a stash, or commits
+# on no remote (branches and a detached HEAD). A state Git cannot report counts as unsaved.
 clone_unsaved() {
   local out
   [ -e "$root/.git" ] || return 1
   have git || return 0
   out=$(git -C "$root" status --porcelain 2>/dev/null) || return 0
   [ -n "$out" ] && return 0
+  git -C "$root" rev-parse -q --verify refs/stash >/dev/null 2>&1 && return 0
   out=$(git -C "$root" log --branches HEAD --not --remotes --oneline 2>/dev/null) || return 0
   [ -n "$out" ]
 }
@@ -133,7 +134,7 @@ fi
 [ "$rustup_rm" = 0 ] || toolchain_rm=0
 if [ "$keep_clone" = 0 ] && ! clone_ok; then warn "$root does not look like a CG-agent-harness clone; keeping it"; keep_clone=1; fi
 if [ "$keep_clone" = 0 ] && clone_unsaved; then
-  warn "$root has uncommitted changes, commits no remote has, or a Git state that could not be read"
+  warn "$root has uncommitted changes, a stash, commits no remote has, or a Git state that could not be read"
   if [ "$interactive" = 0 ] || ! yes_no 'Delete it anyway, losing that work?' n; then say 'keeping the clone'; keep_clone=1; fi
 fi
 

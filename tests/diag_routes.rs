@@ -1230,6 +1230,56 @@ async fn auditor_turn_reads_logs_through_bounded_tools() {
     );
 }
 
+/// A turn that read a log and then failed is one row with the usage of every
+/// reply the model server metered, not only the last one's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_log_turn_records_the_usage_of_every_round() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("auth.enabled", "true")
+            .with("diagnostics.logs_enabled", "true")
+            .with("diagnostics.model_tool", "true"),
+    )
+    .await;
+    let portal = account(&s, "ops-portal", "auditor").await;
+    let leaked = ok_reply("Thinking process: PRIVATE_REASONING", 20, 5);
+    let mut truncated = ok_reply("cut off", 20, 5);
+    truncated["choices"][0]["finish_reason"] = json!("length");
+    for (index, (rest, output)) in [
+        (vec![leaked.clone(), leaked.clone()], 12),
+        (vec![leaked, json!({"__status": 500})], 7),
+        (vec![truncated], 7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut replies = vec![
+            json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":"call_list_1","type":"function","function":{"name":"logs_list","arguments":"{}"}}]}}],
+            "usage":{"prompt_tokens":10,"completion_tokens":2}}),
+        ];
+        replies.extend(rest);
+        model.set_reply(json!(replies));
+        let message = Some(json!({"message": "what logs can you see?"}));
+        let (status, _) = json_call(&s, &portal, Method::POST, "/api/chat", message).await;
+        assert!(status >= 500, "case {index}: {status}");
+        s.state.audit.flush_async().await;
+        let text = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).expect("a failed turn leaves its row");
+        assert!(
+            !text.contains("PRIVATE_REASONING"),
+            "case {index}: the ledger holds private text"
+        );
+        let rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.len(), index + 1, "case {index}: one row per failed turn");
+        assert_eq!(rows[index]["outcome"], "failed_after_billing");
+        assert_eq!(rows[index]["input_tokens"], 30, "case {index}: {}", rows[index]);
+        assert_eq!(rows[index]["output_tokens"], output, "case {index}: {}", rows[index]);
+    }
+}
+
 #[tokio::test]
 async fn accounts_off_never_offers_log_tools() {
     // `/diag` refuses without accounts (DIAG_REFUSED), so its chat tools must
