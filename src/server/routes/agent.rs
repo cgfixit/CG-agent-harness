@@ -220,6 +220,24 @@ fn resolve_run_shape(state: &AppState, req: &AgentRunRequest) -> ApiResult<(Vec<
     let checks = resolve_check_profiles(&requested).map_err(|e| {
         ApiError::bad_request("UNKNOWN_CHECK_PROFILE", e.message).details(json!({"requested": requested}))
     })?;
+    let setup = crate::common::run_budget::RunSetup {
+        pr: req.pr.is_some(),
+        issue: req.issue.is_some(),
+        cloud: req.provider.is_some(),
+        compiles: checks.iter().any(|c| c["argv"][0] == "cargo" && c["argv"][1] != "fmt"),
+    };
+    if let Err(e) = setup.check(
+        &state.cfg,
+        shim::run_iterations(req.max_iterations),
+        shim::REAL_REPO_RUN_OVERHEAD_SEC,
+    ) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "AGENTIC_BUDGET_EXCEEDED",
+            e.to_string(),
+        )
+        .details(json!({"estimated_sec": e.required, "cap_sec": e.cap})));
+    }
     // A cloud planner uses the configured `planner_timeout_sec` as its HTTP
     // bound, so a speed-derived local timeout would mis-size its budget.
     let tuned_planner = if req.provider.is_some() {
@@ -296,14 +314,18 @@ fn prepare_run_inner(state: &AppState, req: &AgentRunRequest, owner: &str, recur
     };
     // A cloud planner never calls the local model, so chat stays free.
     let _chat_gate = if req.provider.is_none() && agent_run_shares_chat_backend(state) {
-        match state.generation_gate.claim("agent") {
-            Some(g) => Some(g),
-            None => {
+        match state.generation_gate.claim_or_busy_owner("agent") {
+            Ok(g) => Some(g),
+            Err(holder) => {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "AGENT_RUN_BUSY",
-                    "a local model chat turn is already running",
-                ))
+                    format!(
+                        "the local model is busy with {}; try again when it finishes",
+                        super::core::busy_label(&holder)
+                    ),
+                )
+                .details(json!({"busy": holder})))
             }
         }
     } else {
@@ -561,15 +583,25 @@ pub async fn agent_job_create(
 /// delete or demotion, a shutdown, a manual cancel), so no code after the
 /// await runs. `agent_schedule_start` would otherwise stand alone.
 ///
-/// It is made before the task is spawned and armed once the job is registered:
-/// a cancel that aborts the task before its first poll drops it too. A start
-/// that fails before registering leaves it unarmed, and the schedule tick
-/// audits that failure itself.
+/// It is made before the task is spawned. A job can be cancelled as soon as it
+/// is registered, while `start_job` still claims its goal stage, so the two
+/// meet at `handed_over`: `start_job` sets it when the start succeeded, the
+/// drop sets it too, and the later one ends the occurrence. A start that is
+/// refused never sets it, and the schedule tick audits that failure itself.
 struct ScheduleEndAudit {
     state: Arc<AppState>,
     schedule_id: Option<String>,
     job_id: String,
-    armed: Arc<std::sync::atomic::AtomicBool>,
+    handed_over: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn audit_schedule_failed(state: &AppState, schedule_id: &str, job_id: &str, status: &str) {
+    state.audit.log(json!({
+        "event": "agent_schedule_failed",
+        "schedule_id": schedule_id,
+        "job_id": job_id,
+        "status": status,
+    }));
 }
 
 impl ScheduleEndAudit {
@@ -580,19 +612,14 @@ impl ScheduleEndAudit {
     /// Ends the occurrence as failed with `status`, once.
     fn fail(&mut self, status: &str) {
         if let Some(sid) = self.schedule_id.take() {
-            self.state.audit.log(json!({
-                "event": "agent_schedule_failed",
-                "schedule_id": sid,
-                "job_id": self.job_id,
-                "status": status,
-            }));
+            audit_schedule_failed(&self.state, &sid, &self.job_id, status);
         }
     }
 }
 
 impl Drop for ScheduleEndAudit {
     fn drop(&mut self) {
-        if self.armed.load(std::sync::atomic::Ordering::Acquire) {
+        if self.handed_over.swap(true, std::sync::atomic::Ordering::AcqRel) {
             self.fail(crate::server::agent_jobs::CANCELLED);
         }
     }
@@ -615,12 +642,12 @@ pub(crate) fn start_job(
     let task_schedule = schedule_id.clone();
     let task_owner = owner.clone();
     let (registered, ready) = tokio::sync::oneshot::channel();
-    let registered_job = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handed_over = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut end_audit = ScheduleEndAudit {
         state: task_state.clone(),
         schedule_id: task_schedule.clone(),
         job_id: task_job.clone(),
-        armed: registered_job.clone(),
+        handed_over: handed_over.clone(),
     };
     let handle = tokio::spawn(async move {
         if ready.await.is_err() {
@@ -731,7 +758,12 @@ pub(crate) fn start_job(
             return Err(ApiError::from_err(StatusCode::CONFLICT, &error));
         }
     }
-    registered_job.store(true, std::sync::atomic::Ordering::Release);
+    if handed_over.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        // Cancelled while it registered: its task is already gone.
+        if let Some(sid) = &schedule_id {
+            audit_schedule_failed(&state, sid, &job_id, crate::server::agent_jobs::CANCELLED);
+        }
+    }
     let _ = registered.send(());
     state
         .audit
