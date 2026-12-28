@@ -20,8 +20,9 @@ use super::diag_reader::{SearchFilter, STAT_GROUP_FIELDS};
 use super::state::AppState;
 use super::web_policy::error;
 use crate::common::authz::Capability;
-use crate::common::errors::Result;
+use crate::common::errors::{HarnessError, Result};
 use crate::llm::openai_chat::{parse_chat_response, ChatMessage, ChatResult};
+use crate::llm::spend::UsageTokens;
 
 /// The whole tool set, in declaration order. Every tool is read-only and
 /// reads only `diagnostics.logs_allowed_files` entries.
@@ -365,6 +366,16 @@ fn fit_diag_result(name: &str, result: Value, mut fits: impl FnMut(&Value) -> Re
     Ok(if fit == 0 { None } else { shaped(fit) })
 }
 
+/// `failure` with the usage of every call this turn made. The caller records
+/// one row for a failed turn, so a failure that names only its own call would
+/// drop the earlier rounds.
+fn with_turn_usage(failure: HarnessError, totals: &UsageTokens) -> HarnessError {
+    failure
+        .detail("prompt_tokens", json!(totals.input_tokens))
+        .detail("completion_tokens", json!(totals.output_tokens))
+        .detail("usage_reported", totals.usage_reported())
+}
+
 /// Run one local chat turn with the log-investigation tools. `total_tokens`
 /// and `max_calls` are the turn's window-shaped budget and tool ceiling (the
 /// same `/loop`-era constants web chat derives from the model window).
@@ -389,7 +400,7 @@ pub async fn run(
         .map(|m| json!({"role":m.role,"content":m.content}))
         .collect();
     let mut events = Vec::new();
-    let mut usage = None;
+    let mut usage: Option<UsageTokens> = None;
     let mut known_completion_tokens = 0u64;
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
@@ -490,10 +501,17 @@ pub async fn run(
                     ..call
                 }
                 .audit(state);
-                return Err(err);
+                // A withheld reply was metered but is not in the totals yet.
+                return Err(match usage {
+                    Some(mut totals) if err.details.get("usage_reported").is_some() => {
+                        totals.add_call(&UsageTokens::from_failure(&err.details));
+                        with_turn_usage(err, &totals)
+                    }
+                    _ => err,
+                });
             }
         };
-        let totals = usage.get_or_insert_with(|| crate::llm::spend::UsageTokens {
+        let totals = usage.get_or_insert_with(|| UsageTokens {
             input_tokens: Some(0),
             output_tokens: Some(0),
             ..Default::default()
@@ -528,7 +546,7 @@ pub async fn run(
         let message = &choice["message"];
         let has_calls = response_has_calls(&response);
         if choice["finish_reason"] != "tool_calls" && !has_calls {
-            let mut reply = parse_chat_response(&response, model)?;
+            let mut reply = parse_chat_response(&response, model).map_err(|e| with_turn_usage(e, totals))?;
             // No text on a call that offered no tools, after log activity this
             // turn: ask once more, in this turn's request only, then let the
             // caller's empty-reply handling stand.
