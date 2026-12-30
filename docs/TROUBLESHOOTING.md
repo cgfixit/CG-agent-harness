@@ -53,3 +53,4 @@ a local turn, kept if that turn fails; `diagnostics.model_tool: true` gives elig
 | `DIAG_SCANNER_REFUSED` | Redacted text matched the scanner | Narrow `--event`, `--since`, `--last`. |
 | `DIAG_REFUSED` | Role lacks log permission | Use administrator or auditor. |
 | `DIAG_SURFACE_FORBIDDEN` | Staged logs on a cloud or coding turn | Use local chat, or `/diag forget`. |
+| `DIAG_TOOL_LIMIT` | The model asked for more log reads than `web.chat_tool_calls` | Reads that fit still ran; ask for less. |
