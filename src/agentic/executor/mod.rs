@@ -7,7 +7,9 @@ pub mod prepared;
 pub mod runner;
 pub mod sandbox;
 
-pub use runner::{
-    probe_toolchain, run_verification, Check, VerificationReport, DEFAULT_CHECK_TIMEOUT_SEC, TOOLCHAIN_PROBE_SEC,
-};
-pub use sandbox::{production_sandbox, ArgvListSandbox, HardSandbox};
+#[cfg(any(test, feature = "test-support"))]
+pub use runner::TOOLCHAIN_PROBE_SEC;
+pub use runner::{probe_toolchain, run_verification, Check, VerificationReport, DEFAULT_CHECK_TIMEOUT_SEC};
+#[cfg(any(test, feature = "test-support"))]
+pub use sandbox::ArgvListSandbox;
+pub use sandbox::{production_sandbox, HardSandbox};

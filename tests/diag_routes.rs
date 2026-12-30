@@ -1230,6 +1230,115 @@ async fn auditor_turn_reads_logs_through_bounded_tools() {
     );
 }
 
+/// #1525 decision A: a batch larger than the allowance left keeps the turn, as
+/// in web chat (#1231 decision 6). The calls that fit read, every later one is
+/// answered with `DIAG_TOOL_LIMIT`, and the model answers on a round that offers
+/// no tools. Before, the turn ended as 502 and the finished reads were lost.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_log_batch_past_the_allowance_keeps_the_reads_that_fit() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("auth.enabled", "true")
+            .with("diagnostics.logs_enabled", "true")
+            .with("diagnostics.model_tool", "true")
+            .with("web.chat_tool_calls", "3"),
+    )
+    .await;
+    let portal = account(&s, "ops-portal", "auditor").await;
+    let batch = |calls: Vec<Value>| {
+        json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":calls}}],
+            "usage":{"prompt_tokens":10,"completion_tokens":2}})
+    };
+    let read =
+        |id: &str, args: &str| json!({"id":id,"type":"function","function":{"name":"logs_read","arguments":args}});
+    let page = r#"{"file":"audit.jsonl","limit":1}"#;
+    let chat = |message: &'static str| {
+        json_call(
+            &s,
+            &portal,
+            Method::POST,
+            "/api/chat",
+            Some(json!({ "message": message })),
+        )
+    };
+
+    // One read is already done when three more arrive with two left.
+    model.set_reply(json!([
+        batch(vec![read("call_a", page)]),
+        batch(vec![
+            read("call_b", page),
+            read("call_c", page),
+            read("call_d", r#"{"file":"UNREAD-FILE-NAME"}"#)
+        ]),
+        ok_reply("Answered from the reads that fit.", 20, 4),
+    ]));
+    let (status, body) = chat("overlimit").await;
+    assert_eq!(status, 200, "over-allowance batch");
+    assert_eq!(body["reply"], "Answered from the reads that fit.");
+    let requests = model.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1]["tools"].is_array(), "two calls were left");
+    assert!(requests[2]["tools"].is_null(), "the allowance is spent");
+    // The model server refuses a conversation with an unanswered call id.
+    let sent = requests[2]["messages"].as_array().unwrap();
+    let answers: Vec<(&str, bool)> = sent
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| {
+            let refused = m["content"].as_str().unwrap().contains("DIAG_TOOL_LIMIT");
+            (m["tool_call_id"].as_str().unwrap(), refused)
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("call_a", false),
+            ("call_b", false),
+            ("call_c", false),
+            ("call_d", true)
+        ]
+    );
+    assert_eq!(
+        audit_rows(&s, "diag_tool_call").len(),
+        3,
+        "the refused call reads nothing"
+    );
+    let overflow = audit_rows(&s, "diag_tool_overflow");
+    assert_eq!(overflow.len(), 1);
+    assert_eq!((&overflow[0]["ran"], &overflow[0]["refused"]), (&json!(2), &json!(1)));
+    assert!(
+        !s.audit_log().contains("UNREAD-FILE-NAME"),
+        "a refused call's arguments are model text"
+    );
+
+    // A malformed call past the allowance still refuses the whole batch
+    // before any read: it cannot hide behind the calls that fit.
+    model.set_reply(batch(vec![
+        read("call_a", page),
+        read("call_b", page),
+        read("call_c", page),
+        read("call_d", "{}"),
+    ]));
+    let (status, body) = chat("malformed tail").await;
+    assert_eq!(status, 502, "malformed trailing call");
+    assert_eq!(body["detail"]["code"], "DIAG_TOOL_ARGUMENTS");
+    assert_eq!(audit_rows(&s, "diag_tool_call").len(), 3);
+
+    // A model that calls again when no tools are offered still ends the turn.
+    model.set_reply(batch(
+        ["call_a", "call_b", "call_c", "call_d"]
+            .map(|id| read(id, page))
+            .to_vec(),
+    ));
+    let (status, body) = chat("never stops").await;
+    assert_eq!(status, 502, "calls with no tools offered");
+    assert_eq!(body["detail"]["code"], "DIAG_TOOL_LIMIT");
+    assert_eq!(audit_rows(&s, "diag_tool_call").len(), 6, "one batch of three read");
+}
+
 /// A turn that read a log and then failed is one row with the usage of every
 /// reply the model server metered, not only the last one's.
 #[cfg(unix)]

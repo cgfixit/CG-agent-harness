@@ -1,7 +1,7 @@
 //! Hard sandbox backends, port of `agentic/executor/hard_sandbox.py`.
 //! A missing binary or failed capability probe raises `HARD_SANDBOX_UNAVAILABLE`
-//! (exit 3): fail closed, no software fallback. `ArgvListSandbox` is the
-//! unconstrained path and is never selected by `production_sandbox`.
+//! (exit 3): fail closed, no software fallback. `ArgvListSandbox`, the
+//! unconstrained path, exists only in test builds.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,9 @@ use crate::common::errors::{HarnessError, Result};
 use crate::common::process::{self, RunSpec};
 use crate::common::sandbox_wrap::seatbelt_profile_with_inputs;
 
-pub use crate::common::sandbox_wrap::{argv_binds_host_root, bwrap_argv, exclusive_scratch_probe, seatbelt_profile};
+pub use crate::common::sandbox_wrap::bwrap_argv;
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::common::sandbox_wrap::seatbelt_profile;
 
 pub const MAX_OUTPUT_CHARS: usize = 20_000;
 
@@ -24,18 +26,17 @@ pub struct SandboxOutcome {
 }
 
 pub trait HardSandbox {
-    fn run(&self, argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout_sec: u64) -> SandboxOutcome;
+    /// Run `argv` in `cwd` with `scratch` writable and `read_roots` readable.
+    /// The caller owns `scratch` and points `HOME` and `TMPDIR` in `env` at it.
     fn run_prepared(
         &self,
         argv: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
         timeout_sec: u64,
-        _scratch: &Path,
-        _read_roots: &[PathBuf],
-    ) -> SandboxOutcome {
-        self.run(argv, cwd, env, timeout_sec)
-    }
+        scratch: &Path,
+        read_roots: &[PathBuf],
+    ) -> SandboxOutcome;
     fn name(&self) -> &'static str;
 }
 
@@ -63,43 +64,60 @@ pub fn truncate_output(text: &str) -> String {
     )
 }
 
-/// Unconstrained argv-list runner (tests only; process-group kill on timeout).
+/// Runs an argv as given, with a process-group kill on timeout. The backends
+/// below pass it an already confined argv.
+fn run_argv(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout_sec: u64) -> SandboxOutcome {
+    match process::run(RunSpec {
+        argv,
+        cwd: Some(cwd),
+        env: Some(env),
+        timeout: Duration::from_secs(timeout_sec),
+        stdin: None,
+    }) {
+        Ok(out) => SandboxOutcome {
+            exit_code: out.status.unwrap_or(-1),
+            stdout: truncate_stdout(&out.stdout),
+            stderr: truncate_output(&out.stderr),
+            timed_out: false,
+        },
+        Err(process::ProcessError::Timeout { .. }) => SandboxOutcome {
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: format!("timed out after {timeout_sec}s"),
+            timed_out: true,
+        },
+        Err(process::ProcessError::Capture(e)) => SandboxOutcome {
+            exit_code: -3,
+            stdout: String::new(),
+            stderr: e,
+            timed_out: false,
+        },
+        Err(process::ProcessError::Spawn(e)) => SandboxOutcome {
+            exit_code: -2,
+            stdout: String::new(),
+            stderr: format!("could not execute '{}': {e}", argv[0]),
+            timed_out: false,
+        },
+    }
+}
+
+/// Runs the argv with no confinement at all. Compiled only for tests, so a
+/// shipped build cannot select it.
+#[cfg(any(test, feature = "test-support"))]
 pub struct ArgvListSandbox;
 
+#[cfg(any(test, feature = "test-support"))]
 impl HardSandbox for ArgvListSandbox {
-    fn run(&self, argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout_sec: u64) -> SandboxOutcome {
-        match process::run(RunSpec {
-            argv,
-            cwd: Some(cwd),
-            env: Some(env),
-            timeout: Duration::from_secs(timeout_sec),
-            stdin: None,
-        }) {
-            Ok(out) => SandboxOutcome {
-                exit_code: out.status.unwrap_or(-1),
-                stdout: truncate_stdout(&out.stdout),
-                stderr: truncate_output(&out.stderr),
-                timed_out: false,
-            },
-            Err(process::ProcessError::Timeout { .. }) => SandboxOutcome {
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: format!("timed out after {timeout_sec}s"),
-                timed_out: true,
-            },
-            Err(process::ProcessError::Capture(e)) => SandboxOutcome {
-                exit_code: -3,
-                stdout: String::new(),
-                stderr: e,
-                timed_out: false,
-            },
-            Err(process::ProcessError::Spawn(e)) => SandboxOutcome {
-                exit_code: -2,
-                stdout: String::new(),
-                stderr: format!("could not execute '{}': {e}", argv[0]),
-                timed_out: false,
-            },
-        }
+    fn run_prepared(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        timeout_sec: u64,
+        _scratch: &Path,
+        _read_roots: &[PathBuf],
+    ) -> SandboxOutcome {
+        run_argv(argv, cwd, env, timeout_sec)
     }
 
     fn name(&self) -> &'static str {
@@ -120,25 +138,6 @@ impl DarwinSeatbeltSandbox {
 }
 
 impl HardSandbox for DarwinSeatbeltSandbox {
-    fn run(&self, argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout_sec: u64) -> SandboxOutcome {
-        let tmp = match tempfile::Builder::new().prefix("cgah-seatbelt-").tempdir() {
-            Ok(t) => t,
-            Err(e) => {
-                return SandboxOutcome {
-                    exit_code: -2,
-                    stdout: String::new(),
-                    stderr: format!("could not create sandbox temp dir: {e}"),
-                    timed_out: false,
-                }
-            }
-        };
-        let mut env_with_tmp = env.clone();
-        for k in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
-            env_with_tmp.insert(k.into(), tmp.path().display().to_string());
-        }
-        self.run_prepared(argv, cwd, &env_with_tmp, timeout_sec, tmp.path(), &[])
-    }
-
     fn run_prepared(
         &self,
         argv: &[String],
@@ -155,7 +154,7 @@ impl HardSandbox for DarwinSeatbeltSandbox {
             "--".into(),
         ];
         wrapped.extend(argv.iter().cloned());
-        ArgvListSandbox.run(&wrapped, cwd, env, timeout_sec)
+        run_argv(&wrapped, cwd, env, timeout_sec)
     }
 
     fn name(&self) -> &'static str {
@@ -200,7 +199,16 @@ impl LinuxNetnsSandbox {
 }
 
 impl HardSandbox for LinuxNetnsSandbox {
-    fn run(&self, argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout_sec: u64) -> SandboxOutcome {
+    fn run_prepared(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        timeout_sec: u64,
+        // netns cannot honor FS mounts; the gap is the linux-netns name.
+        _scratch: &Path,
+        _read_roots: &[PathBuf],
+    ) -> SandboxOutcome {
         let mut wrapped = vec![self.unshare.display().to_string()];
         if self.user_ns {
             wrapped.push("--user".into());
@@ -209,21 +217,7 @@ impl HardSandbox for LinuxNetnsSandbox {
         wrapped.push("--net".into());
         wrapped.push("--".into());
         wrapped.extend(argv.iter().cloned());
-        ArgvListSandbox.run(&wrapped, cwd, env, timeout_sec)
-    }
-
-    fn run_prepared(
-        &self,
-        argv: &[String],
-        cwd: &Path,
-        env: &BTreeMap<String, String>,
-        timeout_sec: u64,
-        scratch: &Path,
-        read_roots: &[PathBuf],
-    ) -> SandboxOutcome {
-        // netns cannot honor FS mounts; the gap is the linux-netns name.
-        let _ = (scratch, read_roots);
-        self.run(argv, cwd, env, timeout_sec)
+        run_argv(&wrapped, cwd, env, timeout_sec)
     }
 
     fn name(&self) -> &'static str {
@@ -243,25 +237,6 @@ impl LinuxBubblewrapSandbox {
 }
 
 impl HardSandbox for LinuxBubblewrapSandbox {
-    fn run(&self, argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout_sec: u64) -> SandboxOutcome {
-        let tmp = match tempfile::Builder::new().prefix("cgah-bwrap-").tempdir() {
-            Ok(t) => t,
-            Err(e) => {
-                return SandboxOutcome {
-                    exit_code: -2,
-                    stdout: String::new(),
-                    stderr: format!("could not create sandbox temp dir: {e}"),
-                    timed_out: false,
-                }
-            }
-        };
-        let mut env_with_tmp = env.clone();
-        for k in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
-            env_with_tmp.insert(k.into(), tmp.path().display().to_string());
-        }
-        self.run_prepared(argv, cwd, &env_with_tmp, timeout_sec, tmp.path(), &[])
-    }
-
     fn run_prepared(
         &self,
         argv: &[String],
@@ -282,7 +257,7 @@ impl HardSandbox for LinuxBubblewrapSandbox {
                 }
             }
         };
-        ArgvListSandbox.run(&wrapped, cwd, env, timeout_sec)
+        run_argv(&wrapped, cwd, env, timeout_sec)
     }
 
     fn name(&self) -> &'static str {
@@ -334,7 +309,7 @@ fn prefer_linux_sandbox_from(
     }
 }
 
-/// The host backend, or `HARD_SANDBOX_UNAVAILABLE`. Never `ArgvListSandbox`.
+/// The host backend, or `HARD_SANDBOX_UNAVAILABLE`.
 /// Linux without bubblewrap refuses unless `allow_linux_netns_fallback`
 /// (`agentic.sandbox.allow_linux_netns_fallback`, ships false) opts into `linux-netns`.
 pub fn production_sandbox(allow_linux_netns_fallback: bool) -> Result<Box<dyn HardSandbox>> {
@@ -353,6 +328,7 @@ pub fn production_sandbox(allow_linux_netns_fallback: bool) -> Result<Box<dyn Ha
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::sandbox_wrap::{argv_binds_host_root, exclusive_scratch_probe};
 
     /// A long check must still reach the planner with its failure, which test
     /// runners print last on stdout.
@@ -361,7 +337,7 @@ mod tests {
     fn long_stdout_keeps_its_end() {
         let script = "echo first; i=0; while [ $i -lt 3000 ]; do echo 'test case ok'; i=$((i+1)); done; echo last";
         let argv: Vec<String> = ["/bin/sh", "-c", script].map(String::from).to_vec();
-        let out = ArgvListSandbox.run(&argv, Path::new("/"), &BTreeMap::new(), 30);
+        let out = run_argv(&argv, Path::new("/"), &BTreeMap::new(), 30);
         assert!(out.stdout.starts_with("first\n"));
         assert!(out.stdout.trim_end().ends_with("last"));
         assert!(out.stdout.chars().count() < MAX_OUTPUT_CHARS + 100);

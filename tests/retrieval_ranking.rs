@@ -7,7 +7,7 @@
 //! instead of a silent shift in what local chat or web research injects.
 
 use cgagentharness::common::sha256_hex;
-use cgagentharness::server::passage_index::{chunk_text, retrieve_passages, PassageDoc, SourceKind};
+use cgagentharness::server::passage_index::{chunk_text, retrieve_passages, PassageDoc};
 use cgagentharness::server::web_index::{retrieve, retrieve_many, Passage};
 use cgagentharness::server::web_policy::{Policy, Rule};
 use cgagentharness::server::web_search::Page;
@@ -19,11 +19,9 @@ fn docs(sources: &[(&str, &str)]) -> Vec<PassageDoc> {
             chunk_text(text)
                 .into_iter()
                 .map(|(start, end, heading, chunk)| PassageDoc {
-                    source: SourceKind::Attachment,
                     source_id: (*source_id).into(),
                     heading,
                     text: chunk,
-                    sha256: sha256_hex(text),
                     start,
                     end,
                     score: 0.0,

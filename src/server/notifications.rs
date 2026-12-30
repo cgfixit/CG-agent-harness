@@ -379,6 +379,7 @@ impl Notifier {
         });
         Ok(Some(Self(inner)))
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn stop(&self) {
         self.0.stop.cancel();
     }

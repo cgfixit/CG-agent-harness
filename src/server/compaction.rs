@@ -1886,11 +1886,7 @@ fn parse_summary_sections(text: &str) -> Option<[Vec<String>; 6]> {
     (next == SUMMARY_HEADINGS.len()).then_some(slots)
 }
 
-/// One bounded local-model call, its input sized to `prompt_cap` (the model's
-/// [`prompt_cap`]). It sends `reservation` as `max_tokens`, the same room its
-/// input budget leaves. Its brief leaves room for token-dense identifiers and
-/// all six sections. Empty or failed output must not persist; an unusable reply's
-/// `prompt_tokens` and `completion_tokens` ride in the error details.
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub async fn summarize_turns(
     chat: &ChatClient,
@@ -1916,6 +1912,11 @@ pub async fn summarize_turns(
     .await
 }
 
+/// One bounded local-model call, its input sized to `prompt_cap` (the model's
+/// [`prompt_cap`]). It sends `reservation` as `max_tokens`, the same room its
+/// input budget leaves. Its brief leaves room for token-dense identifiers and
+/// all six sections. Empty or failed output must not persist; an unusable reply's
+/// `prompt_tokens` and `completion_tokens` ride in the error details.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn summarize_turns_with_budget(
     chat: &ChatClient,

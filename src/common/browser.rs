@@ -104,8 +104,6 @@ pub struct Observation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpectationSource {
-    Operator { text: String },
-    Contract { location: String },
     TrustedTest { id: String },
     Exploratory { text: String },
 }
@@ -120,8 +118,6 @@ impl ExpectationSource {
 pub enum AssertionStatus {
     Passed,
     Failed,
-    Skipped { reason: String },
-    Blocked { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

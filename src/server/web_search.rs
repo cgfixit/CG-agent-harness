@@ -23,7 +23,6 @@ use crate::common::config::AppConfig;
 use crate::common::errors::{HarnessError, Result};
 use crate::common::tool_broker::assert_allowed;
 
-pub const MAX_BYTES: usize = 262_144;
 /// Default `web.pdf_response_bytes` (operator decision, 2026-11-14: arXiv papers
 /// are usually 0.5–5 MB; HTML keeps `web.response_bytes`).
 pub const PDF_RESPONSE_BYTES: usize = 8_388_608;
@@ -1120,9 +1119,11 @@ impl WebTool {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn allow(&self, raw: &str, enabled: bool) -> Result<Value> {
         self.allow_rule(raw, "default", &[], enabled)
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn allow_rule(&self, raw: &str, group: &str, seeds: &[String], enabled: bool) -> Result<Value> {
         self.allow_rules(&[raw.into()], group, seeds, enabled)
     }
@@ -1183,6 +1184,7 @@ impl WebTool {
     }
 
     /// Validate the entire grant before writing once; a bad tail never grants a prefix.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn allow_rules(&self, patterns: &[String], group: &str, seeds: &[String], enabled: bool) -> Result<Value> {
         self.save_allow_rules(patterns, group, seeds)?;
         self.status(enabled, "")
@@ -1235,6 +1237,7 @@ impl WebTool {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn deny(&self, raw: &str, enabled: bool) -> Result<Value> {
         self.save_deny(raw)?;
         self.status(enabled, "")
@@ -1354,6 +1357,7 @@ impl WebTool {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_mode(&self, mode: Mode, confirm: bool, enabled: bool) -> Result<Value> {
         self.save_mode(mode, confirm)?;
         self.status(enabled, "")
@@ -1405,6 +1409,7 @@ impl WebTool {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn block_rules(&self, patterns: &[String], enabled: bool) -> Result<Value> {
         self.save_block_rules(patterns)?;
         self.status(enabled, "")
@@ -1432,6 +1437,7 @@ impl WebTool {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn unblock(&self, raw: &str, enabled: bool) -> Result<Value> {
         self.save_unblock(raw)?;
         self.status(enabled, "")

@@ -523,19 +523,6 @@ pub async fn decide(
     .await
 }
 
-pub fn stage_after_exchange(
-    state: &AppState,
-    owner: &str,
-    model: &str,
-    user_chars: usize,
-    assistant_chars: usize,
-    sensitivity: &str,
-) -> Value {
-    stage_after_exchange_guarded(state, owner, model, user_chars, assistant_chars, sensitivity, &|| {
-        crate::server::structured_memory_auto::owner_active(state, owner)
-    })
-}
-
 pub(super) fn stage_after_exchange_guarded(
     state: &AppState,
     owner: &str,

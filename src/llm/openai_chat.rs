@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::common::errors::{HarnessError, Result};
 
+#[cfg(any(test, feature = "test-support"))]
 pub const DEFAULT_CHAT_TIMEOUT_SEC: f64 = 1800.0;
 pub const LLM_ERROR_CODE: &str = "HARNESS_LLM_ERROR";
 
@@ -444,6 +445,7 @@ impl ChatClient {
     }
 
     /// One chat completion. `messages` are prior turns (user/assistant).
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn chat(
         &self,
         system_prompt: &str,

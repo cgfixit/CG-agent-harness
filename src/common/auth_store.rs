@@ -177,7 +177,6 @@ impl UserSummary {
 pub struct LoginResult {
     pub username: String,
     pub session_id: String,
-    pub expires_ts: f64,
     /// This account's older sessions ended to make room under
     /// `auth.session.max_per_account`; the caller audits a non-zero count.
     pub evicted: usize,
@@ -192,6 +191,7 @@ struct SessionSeen {
 }
 
 #[derive(Debug, Clone)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct SessionInfo {
     pub session_id: String,
     pub username: String,
@@ -595,6 +595,7 @@ impl AuthManager {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn create_user(&self, username: &str, password: &str, role: &str) -> Result<String> {
         self.create_user_as(username, password, role, &AccountChange::local())
             .map(|u| u.username)
@@ -703,6 +704,7 @@ impl AuthManager {
         db.users.iter().map(|(k, v)| Self::summary(k, v)).collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn count_enabled_admins(&self) -> usize {
         let db = self.snapshot();
         count_enabled_admins(&db)
@@ -722,6 +724,7 @@ impl AuthManager {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_role(&self, username: &str, role: &str) -> Result<()> {
         self.set_role_as(username, role, &AccountChange::local())
     }
@@ -743,6 +746,7 @@ impl AuthManager {
         self.persist_change(&mut conn, db, &canonical, Action::Role, change)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn delete_user(&self, username: &str) -> Result<()> {
         self.delete_user_as(username, &AccountChange::local())
     }
@@ -785,6 +789,7 @@ impl AuthManager {
         self.persist_change(&mut conn, db, &canonical, Action::Disabled, change)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn disable_user(&self, username: &str) -> Result<()> {
         self.set_disabled_as(username, true, &AccountChange::local())
     }
@@ -804,10 +809,12 @@ impl AuthManager {
         self.persist(&mut conn, db)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn enable_user(&self, username: &str) -> Result<()> {
         self.set_disabled_as(username, false, &AccountChange::local())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_password(&self, username: &str, password: &str) -> Result<()> {
         self.set_password_as(username, password, &AccountChange::local())
     }
@@ -829,6 +836,7 @@ impl AuthManager {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn change_password(&self, username: &str, current: &str, password: &str) -> Result<LoginResult> {
         self.change_password_as(username, current, password, &AccountChange::local())
     }
@@ -948,7 +956,6 @@ impl AuthManager {
         Ok(LoginResult {
             username: username.to_string(),
             session_id,
-            expires_ts,
             evicted,
         })
     }
@@ -1118,6 +1125,7 @@ impl AuthManager {
 
     /// Compatibility view for callers that need only the session name. Use
     /// `validated_account` for authorization so a name cannot be resolved twice.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn validate_session(&self, session_id: &str) -> Option<SessionInfo> {
         self.validated_account(session_id).map(|account| SessionInfo {
             session_id: session_id.to_string(),

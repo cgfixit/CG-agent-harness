@@ -498,7 +498,8 @@ async fn web_turn_stops_after(what: &str, revoke: impl FnOnce(&cgagentharness::c
         .any(|l| l.contains(r#""event":"chat_reply_withheld""#) && l.contains(r#""reason":"account_changed""#)));
 }
 
-async fn owned_schedule(s: &TestServer, cookie: &str) -> serde_json::Value {
+/// A previewed `POST /api/agent/schedules` body for this account.
+async fn previewed_schedule(s: &TestServer, cookie: &str) -> Value {
     let response = request(s, cookie, Method::POST, "/api/sessions", json!({})).await;
     assert!(response.status().is_success());
     let created: Value = response.json().await.unwrap();
@@ -530,14 +531,53 @@ async fn owned_schedule(s: &TestServer, cookie: &str) -> serde_json::Value {
         json!({"interval_secs":60,"request":run}),
     )
     .await;
-    json_request(
-        s,
-        cookie,
-        Method::POST,
-        "/api/agent/schedules",
-        json!({"interval_secs":60,"request":run,"preview_id":preview["preview_id"]}),
+    json!({"interval_secs":60,"request":run,"preview_id":preview["preview_id"]})
+}
+
+async fn owned_schedule(s: &TestServer, cookie: &str) -> Value {
+    let body = previewed_schedule(s, cookie).await;
+    json_request(s, cookie, Method::POST, "/api/agent/schedules", body).await
+}
+
+/// Disabling an account cancels the schedules it has. An activation that passed
+/// sign-in before the disable must not store one after it: it would run
+/// unattended as soon as the account is enabled again.
+#[tokio::test]
+async fn an_activation_that_outlives_its_account_stores_no_schedule() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default().with("auth.enabled", "true")).await;
+    let (_, alice) = account(&s, "alice", "admin").await;
+    let (bob_id, bob) = account(&s, "bob", "operator").await;
+    let body = previewed_schedule(&s, &bob).await;
+    // The caller as the sign-in check left it, before the account changed.
+    let caller = s.state.auth.as_ref().unwrap().get_user("bob").unwrap();
+    let set_disabled = |disabled: bool| {
+        json_request(
+            &s,
+            &alice,
+            Method::POST,
+            "/api/auth/users/bob/disabled",
+            json!({ "disabled": disabled }),
+        )
+    };
+    set_disabled(true).await;
+    let refused = cgagentharness::server::routes::agent::schedule_create(
+        axum::extract::State(s.state.clone()),
+        Some(axum::Extension(caller)),
+        valid_json(body),
     )
     .await
+    .map(|(status, _)| status)
+    .map_err(|e| (e.status.as_u16(), e.code));
+    set_disabled(false).await;
+    let due = cgagentharness::common::now_ts() + 61.0;
+    cgagentharness::server::routes::agent::tick_schedules(&s.state, due).await;
+    assert!(s.state.jobs.list(&bob_id).is_empty(), "nothing runs unattended");
+    assert!(s.state.schedules.list(&bob_id).is_empty(), "nothing is stored");
+    assert_eq!(refused, Err((401, "AUTH_REQUIRED".into())));
+    s.state.audit.flush_async().await;
+    assert_eq!(s.audit_log().matches("\"agent_schedule_refused\"").count(), 1);
+    assert!(!s.audit_log().contains("\"agent_schedule_created\""));
 }
 
 #[tokio::test]
