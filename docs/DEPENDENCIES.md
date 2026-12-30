@@ -27,10 +27,10 @@ moves the verified pin and [browser use](Browser-Use.md) version.
   Drop waivers when crates leave the lock.
 - Bundled SQLite, bounded Tantivy BM25 and the child PDF parser (default
   features off) are intentional. TLS roots follow
-  [trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries). Locked
-  AWS-LC needs a C compiler. The DOCX reader uses ZIP deflate
-  and namespace-aware XML; `encoding_rs` decodes pages. Review feature changes with their call sites.
-- Both policies ban telemetry SDKs; duplicate versions warn.
+  [trust boundaries](../INVARIANTS.md#outbound-tls-trust-boundaries). All TLS
+  uses `aws-lc-rs` (C compiler required). DOCX reading uses ZIP deflate and
+  namespace-aware XML; `encoding_rs` decodes pages. Review feature changes with their call sites.
+- Both policies ban telemetry SDKs; duplicates warn.
 
 ## Check and synchronize
 
