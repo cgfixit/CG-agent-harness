@@ -102,11 +102,12 @@ fn canonical_bin(name: &str) -> Result<PathBuf> {
         .map_err(|e| HarnessError::sandbox_unavailable(format!("{name} path {}: {e}", found.display())))
 }
 
-/// Candidate and prepared inputs are read-only; only owned scratch is writable.
+#[cfg(any(test, feature = "test-support"))]
 pub fn seatbelt_profile(cwd: &Path, tmpdir: Option<&Path>) -> String {
     seatbelt_profile_with_inputs(cwd, tmpdir, &[])
 }
 
+/// Candidate and prepared inputs are read-only; only owned scratch is writable.
 pub fn seatbelt_profile_with_inputs(cwd: &Path, tmpdir: Option<&Path>, read_roots: &[PathBuf]) -> String {
     seatbelt_profile_with_grants(cwd, tmpdir, read_roots, &[], NetworkPolicy::Deny)
 }

@@ -51,6 +51,7 @@ pub struct Check {
 }
 
 impl Check {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(name: &str, argv: Vec<String>) -> Result<Self> {
         Self::with_timeout(name, argv, DEFAULT_CHECK_TIMEOUT_SEC)
     }

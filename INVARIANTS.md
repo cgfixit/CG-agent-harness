@@ -917,17 +917,18 @@ A persisted schedule (`$CGAGENTHARNESS_HOME/data/agentic/console-schedules.json`
 closed, as does one naming a cloud planner (`SCHEDULED_CLOUD_PLANNER`). `confirm` is never defaulted; write gates stay closed. Each occurrence
 is consumed before the job starts (at-most-once): versioned interval/cron specs,
 occurrence identity and `next_fire_at` / `last_fired_at`
-survive restart. Elapsed work is skipped at startup; normal polling has
-a bounded grace. New activation requires a single-use owner-bound preview of the
-exact reviewed request. Calendar gaps skip and repeated wall times select only
+survive restart. Startup skips elapsed work; normal polling has
+a bounded grace. Activation requires a single-use owner-bound preview of the
+exact reviewed request. Calendar gaps skip; repeated wall times select only
 the first UTC mapping. Stale poll snapshots cannot consume a future occurrence.
-The store lock serializes cancellation and registration. Cancelled schedules do not fire; cancelling
+The store lock serializes cancellation and registration, where activation
+rechecks its account. Cancelled schedules never fire; cancelling
 the job makes `JobStore::finish` a no-op. Start, complete and
 fail are audited (JSONL, never raises), even if cancelled while registering.
 
 - Locked by: `src/server/agent_schedules.rs`,
   `src/server/routes/agent.rs`,
-  `tests/agent_schedules.rs`.
+  `tests/agent_schedules.rs`, `tests/owner_isolation.rs`.
 
 ## Inference spend keeps recorded usage separate from prediction
 

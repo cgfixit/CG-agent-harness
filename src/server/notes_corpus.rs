@@ -138,6 +138,7 @@ impl NotesCorpus {
         self.limits
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn store(&self, owner: &str, files: &[IncomingFile]) -> Result<Vec<NoteBlob>> {
         self.store_guarded(owner, files, &|| true)
     }

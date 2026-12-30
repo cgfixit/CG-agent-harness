@@ -587,14 +587,17 @@ pub async fn run(
             })?;
         // Either label ends a complete tool-call message; `length` or anything
         // else does not.
-        if !matches!(choice["finish_reason"].as_str(), Some("tool_calls" | "stop"))
-            || available.is_empty()
-            || calls.len() > max_calls - used_calls
-        {
+        if !matches!(choice["finish_reason"].as_str(), Some("tool_calls" | "stop")) || available.is_empty() {
             return Err(error("DIAG_TOOL_LIMIT", "model exceeded the bounded tool protocol"));
         }
+        // As in web chat (#1231 decision 6): a batch larger than the allowance
+        // left (`remaining` is above zero whenever tools were offered) runs the
+        // calls that fit. Each later call gets `DIAG_TOOL_LIMIT` as its own
+        // result, so every call id is answered, and no further tools are offered.
+        let affordable = calls.len().min(remaining);
         // Validate the whole protocol batch before the first read: a malformed
-        // trailing call cannot hide behind a valid one.
+        // trailing call cannot hide behind a valid one, whether or not the
+        // allowance reaches it.
         let mut call_ids = std::collections::BTreeSet::new();
         for call in calls {
             let id = call["id"]
@@ -660,13 +663,30 @@ pub async fn run(
                 "message":format!("the token budget has no room for a minimal result from each call in this {}-call batch; none ran, and log tools were withdrawn", calls.len())}));
             continue;
         }
-        used_calls += calls.len();
+        used_calls += affordable;
         messages.push(batch);
+        if affordable < calls.len() {
+            state
+                .audit
+                .log(json!({"event":"diag_tool_overflow","ran":affordable,"refused":calls.len() - affordable}));
+        }
         let mut batch_ok = 0usize;
         for (index, call) in calls.iter().enumerate() {
             let id = call["id"].as_str().unwrap_or("");
             let name = call["function"]["name"].as_str().unwrap_or("");
             let args = call["function"]["arguments"].as_str().unwrap_or("");
+            if index >= affordable {
+                // Past the allowance: nothing is read, and the arguments (model
+                // text) reach neither the event nor the audit.
+                let message = "this turn's tool call allowance (web.chat_tool_calls) is spent; this read did not run";
+                events.push(json!({"tool":name,"ok":false,"code":"DIAG_TOOL_LIMIT","message":message}));
+                messages.push(tool_message(
+                    id,
+                    &json!({"error":"DIAG_TOOL_LIMIT","message":message,
+                        "notice":"No log reads remain. Answer from the other results, or say what could not be read."}),
+                )?);
+                continue;
+            }
             authorize_turn(state, owner, sign_in)?;
             let result = {
                 // File reads block: off the async workers.
@@ -714,9 +734,10 @@ pub async fn run(
             };
             messages.push(tool_message(id, &result)?);
         }
-        if batch_ok == 0 {
-            // Every call in this batch failed: no further round is offered;
-            // the model answers from what it has, or without log reads.
+        if batch_ok == 0 || affordable < calls.len() {
+            // Every call in this batch failed, or the allowance is spent: no
+            // further round is offered; the model answers from what it has, or
+            // without log reads.
             tools_withheld = true;
         }
     }

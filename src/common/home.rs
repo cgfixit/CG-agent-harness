@@ -50,6 +50,7 @@ pub fn seeded_web_policy() -> serde_json::Value {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub const DEFAULT_SOUL: &str = include_str!("../../assets/soul.default.md");
 
 pub const HOME_ENV: &str = "CGAGENTHARNESS_HOME";

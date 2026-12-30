@@ -170,7 +170,7 @@ pub fn parse(response: &str, context: &ReadContext, max_bytes: usize) -> Result<
         let (body, after) = body
             .split_once("=== END EDITS ===")
             .ok_or_else(|| fail("missing END EDITS"))?;
-        if before.contains("===") || after.contains("===") {
+        if [before, after].into_iter().any(super::real_repo_loop::has_marker_line) {
             return Err(fail("unrecognized or truncated proposal marker"));
         }
         let proposal: ExactProposal = serde_json::from_str(body).map_err(|_| fail("invalid exact-edit JSON"))?;
@@ -333,6 +333,20 @@ mod tests {
         assert!(parse(&valid, &context, 10000).is_ok());
         for tail in ["\n=== EDITS ==", "\n=== END FILE ===", "\n=== EDI"] {
             assert!(parse(&format!("{valid}{tail}"), &context, 10000).is_err());
+        }
+        // Rationale may name JavaScript's `===`: only a line that starts with
+        // the marker can be a stray or truncated one.
+        let file = "=== FILE b.js ===\nlet b;\n=== END FILE ===";
+        for block in [valid.as_str(), file] {
+            for prose in ["Use a === b here.\n", "`x === y` is strict\n"] {
+                assert!(
+                    parse(&format!("{prose}{block}\n{prose}"), &context, 10000).is_ok(),
+                    "{prose}"
+                );
+            }
+            for stray in ["\n=== FIL", "\n  === EDI", "\n===", "\n=== READ"] {
+                assert!(parse(&format!("{block}{stray}"), &context, 10000).is_err(), "{stray}");
+            }
         }
         let overlapping = valid.replace("\"old\":\"aaa\"", "\"old\":\"aa\"");
         assert!(parse(&overlapping, &context, 10000)

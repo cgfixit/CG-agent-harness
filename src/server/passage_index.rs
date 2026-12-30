@@ -29,11 +29,9 @@ impl SourceKind {
 
 #[derive(Debug, Clone)]
 pub struct PassageDoc {
-    pub source: SourceKind,
     pub source_id: String,
     pub heading: String,
     pub text: String,
-    pub sha256: String,
     pub start: usize,
     pub end: usize,
     pub score: f32,
@@ -152,11 +150,9 @@ mod tests {
         let docs: Vec<PassageDoc> = chunk_text(&text)
             .into_iter()
             .map(|(start, end, heading, chunk)| PassageDoc {
-                source: SourceKind::Attachment,
                 source_id: "blob-a".into(),
                 heading,
                 text: chunk,
-                sha256: "abc".into(),
                 start,
                 end,
                 score: 0.0,
@@ -179,11 +175,9 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, text)| PassageDoc {
-                source: SourceKind::Attachment,
                 source_id: format!("blob-{i}"),
                 heading: String::new(),
                 text: (*text).into(),
-                sha256: "abc".into(),
                 start: 0,
                 end: text.len(),
                 score: 0.0,

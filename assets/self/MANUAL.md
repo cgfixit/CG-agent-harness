@@ -281,6 +281,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `DIAG_SCANNER_REFUSED` → Narrow `--event`, `--since`, `--last`.
 - `DIAG_REFUSED` → Use administrator or auditor.
 - `DIAG_SURFACE_FORBIDDEN` → Use local chat, or `/diag forget`.
+- `DIAG_TOOL_LIMIT` → Reads that fit still ran; ask for less.
 
 ## mcp: external client and private memory gateway
 

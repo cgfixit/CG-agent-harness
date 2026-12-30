@@ -693,10 +693,12 @@ pub async fn deliver_job(state: &AppState, owner: &str, job_id: &str) -> Option<
     Some(job)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run(state: Arc<AppState>, owner: &str, question: &str, group: Option<&str>) -> Result<Value> {
     run_from(state, owner, question, group, &[]).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run_from(
     state: Arc<AppState>,
     owner: &str,

@@ -114,6 +114,7 @@ impl AttachmentStore {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn store(&self, owner: &str, files: &[IncomingFile]) -> Result<Vec<AttachmentBlob>> {
         self.store_guarded(owner, files, &|| true)
     }

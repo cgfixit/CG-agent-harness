@@ -509,18 +509,18 @@ fn sandbox_runs_checks_kills_on_timeout_and_scrubs_env() {
             let env: BTreeMap<String, String> = [("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]
                 .into_iter()
                 .collect();
-            let out = sb.run(&["sh".into(), "-c".into(), "echo inside".into()], &work, &env, 10);
+            let scratch = tempfile::tempdir().unwrap();
+            let run = |script: String| {
+                let argv = ["sh".to_string(), "-c".to_string(), script];
+                sb.run_prepared(&argv, &work, &env, 10, scratch.path(), &[])
+            };
+            let out = run("echo inside".into());
             assert_eq!(out.exit_code, 0, "{}: {}", sb.name(), out.stderr);
             assert!(out.stdout.contains("inside"));
             if cfg!(target_os = "macos") {
                 // Network and off-cwd writes are denied by the Seatbelt profile.
                 let outside = dir.path().join("outside.txt");
-                let denied = sb.run(
-                    &["sh".into(), "-c".into(), format!("echo x > {}", outside.display())],
-                    &work,
-                    &env,
-                    10,
-                );
+                let denied = run(format!("echo x > {}", outside.display()));
                 assert_ne!(denied.exit_code, 0);
                 assert!(!outside.exists());
             }

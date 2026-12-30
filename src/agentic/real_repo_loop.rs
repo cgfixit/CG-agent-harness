@@ -314,6 +314,13 @@ pub fn matches_protected_path(path: &str, protected_prefixes: &[String]) -> bool
     false
 }
 
+/// Whether text outside the complete blocks has a line that opens like a
+/// marker: a block cut short, or one the harness does not know. `===` inside a
+/// line is rationale, such as JavaScript's `a === b`.
+pub(super) fn has_marker_line(text: &str) -> bool {
+    text.lines().any(|line| line.trim_start().starts_with("==="))
+}
+
 /// `{canonical path: content}` blocks from a planner response (CRLF normalized).
 /// Errors on the same destination proposed twice (including case/dot aliases).
 pub fn parse_file_blocks(text: &str) -> Result<BTreeMap<String, String>> {
@@ -344,7 +351,7 @@ pub fn parse_file_blocks(text: &str) -> Result<BTreeMap<String, String>> {
     }
     if normalized.matches("=== FILE ").count() != blocks.len()
         || normalized.matches("=== END FILE ===").count() != blocks.len()
-        || file_block_re().replace_all(&normalized, "").contains("===")
+        || has_marker_line(&file_block_re().replace_all(&normalized, ""))
     {
         return Err(HarnessError::agentic(
             "malformed or truncated FILE proposal; no files applied",
@@ -468,10 +475,8 @@ pub fn decide_real_repo_candidate(inp: &DecisionInputs<'_>) -> RealRepoDecision 
 
 #[derive(Debug, Clone)]
 pub struct RealRepoLoopIteration {
-    pub step: u64,
     pub changed_files: Vec<String>,
     pub decision: RealRepoDecision,
-    pub governance_findings: Vec<GovernanceFinding>,
     pub retrieval: Option<super::repo_retrieval::RetrievalTrace>,
 }
 
@@ -855,10 +860,8 @@ pub fn run_real_repo_loop(
             write_budget_exceeded,
         });
         iterations.push(RealRepoLoopIteration {
-            step,
             changed_files: written.clone(),
             decision: decision.clone(),
-            governance_findings: governance,
             retrieval,
         });
         ctx.audit.log(json!({

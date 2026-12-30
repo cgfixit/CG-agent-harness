@@ -107,6 +107,7 @@ impl HarnessError {
     }
 
     /// JSON body shape the console parses: `{"code","message","details"}`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn to_json(&self) -> Value {
         json!({"code": self.code, "message": self.message, "details": self.details})
     }

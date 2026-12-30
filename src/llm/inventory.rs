@@ -62,6 +62,7 @@ pub fn local_endpoint(raw: &str) -> bool {
 /// diagnostics; errors return a static category without echoing response text.
 /// A listed id must equal `model` exactly: what an OpenAI-compatible server
 /// lists is what a request must send.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn model_readiness(endpoint: &str, model: &str, key: &str, limits: InventoryLimits) -> Value {
     readiness(endpoint, model, key, limits, false).await
 }
