@@ -696,7 +696,14 @@ pub async fn run(
             let result = match result {
                 Ok(result) => {
                     batch_ok += 1;
-                    events.push(json!({"tool":name,"ok":true,"file":result["file"],"rows":result["lines_returned"]}));
+                    // `logs_list` counts its allowlist entries, `logs_stats` the log
+                    // rows it tallied (not its groups); the others, lines returned.
+                    let rows = match name {
+                        "logs_list" => json!(result["files"].as_array().map(Vec::len)),
+                        "logs_stats" => result["rows"].clone(),
+                        _ => result["lines_returned"].clone(),
+                    };
+                    events.push(json!({"tool":name,"ok":true,"file":result["file"],"rows":rows}));
                     result
                 }
                 Err(failure) => {

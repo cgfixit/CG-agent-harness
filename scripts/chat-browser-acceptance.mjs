@@ -1427,14 +1427,14 @@ try {
   const stream=document.getElementById('stream'),before=stream.children.length;
   renderChatWebTools([
    {tool:'logs_read',ok:true,file:'audit.jsonl',rows:12},{tool:'logs_search',ok:true,file:'audit.jsonl',rows:1},
-   {tool:'logs_search',ok:true,file:'spend.jsonl',rows:0},{tool:'logs_stats',ok:true,file:'audit.jsonl',rows:null},
-   {tool:'logs_list',ok:true,file:null,rows:null},{tool:'logs_read',ok:true,file:'<b>x</b>',rows:2},
+   {tool:'logs_search',ok:true,file:'spend.jsonl',rows:0},{tool:'logs_stats',ok:true,file:'audit.jsonl',rows:40},{tool:'logs_stats',ok:true,file:'audit.jsonl',rows:null},
+   {tool:'logs_list',ok:true,file:null,rows:5},{tool:'logs_list',ok:true,file:null,rows:null},{tool:'logs_read',ok:true,file:'<b>x</b>',rows:2},
    {tool:'web_fetch',ok:true,result:{url:'https://veeam.com/kb2',source_chars:45}}]);
   const added=[...stream.children].slice(before);
-  return {logs:added.slice(0,6).map(el=>el.querySelector('.body').textContent),
-   markup:added.slice(0,6).some(el=>el.querySelector('.body').childElementCount),
-   web:[added[6].querySelector('a').href,added[6].textContent.includes('45 source characters')]};
- })()`),{logs:['logs_read: audit.jsonl, 12 rows','logs_search: audit.jsonl, 1 row','logs_search: spend.jsonl, 0 rows','logs_stats: audit.jsonl','logs_list','logs_read: <b>x</b>, 2 rows'],markup:false,web:['https://veeam.com/kb2',true]},'log tool events print one plain line; web events keep their source link');
+  return {logs:added.slice(0,8).map(el=>el.querySelector('.body').textContent),
+   markup:added.slice(0,8).some(el=>el.querySelector('.body').childElementCount),
+   web:[added[8].querySelector('a').href,added[8].textContent.includes('45 source characters')]};
+ })()`),{logs:['logs_read: audit.jsonl, 12 rows','logs_search: audit.jsonl, 1 row','logs_search: spend.jsonl, 0 rows','logs_stats: audit.jsonl, 40 rows','logs_stats: audit.jsonl','logs_list: 5 allowed files','logs_list','logs_read: <b>x</b>, 2 rows'],markup:false,web:['https://veeam.com/kb2',true]},'log tool events print one plain line; web events keep their source link');
  assert.ok(!requests.some(r=>r[0]==='POST' && ['/api/agent/jobs','/api/agent/run'].includes(r[1])),'chat and skill staging never execute coding work');
  // #1418: drive the actual editor and inspect the requests, including failed sends.
  {
