@@ -55,11 +55,9 @@ pub(crate) fn passage_fence(
     for item in verified {
         for (start, end, heading, text) in chunk_text(&item.text) {
             docs.push(PassageDoc {
-                source,
                 source_id: item.blob.id.clone(),
                 heading,
                 text,
-                sha256: item.blob.sha256.clone(),
                 start,
                 end,
                 score: 0.0,

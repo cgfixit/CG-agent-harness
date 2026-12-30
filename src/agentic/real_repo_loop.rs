@@ -468,10 +468,8 @@ pub fn decide_real_repo_candidate(inp: &DecisionInputs<'_>) -> RealRepoDecision 
 
 #[derive(Debug, Clone)]
 pub struct RealRepoLoopIteration {
-    pub step: u64,
     pub changed_files: Vec<String>,
     pub decision: RealRepoDecision,
-    pub governance_findings: Vec<GovernanceFinding>,
     pub retrieval: Option<super::repo_retrieval::RetrievalTrace>,
 }
 
@@ -855,10 +853,8 @@ pub fn run_real_repo_loop(
             write_budget_exceeded,
         });
         iterations.push(RealRepoLoopIteration {
-            step,
             changed_files: written.clone(),
             decision: decision.clone(),
-            governance_findings: governance,
             retrieval,
         });
         ctx.audit.log(json!({

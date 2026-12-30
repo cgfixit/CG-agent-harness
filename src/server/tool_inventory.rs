@@ -35,11 +35,12 @@ static URL_READ_DENIAL_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         .expect("static url-read denial pattern")
 });
 
-/// Names are derived from the definitions actually supplied to the model.
+#[cfg(any(test, feature = "test-support"))]
 pub fn chat_callable_names(mode: impl Into<super::sessions::GoalWebMode>) -> BTreeSet<String> {
     names_from_definitions(&super::chat_web::offered_tools(mode.into(), false))
 }
 
+/// Names are derived from the definitions actually supplied to the model.
 pub(super) fn names_from_definitions(definitions: &[serde_json::Value]) -> BTreeSet<String> {
     definitions
         .iter()
@@ -47,11 +48,12 @@ pub(super) fn names_from_definitions(definitions: &[serde_json::Value]) -> BTree
         .collect()
 }
 
-/// Prompt block for this turn. Does not list console HTTP adapters.
+#[cfg(any(test, feature = "test-support"))]
 pub fn available_tools_markdown(mode: impl Into<super::sessions::GoalWebMode>) -> String {
     available_web_tools_markdown(mode.into(), false)
 }
 
+/// Prompt block for this turn. Does not list console HTTP adapters.
 pub(super) fn available_web_tools_markdown(mode: super::sessions::GoalWebMode, typed_selection: bool) -> String {
     let definitions = super::chat_web::offered_tools(mode, typed_selection);
     let names = names_from_definitions(&definitions);

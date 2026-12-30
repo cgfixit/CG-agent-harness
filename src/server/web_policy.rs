@@ -639,6 +639,7 @@ impl Policy {
         Ok(policy)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn load(path: &Path, max_rules: usize) -> Result<Self> {
         Self::parse(&Self::read(path, max_rules)?, max_rules)
     }

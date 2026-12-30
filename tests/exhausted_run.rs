@@ -17,14 +17,12 @@ fn iteration(gates: &[&str]) -> RealRepoLoopIteration {
     };
     RealRepoLoopIteration {
         retrieval: None,
-        step: 1,
         changed_files: Vec::new(),
         decision: RealRepoDecision {
             accepted: false,
             reason,
             rejected_gates: rejected,
         },
-        governance_findings: Vec::new(),
     }
 }
 

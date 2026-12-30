@@ -1971,19 +1971,20 @@ impl StructuredMemoryStore {
             .map_err(sql)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn next_auto_consolidation_batch(&self) -> Result<Option<(String, Vec<String>)>> {
+        self.next_auto_consolidation_batch_for(&|_| true)
+    }
+
     /// Unexpired, human-summarized episodes only. Skips running owners and
     /// episodes whose current consolidator failed or was cancelled. Those
     /// episodes remain available for an explicit manual retry. A run stopped
     /// because its account was disabled, deleted or demoted during the model
     /// call (`owner_retired`) is not a summarizer failure: its episodes are
     /// picked again once the account returns.
-    pub fn next_auto_consolidation_batch(&self) -> Result<Option<(String, Vec<String>)>> {
-        self.next_auto_consolidation_batch_for(&|_| true)
-    }
-
-    /// `next_auto_consolidation_batch` over the owners `active` accepts, in
-    /// owner order. An owner it refuses is passed over, so one retired account
-    /// with episodes waiting cannot keep every later owner from its turn.
+    /// Takes the owners `active` accepts, in owner order. An owner it refuses is
+    /// passed over, so one retired account with episodes waiting cannot keep
+    /// every later owner from its turn.
     pub fn next_auto_consolidation_batch_for(
         &self,
         active: &dyn Fn(&str) -> bool,
@@ -2161,6 +2162,7 @@ impl StructuredMemoryStore {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn stage_episode(&self, owner: &str, draft: EpisodeDraft<'_>) -> Result<Episode> {
         self.stage_episode_guarded(owner, draft, &|| true)
     }
@@ -2565,8 +2567,7 @@ impl StructuredMemoryStore {
         self.begin_run(owner, episode_ids, summarizer_version, false)
     }
 
-    /// Persist only a receipt for RAM-only suggestion input. An idle receipt
-    /// does not reserve the model or make its episode eligible for consolidation.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn queue_suggestion_run(
         &self,
         owner: &str,
@@ -2586,6 +2587,8 @@ impl StructuredMemoryStore {
         }
     }
 
+    /// Persist only a receipt for RAM-only suggestion input. An idle receipt
+    /// does not reserve the model or make its episode eligible for consolidation.
     pub(crate) fn queue_suggestion_run_guarded(
         &self,
         owner: &str,

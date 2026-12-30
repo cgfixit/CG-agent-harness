@@ -416,6 +416,7 @@ impl AppConfig {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn f64_or(&self, dotted: &str, default: f64) -> f64 {
         match self.get(dotted) {
             Some(Value::Number(n)) => n.as_f64().unwrap_or(default),

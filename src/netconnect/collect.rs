@@ -6,7 +6,6 @@
 //! sanitized here and never leave as paths.
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
 
 use serde::Serialize;
 
@@ -168,7 +167,8 @@ pub struct PassiveReport {
 }
 
 impl PassiveReport {
-    pub fn addresses(&self) -> Vec<Ipv4Addr> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn addresses(&self) -> Vec<std::net::Ipv4Addr> {
         let mut out = Vec::new();
         for interface in &self.interfaces {
             for address in &interface.addresses {

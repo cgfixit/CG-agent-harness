@@ -823,6 +823,7 @@ impl WebTool {
         )
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn search(
         &self,
         query: &str,

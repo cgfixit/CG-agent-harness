@@ -295,10 +295,12 @@ impl CloudChat {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn chat(&self, selection: &str, message: &str) -> Result<ChatResult> {
         self.chat_with_source(selection, message, "chat").await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn chat_with_source(&self, selection: &str, message: &str, source: &str) -> Result<ChatResult> {
         let (reply, spend) = self
             .chat_with_pending_spend(selection, message, source, &|| Ok(()))

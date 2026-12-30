@@ -908,6 +908,7 @@ impl Audit {
 
     /// Records dropped since the gap file was created, including ones loaded
     /// at startup.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dropped(&self) -> u64 {
         self.ledger.dropped.load(Ordering::Relaxed)
     }
