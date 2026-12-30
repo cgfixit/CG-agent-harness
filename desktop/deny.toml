@@ -114,6 +114,8 @@ deny = [
     { crate = "launchdarkly", reason = "feature-flag SDK with event upload; otel-hardening T5" },
     # Bare names the T5 substring rules would also fail on
     { crate = "telemetry", reason = "telemetry SDK; otel-hardening T5" },
+    # One TLS crypto library: rustls, reqwest and rcgen all use aws-lc-rs
+    { crate = "ring", reason = "second TLS crypto library; use aws-lc-rs (docs/DEPENDENCIES.md)" },
 ]
 
 [sources]
