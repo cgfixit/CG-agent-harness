@@ -11,7 +11,11 @@ use cgagentharness::{
     common::errors::Result,
 };
 use common::*;
-use std::{cell::RefCell, collections::BTreeMap, path::Path};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 #[cfg(unix)]
 struct ScriptedProposer {
     provider: &'static str,
@@ -544,7 +548,15 @@ struct RevokingSandbox<'a> {
 }
 
 impl HardSandbox for RevokingSandbox<'_> {
-    fn run(&self, _: &[String], _: &Path, _: &BTreeMap<String, String>, _: u64) -> SandboxOutcome {
+    fn run_prepared(
+        &self,
+        _: &[String],
+        _: &Path,
+        _: &BTreeMap<String, String>,
+        _: u64,
+        _: &Path,
+        _: &[PathBuf],
+    ) -> SandboxOutcome {
         let policy = std::fs::read_to_string(self.config).unwrap();
         let next = policy.replacen(self.on, self.off, 1);
         assert_ne!(next, policy, "the fixture config has no setting to turn off");

@@ -201,7 +201,7 @@ with socket.socket() as client:
         .into(),
         listener.local_addr().unwrap().port().to_string(),
     ];
-    let control = ArgvListSandbox.run(&argv, &candidate, &env(), 10);
+    let control = ArgvListSandbox.run_prepared(&argv, &candidate, &env(), 10, &scratch, &[]);
     assert_eq!(control.exit_code, 0, "unsandboxed control must execute: {control:?}");
     let parent_netns = std::fs::read_link("/proc/self/ns/net").unwrap();
     assert_eq!(control.stdout.trim(), format!("{}\nconnected", parent_netns.display()));
