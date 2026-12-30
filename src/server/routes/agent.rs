@@ -828,8 +828,18 @@ pub async fn schedule_create(
     super::structured_memory::off_worker(move || {
         let created = state
             .schedules
-            .activate(&preview_id, spec, request, &owner, crate::common::now_ts())
-            .map_err(|e| ApiError::from_err(StatusCode::BAD_REQUEST, &e))?;
+            .activate(&preview_id, spec, request, &owner, crate::common::now_ts(), &|| {
+                schedule_owner_authorized(&state, &owner)
+            })
+            .map_err(|e| {
+                if !e.is("AUTH_REQUIRED") {
+                    return ApiError::from_err(StatusCode::BAD_REQUEST, &e);
+                }
+                state
+                    .audit
+                    .log(json!({"event":"agent_schedule_refused","owner":owner,"reason":"account_changed"}));
+                ApiError::from_err(StatusCode::UNAUTHORIZED, &e)
+            })?;
         state
             .audit
             .log(json!({"event":"agent_schedule_created","schedule_id":created.schedule_id,"schema_version":1}));

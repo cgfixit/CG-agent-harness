@@ -252,15 +252,32 @@ impl ScheduleStore {
             owner,
             now,
             now,
+            &|| true,
         )
     }
 
-    fn create_spec(&self, spec: ScheduleSpec, request: Value, owner: &str, anchor: f64, now: f64) -> Result<Schedule> {
+    /// `owner_live` is asked under the lock `cancel_owner` takes: an account
+    /// change either finds this row and cancels it, or is seen here.
+    fn create_spec(
+        &self,
+        spec: ScheduleSpec,
+        request: Value,
+        owner: &str,
+        anchor: f64,
+        now: f64,
+        owner_live: &dyn Fn() -> bool,
+    ) -> Result<Schedule> {
         if !crate::server::structured_memory::valid_owner(owner) {
             return Err(HarnessError::harness_config("invalid schedule owner"));
         }
         let next = spec.next(now, anchor)?;
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if !owner_live() {
+            return Err(HarnessError::new(
+                "AUTH_REQUIRED",
+                "The account was disabled, deleted or lost coding access before this schedule was stored; nothing was scheduled.",
+            ));
+        }
         let previous = g.clone();
         if g.len() >= self.settings.max_schedules {
             g.retain(|_, s| s.status == ACTIVE);
@@ -330,7 +347,15 @@ impl ScheduleStore {
         Ok(result)
     }
 
-    pub fn activate(&self, id: &str, spec: ScheduleSpec, request: Value, owner: &str, now: f64) -> Result<Schedule> {
+    pub fn activate(
+        &self,
+        id: &str,
+        spec: ScheduleSpec,
+        request: Value,
+        owner: &str,
+        now: f64,
+        owner_live: &dyn Fn() -> bool,
+    ) -> Result<Schedule> {
         let mut previews = self.previews.lock().unwrap_or_else(|p| p.into_inner());
         let p = previews
             .get(id)
@@ -346,7 +371,7 @@ impl ScheduleStore {
         if p.occurrences[0].at <= now {
             return Err(HarnessError::new("SCHEDULE_PREVIEW_REQUIRED", "Preview expired"));
         }
-        let created = self.create_spec(spec, request, owner, p.anchor, now)?;
+        let created = self.create_spec(spec, request, owner, p.anchor, now, owner_live)?;
         previews.remove(id);
         Ok(created)
     }
@@ -785,13 +810,23 @@ mod tests {
         let spec = ScheduleSpec::Interval { seconds: 60 };
         let p = store.preview(spec.clone(), req(), "local", 1000.0).unwrap();
         let id = p["preview_id"].as_str().unwrap();
-        assert!(store.activate(id, spec.clone(), req(), "user_other", 1001.0).is_err());
-        assert!(store.activate(id, spec.clone(), json!({}), "local", 1001.0).is_err());
-        assert!(store.activate(id, spec.clone(), req(), "local", 999.0).is_err());
-        assert!(store.activate(id, spec.clone(), req(), "local", 1060.0).is_err());
-        let made = store.activate(id, spec.clone(), req(), "local", 1001.0).unwrap();
+        assert!(store
+            .activate(id, spec.clone(), req(), "user_other", 1001.0, &|| true)
+            .is_err());
+        assert!(store
+            .activate(id, spec.clone(), json!({}), "local", 1001.0, &|| true)
+            .is_err());
+        assert!(store
+            .activate(id, spec.clone(), req(), "local", 999.0, &|| true)
+            .is_err());
+        assert!(store
+            .activate(id, spec.clone(), req(), "local", 1060.0, &|| true)
+            .is_err());
+        let made = store
+            .activate(id, spec.clone(), req(), "local", 1001.0, &|| true)
+            .unwrap();
         assert_eq!(made.next_fire_at, 1060.0);
-        assert!(store.activate(id, spec, req(), "local", 1001.0).is_err());
+        assert!(store.activate(id, spec, req(), "local", 1001.0, &|| true).is_err());
     }
 
     #[test]
