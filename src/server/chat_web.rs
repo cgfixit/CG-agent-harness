@@ -713,6 +713,28 @@ fn operator_urls(text: &str) -> impl Iterator<Item = String> + '_ {
     typed_urls(text).filter_map(|url| super::web_policy::canonical_url(url).ok().map(|url| url.to_string()))
 }
 
+/// A one-read instruction closes tools only for an explicit sole source.
+/// It never grants a read. A second named URL or an ordinary request for
+/// one result leaves room for follow-up queries and verification passes.
+fn single_read_url(question: &str) -> Option<String> {
+    static READ: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\s*(?:please\s+)?(?:read|fetch)\s+(https?://\S+)\s+(?:only\s+)?once\s*[.!?;]")
+            .expect("single read instruction")
+    });
+    let read = READ.captures(question)?;
+    let rest = &question[read.get(0)?.end()..];
+    if typed_urls(rest).next().is_some()
+        || !rest
+            .split(['.', '!', '?', ';', '\n'])
+            .any(|s| s.trim().eq_ignore_ascii_case("use only this URL"))
+    {
+        return None;
+    }
+    super::web_policy::canonical_url(&read[1])
+        .ok()
+        .map(|url| url.to_string())
+}
+
 /// Canonical URLs of a delivered search listing's rows, as `planned_grants`
 /// reads them. A row `canonical_url` refuses is skipped.
 fn listed_urls(listing: &Value) -> impl Iterator<Item = String> + '_ {
@@ -1016,6 +1038,10 @@ async fn run_inner(
     let answer_format = (!loop_turn)
         .then(|| evidence::AnswerFormat::requested(question))
         .flatten();
+    let single_read = (!loop_turn && run_id.is_none())
+        .then(|| single_read_url(question))
+        .flatten();
+    let mut single_read_done = false;
     let comparison = (run_id.is_some() && web.limits.typed_selection)
         .then(|| evidence::Comparison::for_goal(question))
         .flatten();
@@ -1439,10 +1465,11 @@ async fn run_inner(
         } else {
             (&[][..], prompt_estimate(sent, token_ratio))
         };
-        // The window can close after just one useful chat read, with calls
-        // still available. Keep the tool result last for other single batches.
+        // The window or an explicit source limit can close tools after just
+        // one useful chat read. Keep the result last for other single batches.
         let window_stop = !round_fits && remaining > 0 && !tools_withheld;
-        let first_read_stop = window_stop && !loop_turn && used_calls == 1 && passage_rounds == 1;
+        let first_read_stop =
+            passage_rounds == 1 && (single_read_done || (window_stop && !loop_turn && used_calls == 1));
         let mut closing_note = false;
         if !round_fits && (passage_rounds >= 2 || first_read_stop) && !overflow_notice_sent && !answer_now_sent {
             let note = json!({"role":"user","content":FINISH_WEB_ANSWER});
@@ -1639,16 +1666,23 @@ async fn run_inner(
         let final_tools = !available.is_empty();
         let choice = &response["choices"][0];
         let message = &choice["message"];
+        // The model can cut off mid-call or propose another tool after
+        // closure. Keep only completed reads, after the authority check.
+        let completion_error = |failure: crate::common::errors::HarnessError| {
+            if loop_turn {
+                return failure;
+            }
+            let failure = if choice["finish_reason"] == "length" {
+                failure.detail("finish_reason", "length").detail("truncated", true)
+            } else {
+                failure
+            };
+            with_read_diagnostics(failure, &events)
+        };
         // `"tool_calls": null` (sent by some servers on a plain answer) is no calls.
         let has_calls = response_has_calls(&response);
         if choice["finish_reason"] != "tool_calls" && !has_calls {
-            let mut reply = parse_chat_response(&response, model).map_err(|failure| {
-                if !loop_turn && failure.details["truncated"] == true {
-                    with_read_diagnostics(failure, &events)
-                } else {
-                    failure
-                }
-            })?;
+            let mut reply = parse_chat_response(&response, model).map_err(completion_error)?;
             if revision_system.is_some() {
                 // The fitted passages are a prefix. In this tools-off turn
                 // their order cannot change, so the visible S identifiers stay bound.
@@ -1741,16 +1775,19 @@ async fn run_inner(
             .as_array()
             .filter(|calls| !calls.is_empty())
             .ok_or_else(|| {
-                error(
+                completion_error(error(
                     "WEB_TOOL_RESPONSE",
                     "model must return valid read-only tool calls or a complete answer",
-                )
+                ))
             })?;
         // Some OpenAI-compatible servers (older Ollama streaming among them) end a
         // complete tool-call message with `stop` instead of `tool_calls`. Either
         // is a finished message; `length` or anything else is not.
         if !matches!(choice["finish_reason"].as_str(), Some("tool_calls" | "stop")) || available.is_empty() {
-            return Err(error("WEB_TOOL_LIMIT", "model exceeded the bounded tool protocol"));
+            return Err(completion_error(error(
+                "WEB_TOOL_LIMIT",
+                "model exceeded the bounded tool protocol",
+            )));
         }
         // #1231 decision 6: a well-formed batch larger than the allowance left
         // (`remaining` is above zero whenever tools were offered) runs the
@@ -1875,12 +1912,7 @@ async fn run_inner(
                 "message":"The model reported completion and repeated its read plan. Asking for a final answer without rerunning it."}));
             continue;
         }
-        used_calls += affordable;
         messages.push(batch);
-        if affordable < calls.len() {
-            state.audit.log(json!({"event":"web_tool_overflow","ran":affordable,
-                "refused":calls.len() - affordable,"loop_turn":loop_turn}));
-        }
         let batch_start = events.len();
         replays.begin_round();
         let mut new_ranges = 0usize;
@@ -1892,11 +1924,19 @@ async fn run_inner(
             let id = call["id"].as_str().unwrap_or("");
             let name = call["function"]["name"].as_str().unwrap_or("");
             let args = call["function"]["arguments"].as_str().unwrap_or("");
-            if index >= affordable {
+            if index >= affordable || single_read_done {
                 // Past the allowance: nothing is resolved, charged or sent.
                 // This tool result already tells the model that tools are closed.
+                if !overflow_notice_sent {
+                    state.audit.log(json!({"event":"web_tool_overflow","ran":index,
+                        "refused":calls.len() - index,"loop_turn":loop_turn,"single_read":single_read_done}));
+                }
                 overflow_notice_sent = true;
-                let message = "this turn's web call allowance (web.chat_tool_calls) is spent; this call did not run";
+                let message = if single_read_done {
+                    "the requested single read is complete; this call did not run"
+                } else {
+                    "this turn's web call allowance (web.chat_tool_calls) is spent; this call did not run"
+                };
                 events.push(json!({"tool":name,"ok":false,"target":tool_argv(name, args).first(),
                     "args":tool_args_record(name, args),"code":"WEB_TOOL_LIMIT","message":message}));
                 messages.push(tool_message(
@@ -1906,6 +1946,7 @@ async fn run_inner(
                 )?);
                 continue;
             }
+            used_calls += 1;
             authorize_turn(state, owner, sign_in)?;
             // A sibling formulated before this listing arrives is deferred
             // before dispatch. It still uses its slot in the model's tool batch.
@@ -2213,6 +2254,9 @@ async fn run_inner(
             let result = match result {
                 Ok(mut result) => {
                     if name == "web_fetch" {
+                        single_read_done = single_read
+                            .as_deref()
+                            .is_some_and(|url| result["url"] == url || result["redirected_from"] == url);
                         let selected_count = selected.len();
                         let bounded_revision = comparison.is_some_and(evidence::Comparison::uses_verbatim_answer);
                         let delivered = if bounded_revision {
@@ -2354,7 +2398,7 @@ async fn run_inner(
             messages.push(tool);
         }
         passage_rounds += usize::from(delivered_in_batch);
-        if insufficient_signal || affordable < calls.len() {
+        if single_read_done || insufficient_signal || affordable < calls.len() {
             // #772: a legitimate stop, not a failure: no further round is
             // offered, and the model answers with what it has. A spent call
             // allowance ends the rounds the same way.
@@ -2525,6 +2569,23 @@ mod tests {
                 };
                 assert_eq!(offered_tool_tokens(mode, typed), expected);
             }
+        }
+    }
+
+    #[test]
+    fn single_read_requires_an_explicit_limit_on_a_sole_source() {
+        let url = "https://docs.example/catalog?q=Case";
+        let request = format!("Please fetch {url} only once! Give one title. Use only this URL.");
+        assert_eq!(single_read_url(&request).as_deref(), Some(url));
+        for question in [
+            format!("Do not read {url} once. Use only this URL."),
+            format!("Read {url} once. Then find a second source."),
+            format!("Read {url} once every hour. Use only this URL."),
+            format!("Read {url} twice. Use only this URL."),
+            format!("Read {url} once. Do not use only this URL."),
+            format!("{request} Compare with https://docs.example/other"),
+        ] {
+            assert!(single_read_url(&question).is_none());
         }
     }
 

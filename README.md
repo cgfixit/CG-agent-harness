@@ -13,7 +13,7 @@
 
 | Capability | What it provides | Fresh home |
 |---|---|---|
-| **Web research** | Search, permitted reads, [one-line field citations](docs/WEB_DECISION_ROUTER.md#passage-selection-and-loop-carryover), `/web research` quote checks, PDF text, [opt-in capture](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) and daily paid-provider caps. | One seeded Google rule. |
+| **Web research** | Search, permitted reads, [result titles, one-line field citations](docs/WEB_DECISION_ROUTER.md#passage-selection-and-loop-carryover), `/web research` quote checks, PDF text, [opt-in capture](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) and daily paid-provider caps. | One seeded Google rule. |
 | **Goal loops** | Eligible [server runs](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation) outlive the tab; fruitless repeats end early. | 200 turns, 200,000 tokens, five failures; local. |
 | **Memory** | Pinned and [uploaded notes](docs/CONSOLE.md#text-file-attachments-and-prompt-preview), account-private facts. | Proposals need review. |
 | **Local chat** | Sessions, search, export, DOCX/PDF/YAML/text attachments, code with **Copy**, **STOP**, skills, styles; no Ollama cloud models. | Ollama on loopback. |
@@ -35,7 +35,7 @@ flowchart TD
     F --> G[Model picks pages; listings grant admin-turn reads]
     E -->|fetch: URL known| G
     G --> I[Exact permitted read; key-gated Firecrawl retry]
-    I --> H[≤ 3 BM25 passages per page]
+    I --> H[≤3 passages per read]
     H --> K[Validated digest ≤ 1,024 tokens]
     K -->|survives compaction| A
 ```

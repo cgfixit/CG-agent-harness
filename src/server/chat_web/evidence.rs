@@ -1139,8 +1139,16 @@ pub(super) async fn read<'a>(
                     .filter(|p| p.start < entry.end() && p.end > entry.start())
                     .take(3)
                     .collect();
-                // Leave a slot for relevance. An oversized entry gets no preference.
-                if spans.len() <= 2 {
+                let whole_chunk_fits = spans
+                    .iter()
+                    .any(|p| p.start <= entry.start() && p.end >= entry.end() && p.text.chars().count() <= text_limit);
+                if !whole_chunk_fits {
+                    selected.extend(
+                        source_span(&selected_page.text, all, entry.start(), entry.end())
+                            .filter(|p| p.text.chars().count() <= text_limit),
+                    );
+                }
+                if selected.is_empty() && spans.len() <= 2 {
                     selected.extend(spans.into_iter().cloned());
                 }
             }
@@ -1166,9 +1174,19 @@ pub(super) async fn read<'a>(
                 if selected.len() == 3 {
                     break;
                 }
-                if !selected.iter().any(|p| p.id == passage.id) {
-                    selected.push(passage.clone());
+                if selected.iter().any(|p| p.id == passage.id) {
+                    continue;
                 }
+                if entry.is_some() && reserved > 0 {
+                    let used = selected
+                        .iter()
+                        .map(|p| p.text.chars().count() + "\n\n".len())
+                        .sum::<usize>();
+                    if used + passage.text.chars().count() > text_limit {
+                        break;
+                    }
+                }
+                selected.push(passage.clone());
             }
             if comparison && event.is_none() {
                 if reserved < 2 {
@@ -1435,6 +1453,64 @@ mod tests {
             None
         ));
         assert!(first_listing_entry("1\nSnippet: A Story.").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_result_title_survives_a_chunk_boundary_and_a_tight_evidence_budget_in_one_receipt() {
+        let url = "https://journal.example/results";
+        let title = "Solar Winds Above a Quiet Coast in Tromsø";
+        for (padding, tokens) in [
+            (1174, 6000),
+            (1070, 256),
+            (1174, 256),
+            (1174, 640),
+            (100, 640),
+            (100, 6000),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = crate::common::config::AppConfig::from_str(
+                &format!("web:\n  evidence_tokens: {tokens}"),
+                std::path::Path::new("config.yaml"),
+            )
+            .unwrap();
+            let web = WebTool::new(dir.path(), &cfg).unwrap();
+            web.allow_rule(url, "articles", &[], true).unwrap();
+            let text = format!(
+                "{}\n1\nCite\n{title}\nSnippet: Solar Wind Search Results.\n{}",
+                "é".repeat(padding),
+                "z".repeat(1300)
+            );
+            web.cache_page(&revision_page(url, text.clone()), None).unwrap();
+            let query = Query {
+                focus: "search results for solar wind",
+                listing: Some(("Give one article title from these search results.", &[])),
+                comparison: None,
+            };
+            let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+            let (mut result, mut selected, _) =
+                read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
+                    .await
+                    .unwrap();
+            let output = result["text"].as_str().unwrap();
+            assert!(output.chars().count() <= tokens * 4);
+            let first = &result["receipts"][0];
+            let start = first["start"].as_u64().unwrap() as usize;
+            let end = first["end"].as_u64().unwrap() as usize;
+            let source = &text[start..end];
+            assert!(output.starts_with(source));
+            assert!(
+                source.contains(title),
+                "no complete result title at {padding} characters with {tokens} tokens"
+            );
+            if padding == 100 {
+                assert!(source.contains("Snippet: Solar Wind Search Results."));
+            }
+            let shown = delivered(&mut result, selected.clone());
+            omit_repeat(&mut result, &mut selected, &shown);
+            assert_eq!(result["already_delivered"], true, "replayed with {tokens} tokens");
+            assert_eq!(result["text"], "");
+            assert_eq!(result["receipts"], json!([]));
+        }
     }
 
     #[test]
