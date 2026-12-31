@@ -142,23 +142,23 @@ defaults to permitted pages; `engine: "google"` requests listings.
 
 ### Fetch, discovery and research
 
-Local fetch checks exact targets before dispatch, pins public DNS, trusts
+Local fetch checks targets before dispatch, pins public DNS, trusts
 only [bundled roots](../INVARIANTS.md#outbound-tls-trust-boundaries) and
 refuses proxies, cookies and compression.
-`web.follow_permitted_redirects` (ships on; literal `false` plus a restart
-turns it off) allows
+`web.follow_permitted_redirects` (ships on; restart-only) allows
 [up to three HTTPS hops](../INVARIANTS.md#public-web-evidence-requires-current-content-permission)
 to exact saved URLs. Policy gates found links
 ([PDF text](CONSOLE.md#pdf-text),
 [Firecrawl fallback](WEB_DECISION_ROUTER.md#read-authority-and-fallback)).
-Extraction drops scripts, styles, forms and marked-hidden (not CSS-hidden)
-content; complexity refusals save nothing.
+Extraction drops scripts, styles, forms, headers, navigation, footers and
+marked-hidden (not CSS-hidden) content; complexity refusals save nothing.
 
 Research starts from permitted URLs, seeds or cached pages (unseeded
-wildcards: `WEB_SEED_REQUIRED`). Robots checks spend crawl budget;
-unreadable robots confine crawling to seeds. `--engine provider` sends one
-short query and reads exact results within policy, group and read limits,
-following no seeds or links; listings grant nothing. Both modes check
+wildcards: `WEB_SEED_REQUIRED`). Robots checks spend budget;
+unreadable robots confine crawling to seeds. Links past 256 waiting are
+dropped (`candidate_limit`). `--engine provider` sends one short query and
+reads results within policy, group and read limits, following no seeds
+or links; listings grant nothing. Both modes check
 citation IDs and quotes against passages (whitespace aside).
 
 `/web job` and `/web jobs` inspect owner-bound work outliving the tab;

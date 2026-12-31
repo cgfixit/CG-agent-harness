@@ -445,6 +445,9 @@ impl WebTool {
         let mut site_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut site_last: BTreeMap<String, Instant> = BTreeMap::new();
         let mut robots: BTreeMap<String, Option<String>> = BTreeMap::new();
+        // A full queue drops further links but spends no budget, so it is
+        // reported at the end instead of ending the crawl.
+        let mut queue_filled = false;
         while let Some((raw, explicit)) = queue.pop_front() {
             self.check_enabled()?;
             // Read again after the last item's waits; nothing awaits between
@@ -493,6 +496,10 @@ impl WebTool {
                     None
                 };
                 self.check_enabled()?;
+                if coverage.budget_exhausted.is_some() {
+                    coverage.unvisited.push(raw);
+                    break;
+                }
                 robots.insert(origin.clone(), body);
             }
             if url.path() == "/robots.txt" && url.query().is_none() {
@@ -540,7 +547,7 @@ impl WebTool {
                 let current = self.policy_off_worker().await?;
                 for link in &page.links {
                     if queue.len() >= 256 {
-                        coverage.budget_exhausted.get_or_insert("candidate_limit".into());
+                        queue_filled = true;
                         break;
                     }
                     match current.authorize(link, group) {
@@ -565,6 +572,9 @@ impl WebTool {
             }
         }
         self.check_enabled()?;
+        if queue_filled {
+            coverage.budget_exhausted.get_or_insert("candidate_limit".into());
+        }
         coverage.unvisited.extend(queue.into_iter().map(|(u, _)| u).take(256));
         coverage.elapsed_ms = start.elapsed().as_millis();
         Ok(coverage)
@@ -1476,6 +1486,78 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(denied.code, "WEB_HOST_DENIED");
+        server.abort();
+    }
+
+    /// A page at `/docs/{name}` with one link to another site and 127 that no
+    /// other page has, as a wiki article has. `limits` is the `web` config
+    /// beside the shortest pace.
+    async fn link_rich_site(limits: &str) -> (tempfile::TempDir, WebTool, String, tokio::task::JoinHandle<()>) {
+        let fixture = Router::new()
+            .route(
+                "/robots.txt",
+                get(|| async { ([("content-type", "text/plain")], "User-agent: *\nAllow: /\n") }),
+            )
+            .route(
+                "/docs/{name}",
+                get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
+                    let own = if name == "lone" { 1 } else { 128 };
+                    let links: String = (1..own).map(|i| format!("<a href='/docs/{name}-{i}'>x</a>")).collect();
+                    (
+                        [("content-type", "text/html")],
+                        format!("<title>{name}</title><a href='https://other.invalid/page'>x</a>{links}"),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, fixture).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = AppConfig::from_str(&format!("web: {{pace_ms: 100{limits}}}"), Path::new("config.yaml")).unwrap();
+        let mut web = WebTool::new(dir.path(), &cfg).unwrap();
+        web.test_resolve = Some(("corpus.invalid".into(), address));
+        let root = format!("http://corpus.invalid:{}/", address.port()); // DevSkim: ignore DS137138 because the reserved .invalid name resolves to a loopback fixture.
+        web.allow_rule(&format!("{root}docs/*"), "manuals", &[], true).unwrap();
+        (dir, web, root, server)
+    }
+
+    /// The queue holds 256 waiting URLs. Filling it drops further links; it
+    /// spends no budget, so the pages already waiting are still read.
+    #[tokio::test]
+    async fn a_full_link_queue_does_not_end_the_crawl() {
+        let (_dir, web, root, server) = link_rich_site("").await;
+        let starts: Vec<String> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|name| format!("{root}docs/{name}"))
+            .collect();
+        let coverage = web.discover_from(Some("manuals"), &starts).await.unwrap();
+        for start in &starts {
+            assert!(coverage.searched.contains(start), "{start}: {:?}", coverage.searched);
+        }
+        // robots.txt is the tenth request of `per_site_pages`.
+        assert_eq!(coverage.searched.len(), 9, "{:?}", coverage.searched);
+        assert_eq!(coverage.budget_exhausted.as_deref(), Some("candidate_limit"));
+        assert!(coverage.searched.iter().all(|read| !coverage.unvisited.contains(read)));
+        server.abort();
+    }
+
+    /// A budget that runs out on a new origin's robots.txt leaves its pages
+    /// unvisited; nothing was asked, so robots was not unavailable.
+    #[tokio::test]
+    async fn a_budget_spent_before_robots_leaves_the_page_unvisited() {
+        let (_dir, web, root, server) = link_rich_site(", pages: 2").await;
+        web.allow_rule("https://other.invalid/*", "manuals", &[], true).unwrap();
+        let other = "https://other.invalid/page".to_string();
+        let coverage = web
+            .discover_from(Some("manuals"), &[format!("{root}docs/lone")])
+            .await
+            .unwrap();
+        assert_eq!(coverage.searched, [format!("{root}docs/lone")]);
+        assert_eq!(coverage.budget_exhausted.as_deref(), Some("page_limit"));
+        assert!(coverage.unvisited.contains(&other), "{:?}", coverage.unvisited);
+        assert!(coverage.skipped.is_empty(), "{:?}", coverage.skipped);
         server.abort();
     }
 
