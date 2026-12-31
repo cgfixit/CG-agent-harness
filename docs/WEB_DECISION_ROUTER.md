@@ -83,15 +83,19 @@ change. `WEB_FALLBACK_CAP` marks hourly/daily limits (daily emits
 Chat displays and saves citations matching delivered fields
 (`Finish: Blue`) and literal answers. Verify prose yourself.
 
-[Selection](../src/server/chat_web/evidence.rs) delivers ≤3 whole passages/read,
+[Selection](../src/server/chat_web/evidence.rs) credits ≤3 whole passages/read,
 ≤2/page across pages. arXiv favors unseen entries (ID, title, opening,
 ≤1,200 characters). “second paper arXiv ID” selects #2. Completed ID lists
 require verified headers. End single-listing prompts with “Report positions
 1 through 5 in order with the arXiv ID and title for each.” Buffered
-answers mark gaps per snapshot (2–10 positions). Result-title queries
-favor the first numbered title plus whole ranked passages.
-Contiguous follow-ups preserve order. Dated revisions stop at headings,
-quoting adjacent passages within snapshots.
+answers mark gaps per snapshot (2–10 positions). Contiguous follow-ups
+preserve order. Dated revisions stop at headings, quoting adjacent passages
+within snapshots.
+
+With one URL, start chat with `Read <URL> once. Use only this URL.`
+Tools close after success. Result-title queries favor the first numbered
+title plus whole ranked passages.
+
 [Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
 dates, probabilities, funder roles and collaboration sentences (600
 characters, actor and capacity), citing editions, issues, notices, signers,
@@ -118,20 +122,20 @@ citations to URLs.
 including rejections.
 
 Batches validate before dispatch. Overflow (`WEB_TOOL_LIMIT`) or total
-failure withdraws tools. Closing reminders cover overflow, multiple passage
-rounds and window stops after one successful chat read when space permits.
-An empty answer gets one tools-off retry; `WEB_FINAL_EMPTY` counts in
-`tool_failures` despite successful reads. Loops keep passages through
-inference failures; the last counted turn requests gaps. `GOAL_DONE` reports unverified completion and requests one bounded
+failure withdraws tools. Reminders cover overflow, multiple passage rounds
+and single-read or window stops when space permits. Empty answers get one
+tools-off retry. `WEB_FINAL_EMPTY` increments `tool_failures` despite successful
+reads. Loops retain passages across inference failures. The last counted turn
+requests gaps. `GOAL_DONE` reports unverified completion and requests bounded
 tools-off synthesis for opt-in publication revisions with retained passages.
 
 ### Budgets and verification
 
 Defaults (`web.total_tokens` 28,000, `web.evidence_tokens` 6,000,
-`web.chat_tool_calls` 30) fit a verified 32,768-token window, reserving
-room for offered tools (opt-in `web_select` too), a reply, restored
-evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses an
-unfitting batch; `WEB_TOOLS_WITHHELD` keeps room to answer after evidence.
+`web.chat_tool_calls` 30) fit 32,768 tokens, reserving tools (including
+opt-in `web_select`), reply, restored evidence and minimal results before
+reads. `WEB_TOKEN_BUDGET` refuses oversized batches. `WEB_TOOLS_WITHHELD`
+reserves answer space.
 Typed publication-correction loops admit 3 distinct whole passages per
 URL, 6 overall (rereads and digests included). A finite completion budget
 keeps half (up to the reply cap) for planning and synthesis; first-call
