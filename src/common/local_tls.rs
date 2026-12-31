@@ -72,7 +72,7 @@ impl ServerCertVerifier for OwnedCertificate {
             message,
             cert,
             signature,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
         )
     }
     fn verify_tls13_signature(
@@ -85,11 +85,11 @@ impl ServerCertVerifier for OwnedCertificate {
             message,
             cert,
             signature,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
         )
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -114,7 +114,7 @@ pub fn client_config(certificate: Vec<u8>, host: &str) -> Result<rustls::ClientC
         )
         .map_err(|_| "owned certificate has invalid name, validity, or key usage")?;
     Ok(
-        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|_| "TLS protocols unavailable")?
             .dangerous()

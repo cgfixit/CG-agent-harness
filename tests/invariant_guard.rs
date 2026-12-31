@@ -1257,7 +1257,8 @@ fn release_builds_leave_out_test_support() {
 
 /// `deny.toml` and `desktop/deny.toml` each carry a `[bans].deny` list of
 /// telemetry and analytics SDK crates (the CI half of the otel-hardening
-/// skill's T5 sweep, #297). cargo-deny matches exact names and stays silent
+/// skill's T5 sweep, #297), plus `ring` (one TLS crypto library).
+/// cargo-deny matches exact names and stays silent
 /// about a banned crate that is absent from the graph, so a name added to one
 /// file and not the other, or misspelled in one, would never surface at check
 /// time. Both lists must be the same entries in the same order.
