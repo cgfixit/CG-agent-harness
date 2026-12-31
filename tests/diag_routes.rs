@@ -1068,6 +1068,11 @@ async fn auditor_turn_reads_logs_through_bounded_tools() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["reply"].as_str().unwrap_or(""), "The audit log is available.");
+    // The console's event for a listing counts its allowlist entries.
+    assert_eq!(
+        body["web_tools"],
+        json!([{"tool":"logs_list","ok":true,"file":null,"rows":5}])
+    );
 
     let requests = model.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2, "{requests:?}");
@@ -1164,6 +1169,18 @@ async fn auditor_turn_reads_logs_through_bounded_tools() {
     assert_eq!(status, 200, "{body}");
     let calls = audit_rows(&s, "diag_tool_call");
     let stats = &calls[calls.len() - 2..];
+    // The console's event counts the log rows tallied, as the model's result
+    // does; the audit row counts the groups.
+    let sent = model.last_request().unwrap();
+    let tallied = sent["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    let tallied: Value = serde_json::from_str(tallied).unwrap();
+    assert!(tallied["rows"].as_u64().unwrap() > stats[1]["rows"].as_u64().unwrap());
+    assert_eq!(
+        body["web_tools"][1],
+        json!({"tool":"logs_stats","ok":true,"file":"audit.jsonl","rows":tallied["rows"]})
+    );
     assert_eq!(
         stats[0]["outcome"], "DIAG_TOOL_ARGUMENTS",
         "an invalid group_by is refused"
