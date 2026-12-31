@@ -276,7 +276,7 @@ fn user_payload(u: &UserSummary) -> Value {
         "disabled": u.disabled,
         "created_ts": u.created_ts,
         "last_login_ts": u.last_login_ts,
-        "locked": u.locked_until_ts.is_some(),
+        "locked": crate::common::authn::is_locked(u.locked_until_ts, crate::common::now_ts()),
         "must_change_password": u.must_change_password,
     })
 }
@@ -1099,5 +1099,15 @@ mod tests {
         let listed = user_payload(&user);
         assert_eq!(listed["user_id"], identity["user_id"]);
         assert_eq!(listed["role"], "operator");
+        // A failure below the threshold, or a lockout that ran out, leaves a past
+        // time behind: that account signs in, so it is not listed as locked.
+        let now = crate::common::now_ts();
+        for (until, locked) in [(None, false), (Some(now - 1.0), false), (Some(now + 60.0), true)] {
+            let user = UserSummary {
+                locked_until_ts: until,
+                ..user.clone()
+            };
+            assert_eq!(user_payload(&user)["locked"], locked, "{until:?}");
+        }
     }
 }
