@@ -45,10 +45,10 @@ pub const FALLBACK_CAP: &str = "WEB_FALLBACK_CAP";
 /// The ledger could not be opened, read or written: the paid hop is refused.
 pub const UNITS_UNAVAILABLE: &str = "WEB_UNITS_UNAVAILABLE";
 
-const LEDGER_FILE: &str = "web_units.sqlite";
+pub(crate) const LEDGER_FILE: &str = "web_units.sqlite";
 /// Written once the ledger first holds its schema: a later missing ledger file
 /// then refuses instead of starting again from zero.
-const MARKER_FILE: &str = "web_units.established";
+pub(crate) const MARKER_FILE: &str = "web_units.established";
 /// Open limit. With two days kept and SQLite reusing freed pages, even the
 /// highest ceilings (100,000 units a day each) stay well under it.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -140,7 +140,7 @@ pub struct Reservation {
 /// The durable ledger. Holds only paths and ceilings: every call opens its own
 /// connection, so it is safe to share across snapshots and threads. Every
 /// method blocks (SQLite and fsync); async callers go through
-/// [`WebTool::reserve_units`] and [`WebTool::release_unsent`].
+/// [`WebTool::reserve_units`].
 #[derive(Debug)]
 pub struct Ledger {
     dir: PathBuf,

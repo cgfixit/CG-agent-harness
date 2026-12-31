@@ -20,7 +20,7 @@
 | `AUTH_REQUIRED`, login refused | Session expired, revoked or evicted | Sign in ([account caps](SECURE_RESEARCH.md#account-storage-and-recovery)). |
 | `AUTH_LIMIT` | Account or session cap | Check both inventories. |
 | `WEB_SEARCH_COOLDOWN` | Paused after challenge, block or quota failure | Provider code and cooldown ([providers](WEB_DECISION_ROUTER.md#provider-selection)). |
-| `WEB_UNITS_UNAVAILABLE`, `WEB_SEARCH_DAILY_CAP` | Paid ledger unavailable or UTC-day allocation spent | Inspect provider and ledger metadata; eligible fallbacks may serve. |
+| `WEB_UNITS_UNAVAILABLE`, `WEB_SEARCH_DAILY_CAP` | Paid ledger unavailable or UTC-day allocation spent | Restore `tools/web_units.sqlite` or delete it and `tools/web_units.established`; caps reset at 00:00 UTC. |
 | Home lock or port taken | Another server owns it | Quit it, or use another home and port. |
 | App waits at startup | OS file access or incomplete bundle | Answer macOS prompts; run the whole bundle from Applications. |
 | Config change ignored | Wrong home or restart-only key | Check Setup and [reloadable limits](INSTALL.md#reload-limits-without-a-restart); a closed window leaves the backend up. |
