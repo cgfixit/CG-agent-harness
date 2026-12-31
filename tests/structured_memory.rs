@@ -1701,7 +1701,13 @@ async fn invalid_schema_busy_cancel_and_bounds_are_truthful() {
     let (finished, (run_id, cancelled)) = tokio::join!(start, cancel);
     assert_eq!(cancelled.0, 200, "{}", cancelled.1);
     assert_eq!(cancelled.1["state"], "cancelled");
-    assert!(finished.0 == 200 || finished.0 == 400, "{finished:?}");
+    // The start request answers with the cancelled run's record, not an error.
+    assert_eq!(
+        (finished.0, finished.1["state"].as_str()),
+        (200, Some("cancelled")),
+        "{finished:?}"
+    );
+    assert_eq!(finished.1["id"], run_id.as_str());
     assert_eq!(s.get_json("/api/structured-memory/proposals").await.1["count"], 0);
     let viewed = s
         .get_json(&format!("/api/structured-memory/consolidation/{run_id}"))

@@ -121,15 +121,17 @@ jobs:
             const pr = (await github.rest.pulls.get({
               owner, repo, pull_number: Number(process.env.PR_NUMBER),
             })).data;
+            // Merged, closed or pushed to meanwhile: ordinary, so no red run.
+            // Without `finished`, publish still closes this check as failure.
             if (pr.state !== "open") {
-              core.setFailed(`PR #${pr.number} is ${pr.state}; nothing to evaluate`);
+              core.info(`PR #${pr.number} is ${pr.state}; nothing to evaluate`);
               return;
             }
 
             const markedSha = process.env.MARKED_HEAD_SHA || "";
             const liveSha = (pr.head && pr.head.sha) || "";
             if (markedSha !== liveSha) {
-              core.setFailed(`head sha changed between mark and evaluate: marker ${markedSha}, evaluate ${liveSha}`);
+              core.info(`head sha changed between mark and evaluate: marker ${markedSha}, evaluate ${liveSha}`);
               return;
             }
 

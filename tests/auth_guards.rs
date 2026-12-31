@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use reqwest::Method;
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn guarded_routes() -> Vec<(Method, &'static str, serde_json::Value)> {
     vec![
@@ -870,11 +870,9 @@ async fn an_admin_write_whose_account_changes_mid_body_is_refused() {
             _ => unreachable!(),
         })
         .await;
-        assert!(
-            status == 401 || status == 403,
-            "{change}: {}",
-            text.lines().next().unwrap_or("")
-        );
+        // The raw reply, headers included; its body is the last line.
+        let reply: Value = serde_json::from_str(text.lines().last().unwrap_or("")).unwrap_or_default();
+        assert_eq!((status, code(&reply).as_str()), (401, "AUTH_REQUIRED"), "{change}");
         assert_eq!(changes(&s), 1, "{change}: the mode change ran");
         mgr.enable_user("boss").ok();
         mgr.set_role("boss", "admin").unwrap();

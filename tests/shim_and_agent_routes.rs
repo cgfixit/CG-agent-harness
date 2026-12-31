@@ -936,13 +936,9 @@ async fn malformed_run_ids_never_reach_the_child() {
     let (status, resp) = s.get_json(&format!("/api/agent/runs/{huge}")).await;
     assert_eq!(status, 400);
     assert_eq!(resp["detail"]["details"]["run_id"].as_str().unwrap().len(), 64);
-    // Traversal-shaped ids never route at all.
-    let resp = s
-        .req(reqwest::Method::GET, "/api/agent/runs/..%2F..%2Fetc")
-        .send()
-        .await
-        .unwrap();
-    assert!(resp.status().as_u16() == 400 || resp.status().as_u16() == 404);
+    // An encoded traversal routes as one segment, and is refused as an id.
+    let (status, resp) = s.get_json("/api/agent/runs/..%2F..%2Fetc").await;
+    assert_eq!((status, code(&resp).as_str()), (400, "INVALID_RUN_ID"), "{resp}");
     // Publish requires a reason; confirm is not defaulted (a missing confirm is still forwarded as absent).
     let (status, resp) = s
         .post_json(&format!("/api/agent/runs/{HEX32}/publish"), json!({}))

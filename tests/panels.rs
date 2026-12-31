@@ -2030,3 +2030,49 @@ async fn netconnect_diag_route_refuses_closed_gates_and_dials_only_config_target
     assert!(listener.accept().is_err(), "a refused method must not connect");
     assert!(model.requests.lock().unwrap().is_empty());
 }
+
+// -------------------------------------------------------------- refusals
+
+/// Each refusal names its own reason: a caller, and the console's advice, read
+/// the code, and several of these share a status.
+#[tokio::test]
+async fn malformed_and_unknown_requests_name_their_own_code() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let (status, session) = s.post_json("/api/sessions", json!({"title": "no goal"})).await;
+    assert_eq!(status, 201, "{session}");
+    let sid = session["session_id"].as_str().unwrap();
+    let stage = format!("/api/sessions/{sid}/goal-stage");
+    let id = "0123456789abcdef".repeat(2);
+    let replay = json!({"reason": "again", "confirm": true});
+    for (path, body, status, expected) in [
+        ("/api/memory/add", json!({"text": " "}), 400, "MEMORY_NOTE_EMPTY"),
+        ("/api/memory/forget", json!({"id": " "}), 400, "MEMORY_NOTE_ID_REQUIRED"),
+        (stage.as_str(), json!({"branch": "claude/topic"}), 400, "GOAL_REQUIRED"),
+        (
+            "/api/loop/start",
+            json!({"session_id": sid, "goal": "x".repeat(2001)}),
+            400,
+            "LOOP_GOAL_TOO_LONG",
+        ),
+        (
+            "/api/chat/fetch-confirm",
+            json!({"id": id, "approve": true}),
+            404,
+            "WEB_CONFIRM_GONE",
+        ),
+        ("/api/notifications/short/replay", replay, 400, "INVALID_DELIVERY_ID"),
+    ] {
+        let (got, reply) = s.post_json(path, body).await;
+        assert_eq!((got, code(&reply).as_str()), (status, expected), "{path}: {reply}");
+    }
+    for (path, status, expected) in [
+        ("/api/agent/schedules/short".to_string(), 400, "INVALID_SCHEDULE_ID"),
+        (format!("/api/agent/schedules/{id}"), 404, "SCHEDULE_NOT_FOUND"),
+        (format!("/api/web/research/jobs/{id}"), 404, "WEB_JOB_NOT_FOUND"),
+    ] {
+        let (got, reply) = s.get_json(&path).await;
+        assert_eq!((got, code(&reply).as_str()), (status, expected), "{path}: {reply}");
+    }
+    assert!(model.requests.lock().unwrap().is_empty(), "a refusal reached the model");
+}
