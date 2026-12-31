@@ -1636,16 +1636,20 @@ async fn run_inner(
         let final_tools = !available.is_empty();
         let choice = &response["choices"][0];
         let message = &choice["message"];
+        let on_truncation = |failure: crate::common::errors::HarnessError| {
+            if !loop_turn && choice["finish_reason"] == "length" {
+                with_read_diagnostics(
+                    failure.detail("finish_reason", "length").detail("truncated", true),
+                    &events,
+                )
+            } else {
+                failure
+            }
+        };
         // `"tool_calls": null` (sent by some servers on a plain answer) is no calls.
         let has_calls = response_has_calls(&response);
         if choice["finish_reason"] != "tool_calls" && !has_calls {
-            let mut reply = parse_chat_response(&response, model).map_err(|failure| {
-                if !loop_turn && failure.details["truncated"] == true {
-                    with_read_diagnostics(failure, &events)
-                } else {
-                    failure
-                }
-            })?;
+            let mut reply = parse_chat_response(&response, model).map_err(on_truncation)?;
             if revision_system.is_some() {
                 // The fitted passages are a prefix. In this tools-off turn
                 // their order cannot change, so the visible S identifiers stay bound.
@@ -1738,16 +1742,19 @@ async fn run_inner(
             .as_array()
             .filter(|calls| !calls.is_empty())
             .ok_or_else(|| {
-                error(
+                on_truncation(error(
                     "WEB_TOOL_RESPONSE",
                     "model must return valid read-only tool calls or a complete answer",
-                )
+                ))
             })?;
         // Some OpenAI-compatible servers (older Ollama streaming among them) end a
         // complete tool-call message with `stop` instead of `tool_calls`. Either
         // is a finished message; `length` or anything else is not.
         if !matches!(choice["finish_reason"].as_str(), Some("tool_calls" | "stop")) || available.is_empty() {
-            return Err(error("WEB_TOOL_LIMIT", "model exceeded the bounded tool protocol"));
+            return Err(on_truncation(error(
+                "WEB_TOOL_LIMIT",
+                "model exceeded the bounded tool protocol",
+            )));
         }
         // #1231 decision 6: a well-formed batch larger than the allowance left
         // (`remaining` is above zero whenever tools were offered) runs the

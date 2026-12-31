@@ -83,13 +83,13 @@ change. `WEB_FALLBACK_CAP` marks hourly/daily limits (daily emits
 Chat displays and saves citations matching delivered fields
 (`Finish: Blue`) and literal answers. Verify prose yourself.
 
-[BM25](../src/server/chat_web/evidence.rs) delivers ≤3 whole passages/read,
+[Selection](../src/server/chat_web/evidence.rs) delivers ≤3 whole passages/read,
 ≤2/page across pages. arXiv favors unseen entries (ID, title, opening,
 ≤1,200 characters). “second paper arXiv ID” selects #2. Completed ID lists
-require verified headers. For one listing, end with “Report positions
+require verified headers. End single-listing prompts with “Report positions
 1 through 5 in order with the arXiv ID and title for each.” Buffered
 answers mark gaps within one snapshot (2–10 positions). Result-title
-queries favor the first numbered title. Contiguous follow-ups preserve
+queries preserve the first numbered title when it fits. Contiguous follow-ups preserve
 order. Dated revisions stop at headings, quoting adjacent passages
 within snapshots.
 [Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
@@ -103,7 +103,7 @@ routing. Check `web_observation` hashes per turn/channel. Missing scans
 mean unknown coverage. Cached/restored passages need no HTML.
 
 Loops audit new ranges (`web_loop_batch`). With `GOAL_DONE`, replaying
-an unchanged cached page can trigger tools-off synthesis before dispatch.
+unchanged cached pages can trigger tools-off synthesis before dispatch.
 Refreshes proceed. A fruitless third pass withdraws tools (`web_replay_stop`).
 
 Changed evidence triggers digests (≤1,024 tokens). Invalid JSON fails
@@ -127,7 +127,7 @@ tools-off synthesis for opt-in publication revisions with retained passages.
 
 ### Budgets and verification
 
-Shipped budgets (`web.total_tokens` 28,000, `web.evidence_tokens` 6,000,
+Defaults (`web.total_tokens` 28,000, `web.evidence_tokens` 6,000,
 `web.chat_tool_calls` 30) fit a verified 32,768-token window, reserving
 room for offered tools (opt-in `web_select` too), a reply, restored
 evidence and minimal results before reads. `WEB_TOKEN_BUDGET` refuses an
@@ -137,9 +137,9 @@ URL, 6 overall (rereads and digests included). A finite completion budget
 keeps half (up to the reply cap) for planning and synthesis; first-call
 usage calibrates restored evidence.
 
-Identical cached selections return `already_delivered` without repeating
-passages or receipts. Truncated answers fail.
-`/api/chat` puts successful read metadata in `detail.details.web_reads`.
+Cached duplicates return `already_delivered` without passages or receipts.
+Truncated answers or tool calls fail. `/api/chat` preserves read metadata
+in `detail.details.web_reads`.
 
 `web.run_limits` (default off) pre-counts searches and reads; excess calls
 return `WEB_RUN_BUDGET`. [Server loops](CONSOLE.md#71-sessions-and-bounded-chat-continuation)

@@ -1129,8 +1129,16 @@ pub(super) async fn read<'a>(
                     .filter(|p| p.start < entry.end() && p.end > entry.start())
                     .take(3)
                     .collect();
-                // Leave a slot for relevance. An oversized entry gets no preference.
-                if spans.len() <= 2 {
+                let whole_chunk_fits = spans
+                    .iter()
+                    .any(|p| p.start <= entry.start() && p.end >= entry.end() && p.text.chars().count() <= text_limit);
+                if !whole_chunk_fits {
+                    selected.extend(
+                        source_span(&selected_page.text, all, entry.start(), entry.end())
+                            .filter(|p| p.text.chars().count() <= text_limit),
+                    );
+                }
+                if selected.is_empty() && spans.len() <= 2 {
                     selected.extend(spans.into_iter().cloned());
                 }
             }
