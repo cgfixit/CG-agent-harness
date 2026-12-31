@@ -3621,7 +3621,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // the operator then raised the cap by 20 (2026-12-18) to 1040.
     // why: operator-requested (2026-12-25) refresh-and-trim (1013 to 908 words); lowered to 930, which leaves
     // room only for the rule-enforcer rows of the CI lint change made the same day.
-    ("AGENTS.md", Agent, 930),
+    // why: operator-requested (2026-12-31) ~30% trim (924 to 679 words); lowered to 680.
+    ("AGENTS.md", Agent, 680),
     // why: the per-session summary moved here from .claude/CLAUDE.md so Claude Code loads one file.
     // why: now `@AGENTS.md` plus Claude-only lines; 183 words, rounded up to the next 100.
     // why: operator-requested (2026-11-22) ~10% trim (377 to 334 words); lowered to 340.
