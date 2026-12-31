@@ -468,15 +468,13 @@ impl Notifier {
                 std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
             }
         }
+        // Held from read to write: overlapping revocations each keep the other's owner.
+        let mut suppressed = self.0.suppressed_owners.lock().unwrap_or_else(|p| p.into_inner());
         let mut owners = revoked_owners(&self.0.home)?;
         owners.insert(owner.to_string());
         let body = serde_json::to_vec(&json!({"version": 1, "owners": owners}))?;
         crate::common::atomic::write_atomic(path, &body, Some(0o600))?;
-        self.0
-            .suppressed_owners
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(owner.to_string());
+        suppressed.insert(owner.to_string());
         Ok(self
             .0
             .settings
