@@ -4954,6 +4954,165 @@ async fn an_empty_reply_after_two_web_reads_retries_once_and_keeps_only_delivere
     task.abort();
 }
 
+/// #1548: a browser `/loop` continues from what its earlier turns read, as a
+/// server run does, and only that loop does.
+#[tokio::test]
+async fn a_browser_loop_continues_its_own_receipts_and_nothing_else_does() {
+    use cgagentharness::common::{now_ts, sha256_hex};
+
+    let model = common::start_mock_model().await;
+    // Even a cache miss can reach only the loopback fixture.
+    let (address, reads, task) = listing_fixture().await;
+    let s = common::spawn_server(
+        &model.base_url(),
+        common::ServerOptions {
+            web_resolve: Some(("arxiv.org".into(), address)),
+            ..common::ServerOptions::default().with("logging.audit_queue_lines", "0")
+        },
+    )
+    .await;
+    let url = "https://arxiv.org/list/cs.AI/new?skip=0&show=25";
+    let allow = || s.post_json("/api/web/allow", json!({"url":url}));
+    assert_eq!(allow().await.0, 200);
+    let cache = |year: &str| {
+        let text: String = (1..=12)
+            .map(|i| format!("[{i}] arXiv:{year}.{i:05}\nTitle: Paper {i}\nAuthors: Example\n\n"))
+            .collect();
+        let page = json!({
+            "url":url, "title":"Listing", "text":text, "links":[], "status":200, "content_type":"text/plain",
+            "bytes":text.len(), "transfer_bytes":text.len(), "chars":text.len(), "fetched_at":now_ts(),
+            "content_hash":sha256_hex(&text), "extraction_version":1, "policy_revision":s.state.web.policy().unwrap().revision
+        });
+        let dir = s.home.join("tools/web_cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{}.json", sha256_hex(url))), page.to_string()).unwrap();
+    };
+    let goal = |pages: &str| format!("{url}\nList the first {pages} papers there, with only their arXiv IDs in order.");
+    let script = || {
+        let args = ["first ten papers arXiv ID", "remaining paper IDs in order"]
+            .map(|query| json!({"url":url,"query":query,"refresh":false}).to_string());
+        let batch = tool_batch(&[("web_fetch", args[0].as_str()), ("web_fetch", args[1].as_str())]);
+        // New evidence is digested before the answer; this one is refused as not JSON.
+        let digest = common::ok_reply("no digest", 5, 1);
+        let (progress, done) = (
+            common::ok_reply("Progress noted.", 20, 5),
+            common::ok_reply("GOAL_DONE", 20, 5),
+        );
+        json!([batch.clone(), digest.clone(), progress, batch, digest, done])
+    };
+    let session = || async {
+        let (_, session) = s.post_json("/api/sessions", json!({})).await;
+        let sid = session["session_id"].as_str().unwrap().to_owned();
+        let set = json!({"goal":goal("ten"),"web_mode":"fetch"});
+        assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), set).await.0, 200);
+        sid
+    };
+    // The positions one turn delivered, whether its prompt held earlier passages, and its reply.
+    let turn = |sid: String, loop_id: &'static str| {
+        let (s, model) = (&s, &model);
+        async move {
+            let sent = model.requests.lock().unwrap().len();
+            let body = json!({"message":"continue","session_id":sid,"loop":true,"loop_id":loop_id});
+            let (status, reply) = s.post_json("/api/chat", body).await;
+            assert_eq!(status, 200, "{reply}");
+            let positions: Vec<u32> = reply["web_tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|call| call["result"]["text"].as_str().unwrap_or("").lines())
+                .filter_map(|line| line.trim().strip_prefix('[')?.split(']').next()?.parse().ok())
+                .collect();
+            let first = model.requests.lock().unwrap()[sent]["messages"].to_string();
+            let restored = first.matches("] arXiv:").count();
+            (positions, restored, reply["reply"].as_str().unwrap().to_owned())
+        }
+    };
+    let new_ranges = || -> Vec<u64> {
+        s.audit_log()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|row| row["event"] == "web_loop_batch")
+            .map(|row| row["new_ranges"].as_u64().unwrap())
+            .collect()
+    };
+    let (one, two) = ("a1a1a1a1a1a1a1a1", "b2b2b2b2b2b2b2b2");
+    let fresh = (1..=6).collect::<Vec<u32>>();
+
+    cache("2501");
+    let sid = session().await;
+    model.set_reply(script());
+    assert_eq!(
+        turn(sid.clone(), one).await,
+        (fresh.clone(), 0, "Progress noted.".into())
+    );
+    let (positions, restored, answer) = turn(sid.clone(), one).await;
+    assert_eq!((positions, restored), (vec![7, 8, 9, 10], 6));
+    let ids: String = (1..=10).map(|i| format!("{i}. 2501.{i:05}\n")).collect();
+    assert_eq!(answer, format!("{ids}\nGOAL_DONE"));
+    assert_eq!(new_ranges(), [6, 4]);
+    let (_, saved) = s.get_json(&format!("/api/sessions/{sid}")).await;
+    assert_eq!(saved["messages"][3]["content"], answer);
+
+    // A server run over the same script delivers the same ranges.
+    let run_sid = session().await;
+    model.set_reply(script());
+    let start = json!({"session_id":run_sid,"max_turns":2,"cooldown_ms":0});
+    let (status, started) = s.post_json("/api/loop/start", start).await;
+    assert_eq!(status, 200, "{started}");
+    let run_id = started["run"]["run_id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while s.loop_run(run_id).await["state"] == "running" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(new_ranges()[2..], [6, 4]);
+
+    // What ends or changes the loop between two turns leaves nothing to restore.
+    for change in ["new loop", "stop", "goal", "page"] {
+        let sid = session().await;
+        cache("2501");
+        model.set_reply(script());
+        assert_eq!(turn(sid.clone(), one).await.0, fresh);
+        let mut next = one;
+        match change {
+            "new loop" => next = two,
+            "stop" => assert_eq!(s.post_json("/api/chat/cancel", json!({})).await.0, 200),
+            "goal" => {
+                let set = json!({"goal":goal("nine"),"web_mode":"fetch"});
+                assert_eq!(s.post_json(&format!("/api/sessions/{sid}/goal"), set).await.0, 200);
+            }
+            _ => cache("2502"),
+        }
+        let (positions, restored, _) = turn(sid, next).await;
+        assert_eq!((positions, restored), (fresh.clone(), 0), "{change}");
+    }
+    // A withdrawn permission hides what was read under it.
+    let sid = session().await;
+    cache("2501");
+    model.set_reply(script());
+    assert_eq!(turn(sid.clone(), one).await.0, fresh);
+    // Another rule keeps the web on: an empty allowlist refuses the whole turn.
+    let other = json!({"url":"http://docs.example/docs/item"}); // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+    assert_eq!(s.post_json("/api/web/allow", other).await.0, 200);
+    assert_eq!(s.post_json("/api/web/deny", json!({"url":url})).await.0, 200);
+    let (positions, restored, answer) = turn(sid, one).await;
+    assert_eq!((positions, restored), (vec![], 0));
+    assert!(!answer.contains("2501."), "{answer}");
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    task.abort();
+
+    // The id is refused where it means nothing, and when malformed.
+    for body in [
+        json!({"message":"x","loop_id":one}),
+        json!({"message":"x","loop":true,"loop_id":"short"}),
+        json!({"message":"x","loop":true,"loop_id":"../../../../../../etc"}),
+    ] {
+        assert_eq!(s.post_json("/api/chat", body).await.0, 422);
+    }
+}
+
 /// The measured failure (issue #772): a search succeeds, the read of its
 /// result is refused, tools are withdrawn, and the model returns no text on
 /// the call that offers none. Before, that was 502 EMPTY_MODEL_RESPONSE and

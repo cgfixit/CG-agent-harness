@@ -137,6 +137,10 @@ pub struct ChatRequest {
     /// True only for console /loop turns (JSON key `loop`).
     #[serde(default, rename = "loop")]
     pub loop_turn: bool,
+    /// Random id of the browser loop this turn belongs to. It only selects
+    /// what the server kept for that loop, and grants nothing.
+    #[serde(default)]
+    pub loop_id: Option<String>,
     /// Optional per-request explicit fact selection. Overrides session selection.
     #[serde(default)]
     pub selected_facts: Option<Vec<StructuredFactSelection>>,
@@ -162,6 +166,11 @@ impl Validate for ChatRequest {
         let mut bad = Vec::new();
         if !len_ok(&self.message, 1, MAX_MESSAGE_LEN) {
             bad.push("message".into());
+        }
+        if self.loop_id.as_ref().is_some_and(|id| {
+            !self.loop_turn || !(16..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+        }) {
+            bad.push("loop_id".into());
         }
         if let Some(m) = &self.model {
             if !len_ok(m, 0, MAX_MODEL_LEN) {

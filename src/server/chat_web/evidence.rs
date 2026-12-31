@@ -68,6 +68,16 @@ const MAX_LISTED: usize = 64;
 const MAX_REFUSED: usize = 32;
 
 impl RunEvidence {
+    /// What a browser loop may carry: what was read, never a search grant.
+    pub(crate) fn receipts_only(self) -> Self {
+        Self {
+            receipts: self.receipts,
+            queries: self.queries,
+            packet: self.packet,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn has_revision_passages(&self, goal: &str) -> bool {
         !self.receipts.is_empty() && Comparison::for_goal(goal).is_some_and(Comparison::uses_verbatim_answer)
     }
