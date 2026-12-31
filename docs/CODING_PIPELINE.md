@@ -80,11 +80,11 @@ basenames protect known sensitive names, not secrets in arbitrary files.
 `FILE` blocks can write new or fully displayed files. `EDITS` binds an
 existing file hash and one unique nonempty span of the shown excerpt to a
 replacement. Malformed, ambiguous, mixed or incomplete proposals refuse
-whole. Injection and size checks cover final content, protected-path
+whole. Injection, code-shape and size checks cover final content, protected-path
 controls every equivalent destination; symlinks refuse. Writes recheck
 originals and roll back; a failed rollback quarantines the run
 ([contract](../INVARIANTS.md#nothing-lands-before-it-is-judged)). A failed
-check feeds bounded output to the next iteration, which also sees files the
+check feeds bounded output to the next iteration, which sees files the
 run created (cloud planners included, redacted). Never edit a live
 workspace concurrently.
 

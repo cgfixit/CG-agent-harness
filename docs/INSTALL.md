@@ -92,7 +92,7 @@ moving the bundle. [Desktop](DESKTOP.md) covers signing and Gatekeeper.
 
 ## 6. First run
 
-Fresh homes seed accounts, HTTPS and a Google search URL rule. Launch the app or visit the address `serve` prints. Fresh
+Fresh homes seed accounts, HTTPS and the `https://www.google.com/*` URL rule. Launch the app or visit the address `serve` prints. Fresh
 `admin` must replace the setup code with a password of at least 12
 characters. **Harness → Setup and recovery** (Cmd and +) shows the code;
 standalone users read private `<home>/setup-code`. **Where's my setup

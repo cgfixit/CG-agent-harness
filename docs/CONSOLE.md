@@ -47,7 +47,7 @@ minutes; a timer over a minute late (hidden tabs) stops it.
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist state under `loops/` and recheck the owner per turn; a
 restart marks them `failed`. Attachment and manual loops run in the
-browser. Each turn has its own `web.run_limits` counters. A failed
+browser. Their turns each have separate `web.run_limits` counters. A failed
 server-run turn retries after a doubling pause; while the model server is
 down (refused or reset connection, HTTP 502–504) it retries past
 `loop.max_failures` for up to two minutes. Server loops wait up to two
@@ -158,7 +158,7 @@ split the reason at the last `::`. In web queries `--` ends flags.
 
 ### Text-file attachments and prompt preview
 
-The picker takes up to three `.txt`, `.md`, `.json`, `.yaml`, `.csv`, `.log`,
+The picker takes up to three `.txt`, `.md`, `.json`, `.yaml`/`.yml`, `.csv`, `.log`,
 `.docx` or `.pdf` files of at most 15 MiB; YAML stays text, never parsed. `/prompt` uploads and previews fenced
 text for the next message. Owner-scoped pins (up to 12)
 supply matching passages to later local turns; `/session unpin` clears

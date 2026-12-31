@@ -43,8 +43,8 @@ Three consecutive failures stop work. Stuck frames have bounded waits.
   The [Mac check](../scripts/e2e-live-mac.py) saves `report.page_evidence` and
   the answer under `youtube_evidence` in `--out` (seven-day workflow artifact).
   Verify first-ten rank manually after title/channel checks.
-- With `browser.takeover.enabled` (shipped true), job owners can approve
-  mid-action requests or forms within 5s of clicking or pressing Enter.
+- With `browser.takeover.enabled` (shipped true), job owners can approve or deny
+  mid-action requests/forms within 5s of clicking or pressing Enter.
   Finish awaits both and in-flight writes. `POST /api/browser/jobs/{job_id}/approve`
   requires request ID, body SHA-256, confirmation and reason. Approval binds
   method, URL and body, rechecking sign-in after policy reads. Password

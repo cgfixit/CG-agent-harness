@@ -21,5 +21,7 @@ disposable fixture state, not the operator's home; no cloud LLM is called.
 - [`web_extraction_probe.rs`](web_extraction_probe.rs): extraction acceptance;
   `--serve` opens a disposable authenticated HTTP console for manual checks,
   requiring `CGAGENTHARNESS_W1_PROBE_PASSWORD` for its admin login.
+- [`browser_policy.rs`](browser_policy.rs): prints the browser session authority's
+  decisions for a fixed script; launches no Chrome.
 
 Fixtures: [tests/fixtures/](../tests/fixtures/README.md).
