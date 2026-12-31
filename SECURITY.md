@@ -1,8 +1,7 @@
 # Security policy
 
-CGagentHarness is early software (`0.1.x` / `main`): a loopback-only Rust chat
-and coding harness. Sessions, memory notes, the chat persona and the bounded
-public-web cache and research controller are local surfaces.
+CGagentHarness is early software: a loopback-only Rust chat
+and coding harness.
 
 ## Supported versions
 
@@ -11,7 +10,7 @@ public-web cache and research controller are local surfaces.
 | `0.1.x` and `main` | Yes; expect breaking changes. |
 | Anything else | No published support window |
 
-There is no LTS release yet. Fixes land on `main`.
+Fixes land on `main`.
 
 ## First thing to do
 
@@ -79,6 +78,8 @@ The enforcement contracts live in [INVARIANTS.md](INVARIANTS.md):
 - Provider keys live in the OS credential store; environment variables win and
   the plaintext key file is an opt-in that ships off. Every save or clear is
   read back; a failed read-back restores the prior value or reports failure.
+- MCP clients, the inbound MCP memory server (loopback, read-only, machine keys
+  bound to one account) and completion webhooks (job IDs and status only) ship off.
 - Netconnect is fail-closed and LAN-scoped: every gate ships false, an empty
   `allowed_cidrs` refuses armed tiers, and only the budgeted `diag` probe dials.
 - No push telemetry: `deny.toml` bans such crates; CI runs `cargo deny` and zizmor

@@ -23,8 +23,8 @@ This manual is static text bundled with the build and indexed at startup. It is 
 ## agents: process and home map
 
 - `cgagentharness serve` is the loopback console (`src/server`); `account`,
- `web`, `tls`, `mcp-key` are its CLI. `agentic` (`src/agentic`) runs only as
- the shim's child. In netconnect only `diag` dials (budgeted `Dialer`).
+ `web`, `tls`, `mcp-key` are its CLI. `src/agentic` runs only as the shim's
+ child. In netconnect only `diag` dials.
 - State: `~/.CGagentHarness` (`CGAGENTHARNESS_HOME`); coding writes stay in
  its `data/agentic/workspaces` clones. Defaults seed new homes only; an
  existing `config.yaml` is never rewritten.
