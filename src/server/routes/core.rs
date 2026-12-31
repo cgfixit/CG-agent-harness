@@ -1185,6 +1185,32 @@ pub(crate) async fn chat_inner(
         )?;
         require_cloud_consent(&state, &owner, &model)?;
     }
+    let busy = |busy_owner: &str, session_id: Option<&str>| {
+        let mut details = json!({"session_id": session_id, "timeout_sec": state.chat_timeout_sec(&model) as u64});
+        let message = if busy_owner == "chat" {
+            details["cancel"] = json!("/api/chat/cancel");
+            "a local model turn is already running".to_string()
+        } else {
+            details["busy"] = json!(busy_owner);
+            format!(
+                "the local model is busy with {}; try again when it finishes",
+                busy_label(busy_owner)
+            )
+        };
+        state.audit.log(json!({
+            "event": "chat_busy",
+            "session_id": session_id,
+            "owner": busy_owner,
+        }));
+        ApiError::new(StatusCode::CONFLICT, "CHAT_BUSY", message).details(details)
+    };
+    let new_session = req.session_id.as_deref().unwrap_or("").is_empty();
+    // A refused new chat leaves no session file. The claim below still decides:
+    // a turn that starts in between is refused there.
+    let holder = state.generation_gate.owner();
+    if new_session && !holder.is_empty() && holder != crate::server::structured_memory_suggest::GATE_OWNER {
+        return Err(busy(&holder, None));
+    }
     // Reading or creating the session file stays off the async worker.
     let session = {
         let (state, owner) = (state.clone(), owner.clone());
@@ -1325,27 +1351,6 @@ pub(crate) async fn chat_inner(
     } else {
         None
     };
-
-    let busy = |busy_owner: &str| {
-        let mut details =
-            json!({"session_id": session.session_id, "timeout_sec": state.chat_timeout_sec(&model) as u64});
-        let message = if busy_owner == "chat" {
-            details["cancel"] = json!("/api/chat/cancel");
-            "a local model turn is already running".to_string()
-        } else {
-            details["busy"] = json!(busy_owner);
-            format!(
-                "the local model is busy with {}; try again when it finishes",
-                busy_label(busy_owner)
-            )
-        };
-        state.audit.log(json!({
-            "event": "chat_busy",
-            "session_id": session.session_id,
-            "owner": busy_owner,
-        }));
-        ApiError::new(StatusCode::CONFLICT, "CHAT_BUSY", message).details(details)
-    };
     let account_live = || {
         authorized().then_some(()).ok_or_else(|| {
             crate::common::errors::HarnessError::new(CHAT_ACCOUNT_CHANGED, "the account changed during this turn")
@@ -1371,7 +1376,7 @@ pub(crate) async fn chat_inner(
     // it while a preempted suggestion is still letting go. The lease is held by
     // one turn at a time, like the generation gate.
     let Ok(chat_owner) = state.chat_owner.start(&owner) else {
-        return Err(busy("chat"));
+        return Err(busy("chat", Some(&session.session_id)));
     };
     // What ends this turn early: `/api/chat/cancel` or an account change
     // through the lease, and for a server-run loop turn its run's stop.
@@ -1402,7 +1407,7 @@ pub(crate) async fn chat_inner(
     let gate = match claimed {
         Ok(gate) => gate,
         Err(busy_owner) => {
-            return Err(busy(&busy_owner));
+            return Err(busy(&busy_owner, Some(&session.session_id)));
         }
     };
     // With the gate held, wake a tuned model whose keep_alive expired, so this
