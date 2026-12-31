@@ -4397,6 +4397,76 @@ async fn listing_fixture_with_results(
     (address, reads, task)
 }
 
+/// An omitted refresh usually means fresh. With a one-read source limit,
+/// another identical call must not reach the origin, even in the first batch.
+#[tokio::test]
+async fn a_single_source_read_once_ends_web_use_after_the_named_page() {
+    let url = "http://docs.example/page"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+    let marker = "LISTED_PAGE_EVIDENCE";
+    let (address, reads, task) = listing_fixture().await;
+    let model = common::start_mock_model().await;
+    let server = listing_spawn(&model, address, common::ServerOptions::default()).await;
+    assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    let question = format!("Read {url} once. What marker does it contain? Use only this URL.");
+    let args = json!({"url":url,"query":"page marker"}).to_string();
+    let call = ("web_fetch", args.as_str());
+    let malformed = tool_batch(&[call, ("web_fetch", "{}")]);
+    model.set_reply(malformed);
+    let (status, error) = server.post_json("/api/chat", json!({"message":question})).await;
+    assert_eq!(status, 502);
+    assert_eq!(common::code(&error), "WEB_TOOL_ARGUMENTS");
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    for size in [1, 2] {
+        let read = tool_batch(&[call, call][..size]);
+        let before = reads.load(Ordering::SeqCst);
+        model.set_reply(json!([read, common::ok_reply(marker, 20, 6)]));
+        let (status, reply) = server.post_json("/api/chat", json!({"message":question})).await;
+        assert_eq!(status, 200);
+        assert_eq!(reply["reply"], marker);
+        assert_eq!(reads.load(Ordering::SeqCst), before + 1);
+        let last = model.last_request().unwrap();
+        assert!(last.get("tools").is_none(), "the one requested read completed");
+        assert_eq!(last["tool_choice"], "none");
+        let messages = last["messages"].as_array().unwrap();
+        let results: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(results.len(), size);
+        assert!(results[0]["content"].as_str().unwrap().contains(marker));
+        if size == 2 {
+            assert_eq!(results[1]["tool_call_id"], "call_1");
+            assert!(results[1]["content"].as_str().unwrap().contains("WEB_TOOL_LIMIT"));
+            assert_eq!(reply["web_tools"][1]["ok"], false);
+        } else {
+            assert!(messages.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("web tools are closed"));
+        }
+    }
+    let overflow: Vec<Value> = server
+        .audit_log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|e| e["event"] == "web_tool_overflow")
+        .collect();
+    assert_eq!(overflow.len(), 1);
+    assert_eq!(overflow[0]["ran"], 1);
+    assert_eq!(overflow[0]["refused"], 1);
+    assert_eq!(overflow[0]["single_read"], true);
+    // A provider can ignore tool_choice=none. Preserve the first read,
+    // refuse the extra one, and do not misreport a length failure.
+    model.set_reply(json!([tool_batch(&[call]), tool_batch(&[call])]));
+    let (status, error) = server.post_json("/api/chat", json!({"message":question})).await;
+    assert_eq!(status, 502);
+    assert_eq!(common::code(&error), "WEB_TOOL_LIMIT");
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    let details = &error["detail"]["details"];
+    assert!(details.get("truncated").is_none());
+    assert_eq!(details["web_reads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(details["web_reads"][0]["url"], url);
+    assert!(!error.to_string().contains(marker));
+    task.abort();
+}
+
 #[tokio::test]
 async fn listing_title_survives_navigation_and_a_new_cached_focus_can_still_add_evidence() {
     let url = "http://docs.example/catalog"; // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
@@ -4489,6 +4559,27 @@ async fn listing_title_survives_navigation_and_a_new_cached_focus_can_still_add_
     assert!(!error.to_string().contains(title));
     assert!(!error.to_string().contains("unfinished-model-marker"));
     assert_eq!(model.requests.lock().unwrap().len(), before + 2);
+
+    let mut cut_call = fetch("unfinished-query", "cut");
+    cut_call["choices"][0]["finish_reason"] = json!("length");
+    model.set_reply(json!([fetch(first, "cached"), cut_call]));
+    let (status, error) = server
+        .post_json(
+            "/api/chat",
+            json!({"message":format!("Read {url} and give one result title")}),
+        )
+        .await;
+    assert_eq!(status, 502);
+    assert_eq!(common::code(&error), "WEB_TOOL_LIMIT");
+    let details = &error["detail"]["details"];
+    assert_eq!(details["web_reads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(details["web_reads"][0]["args"]["query"], first);
+    assert_eq!(details["completion_tokens"], 4);
+    assert_eq!(details["finish_reason"], "length");
+    assert_eq!(details["truncated"], true);
+    assert!(!error.to_string().contains("unfinished-query"));
+    assert!(!error.to_string().contains(title));
+    assert_eq!(model.requests.lock().unwrap().len(), before + 4);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     task.abort();
 }
