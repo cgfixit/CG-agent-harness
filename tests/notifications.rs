@@ -673,6 +673,30 @@ async fn rotating_one_bearer_revokes_only_that_destination() {
     bob_task.abort();
 }
 
+/// Two administrators can disable accounts at the same moment. Each revocation
+/// must reach the file, which is all a restart reads.
+#[tokio::test]
+async fn overlapping_owner_revocations_all_reach_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    home.ensure_layout().unwrap();
+    let cfg = config(&home, "http://127.0.0.1:9/hook"); // DevSkim: ignore DS137138,DS162092 because this is a loopback fixture URL.
+    let notifier = Notifier::start(&home, &cfg, None).unwrap().unwrap();
+    let owners: Vec<String> = (0..16).map(|n| format!("{n:032x}")).collect();
+    let start = std::sync::Barrier::new(owners.len());
+    std::thread::scope(|scope| {
+        for owner in &owners {
+            scope.spawn(|| {
+                start.wait();
+                notifier.disable_owner(owner).unwrap();
+            });
+        }
+    });
+    let saved = std::fs::read_to_string(home.data_dir().join("notifications/revoked-owners.json")).unwrap();
+    let missing = owners.iter().filter(|owner| !saved.contains(owner.as_str())).count();
+    assert_eq!(missing, 0, "revocations missing from the file");
+}
+
 // ---- bearers-private: bearers.json must be an owner-only, single-link regular file ----
 
 #[cfg(unix)]
