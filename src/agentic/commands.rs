@@ -713,15 +713,15 @@ fn settle_failed(runs_dir: &Path, record: &mut RealRepoRunRecord, error: &Harnes
 }
 
 /// The review text for a pending candidate: the `--text` worktree diff of
-/// every tracked change, then the full content of every changed path the
+/// every tracked change since the accepted `base`, then the full content of every changed path the
 /// index does not know (a new file, ignored or not). Approve commits exactly
 /// `changed_files`, so each one must appear here or the text must say the
 /// diff is unavailable; the console withholds `/agent approve` on that prefix
 /// and on the truncation marker (`isReviewableAgentDiff`), never on a diff
 /// that merely looks complete.
-pub fn render_pending_diff(tools: &RepoWorkspace<'_>, changed_files: &[String]) -> String {
+pub fn render_pending_diff(tools: &RepoWorkspace<'_>, changed_files: &[String], base: Option<&str>) -> String {
     let mut parts = Vec::new();
-    match tools.diff() {
+    match tools.diff(base) {
         Ok(d) if !d.is_empty() => parts.push(d),
         Ok(_) => {}
         Err(e) => return format!("[diff unavailable: {}]", e.message),
@@ -751,7 +751,7 @@ pub fn render_pending_diff(tools: &RepoWorkspace<'_>, changed_files: &[String]) 
 /// from `git status`, which cannot list ignored ones: the text says so. This
 /// is evidence to inspect, never a candidate to approve.
 fn render_interrupted_diff(tools: &RepoWorkspace<'_>) -> String {
-    let (edits, new_files) = match tools.diff().and_then(|d| Ok((d, tools.untracked_files()?))) {
+    let (edits, new_files) = match tools.diff(None).and_then(|d| Ok((d, tools.untracked_files()?))) {
         Ok(found) => found,
         Err(e) => return format!("[diff unavailable: {}]", e.message),
     };
@@ -799,9 +799,8 @@ fn cmd_real_repo_runs(ctx: &AgenticCtx) -> Result<u8> {
         Err(e) => return Err(e.into()),
     };
     let mut paths = Vec::new();
-    let mut scanned = 0;
-    for entry in entries.take(4097) {
-        scanned += 1;
+    // Every entry: `read_dir` has no useful order, so a cut here can lose the newest run.
+    for entry in entries {
         let entry = entry?;
         let path = entry.path();
         if path.extension().and_then(|v| v.to_str()) != Some("json") {
@@ -813,7 +812,7 @@ fn cmd_real_repo_runs(ctx: &AgenticCtx) -> Result<u8> {
         }
     }
     paths.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let truncated = scanned > 4096 || paths.len() > 128;
+    let truncated = paths.len() > 128;
     let mut records = Vec::new();
     for (_, id) in paths.into_iter().take(128) {
         match load_run(&directory, &id) {
@@ -840,7 +839,9 @@ fn cmd_real_repo_run_status(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
     let mut payload = record.to_json();
     if record.status == PENDING_DECISION || record.status == "interrupted" {
         payload["diff"] = json!(match RepoWorkspace::attach(ctx, Path::new(&record.dest)) {
-            Ok(tools) if record.status == PENDING_DECISION => render_pending_diff(&tools, &record.changed_files),
+            Ok(tools) if record.status == PENDING_DECISION => {
+                render_pending_diff(&tools, &record.changed_files, record.acceptance_base_head.as_deref())
+            }
             Ok(tools) => render_interrupted_diff(&tools),
             Err(e) => format!("[diff unavailable: {}]", e.message),
         });
@@ -919,8 +920,10 @@ fn publish_record(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
             {
-                record.pr_url =
-                    Some("INDETERMINATE: gh pr create outcome unknown; verify on GitHub before retrying".into());
+                record.pr_url = Some(format!(
+                    "{} gh pr create outcome unknown; verify on GitHub before retrying",
+                    super::run_store::PR_OUTCOME_UNKNOWN
+                ));
             }
             save_run(runs_dir, record)?;
             err(&format!(

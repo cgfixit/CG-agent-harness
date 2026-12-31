@@ -164,6 +164,11 @@ fn run_store_round_trips_and_guards_state() {
         .message
         .contains("already pushed"));
     assert!(require_pushed_for_publish(&r).is_ok());
+    r.pr_url = Some(format!("{PR_OUTCOME_UNKNOWN} verify on GitHub"));
+    assert!(
+        require_pushed_for_publish(&r).is_ok(),
+        "an unknown outcome can be published again"
+    );
     r.pr_url = Some("u".into());
     assert!(require_pushed_for_publish(&r)
         .unwrap_err()
@@ -312,7 +317,7 @@ fn workspace_reads_and_inspection_stay_inside_the_clone() {
     assert!(ws.read_file("escape/config.yaml").is_err());
     assert!(ws.read_file("src").is_err());
     assert!(ws.untracked_files().unwrap().contains(&"src/new.rs".to_string()));
-    assert!(ws.diff().unwrap().contains("changed"));
+    assert!(ws.diff(None).unwrap().contains("changed"));
     // Reads stay available with every write gate closed.
     let locked_home = dir.path().join("locked");
     std::fs::create_dir(&locked_home).unwrap();
@@ -940,7 +945,7 @@ fn pending_diff_covers_ignored_new_files_and_attribute_hidden_edits() {
     );
 
     let changed = ["dist/a.js".to_string(), "target.txt".to_string()];
-    let diff = render_pending_diff(&ws, &changed);
+    let diff = render_pending_diff(&ws, &changed, None);
     assert!(!diff.starts_with('['), "{diff}");
     assert!(diff.contains("--- new file: dist/a.js ---\nbuilt output\n"), "{diff}");
     assert!(
@@ -950,11 +955,15 @@ fn pending_diff_covers_ignored_new_files_and_attribute_hidden_edits() {
     assert!(!diff.contains("Binary files"), "{diff}");
 
     // A changed path the clone cannot read is not shown as "complete".
-    let ghost = render_pending_diff(&ws, &["ghost.txt".to_string()]);
+    let ghost = render_pending_diff(&ws, &["ghost.txt".to_string()], None);
     assert!(ghost.starts_with("[diff unavailable:"), "{ghost}");
+    // A damaged record's base never reaches git as an option.
+    let option = render_pending_diff(&ws, &changed, Some("--output=stolen"));
+    assert!(option.starts_with("[diff unavailable:"), "{option}");
+    assert!(!clone.join("stolen").exists());
     // Nothing changed and nothing new: the explicit no-diff marker, also withheld.
     std::fs::write(clone.join("target.txt"), "hello\n").unwrap();
-    assert!(render_pending_diff(&ws, &["target.txt".to_string()]).starts_with("[no diff to show"));
+    assert!(render_pending_diff(&ws, &["target.txt".to_string()], None).starts_with("[no diff to show"));
 }
 
 /// The console withholds `/agent approve` by matching marker text in
@@ -987,13 +996,13 @@ fn console_review_gate_matches_the_markers_the_pending_diff_writes() {
     let clone = seeded_clone(dir.path());
     let ctx = enabled_ctx(dir.path(), &[]);
     let ws = RepoWorkspace::open_existing(&ctx, &clone).unwrap();
-    let ghost = render_pending_diff(&ws, &["ghost.txt".to_string()]);
+    let ghost = render_pending_diff(&ws, &["ghost.txt".to_string()], None);
     assert!(ghost.starts_with(prefixes[0]), "{ghost}");
-    assert!(render_pending_diff(&ws, &["target.txt".to_string()]).starts_with(prefixes[1]));
+    assert!(render_pending_diff(&ws, &["target.txt".to_string()], None).starts_with(prefixes[1]));
     std::fs::write(clone.join("big.txt"), "x".repeat(30_000)).unwrap();
-    let big = render_pending_diff(&ws, &["big.txt".to_string()]);
+    let big = render_pending_diff(&ws, &["big.txt".to_string()], None);
     assert!(truncated.is_match(&big), "{}", &big[big.len() - 80..]);
     std::fs::write(clone.join("big.txt"), "x".repeat(100)).unwrap();
-    let small = render_pending_diff(&ws, &["big.txt".to_string()]);
+    let small = render_pending_diff(&ws, &["big.txt".to_string()], None);
     assert!(!truncated.is_match(&small) && !small.starts_with('['), "{small}");
 }

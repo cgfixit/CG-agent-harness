@@ -3722,7 +3722,7 @@ function showAgentRecord(rec) {
     sys('candidate diff\n' + rec.diff);
     if (Number.isSafeInteger(rec.diff_redacted_spans) && rec.diff_redacted_spans > 0) {
       sys(rec.diff_redacted_spans + ' value(s) above are redacted ([REDACTED_…#tag]). The same tag means the same value; a different tag on a - and + line means the value changed. ' +
-        'The response never carries them: read them on this machine with  git -C ' + JSON.stringify(String(rec.dest || '<clone>')) + ' diff --text  (new files are in that folder).');
+        'The response never carries them: read them on this machine with  git -C ' + JSON.stringify(String(rec.dest || '<clone>')) + ' diff --text ' + (rec.acceptance_base_head || '') + '  (new files are in that folder).');
     }
     if (isReviewableAgentDiff(rec)) {
       shownAgentDiffs.set(rec.run_id, rec.diff);
@@ -3741,6 +3741,8 @@ function showAgentRecord(rec) {
   // honest next step, not a promise it will succeed.
   else if (rec.status === 'approved' && !rec.pushed)
     sys('committed locally — push it to origin with:  /agent push ' + rec.run_id + ' <reason>');
+  else if (rec.status === 'approved' && rec.pushed && String(rec.pr_url || '').startsWith('INDETERMINATE:'))
+    sys('publish outcome unknown — look for the pull request on GitHub first. If there is none, publish again with:  /agent publish ' + rec.run_id + ' <reason>');
   else if (rec.status === 'approved' && rec.pushed && !rec.pr_url)
     sys('pushed — review the PR body with /agent pr-body ' + rec.run_id + ', then open a draft PR with:  /agent publish ' + rec.run_id + ' <reason>');
   // An approved run keeps its clone on disk on purpose (push/publish need

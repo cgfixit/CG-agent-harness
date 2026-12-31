@@ -2,7 +2,7 @@
 //! One JSON record per run under `<workspace_root>/runs/<run_id>.json`.
 //!
 //! Lifecycle: `running -> pending_decision -> approved | rejected -> discarded`,
-//! `-> exhausted -> discarded`, `-> failed -> discarded`. `discarded` only via
+//! `-> exhausted | failed | interrupted -> discarded`. `discarded` only via
 //! the explicit discard action.
 
 use std::path::{Path, PathBuf};
@@ -170,6 +170,11 @@ pub fn require_approved_for_push(record: &RealRepoRunRecord) -> Result<()> {
     Ok(())
 }
 
+/// Starts `pr_url` when `gh pr create` ended without a known outcome. The
+/// operator checks GitHub and may publish again; GitHub refuses a second open
+/// pull request for the same branch.
+pub const PR_OUTCOME_UNKNOWN: &str = "INDETERMINATE:";
+
 pub fn require_pushed_for_publish(record: &RealRepoRunRecord) -> Result<()> {
     if record.status != APPROVED {
         return Err(HarnessError::agentic(format!(
@@ -183,10 +188,14 @@ pub fn require_pushed_for_publish(record: &RealRepoRunRecord) -> Result<()> {
             record.run_id
         )));
     }
-    if record.pr_url.is_some() {
+    if let Some(url) = record
+        .pr_url
+        .as_ref()
+        .filter(|url| !url.starts_with(PR_OUTCOME_UNKNOWN))
+    {
         return Err(
             HarnessError::agentic(format!("run {} already has a pull request", record.run_id))
-                .detail("pr_url", record.pr_url.clone().unwrap_or_default()),
+                .detail("pr_url", url.clone()),
         );
     }
     Ok(())

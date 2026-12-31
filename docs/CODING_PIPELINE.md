@@ -75,7 +75,7 @@ Operator reads bind repository-relative paths or line windows
 selectors per run. The clone jail, Git-metadata exclusions and denied
 basenames constrain both; reads stop at 4,000 characters per file and
 12,000 overall. Absent, unsafe or oversized selectors are reported. Denied
-basenames protect known sensitive names, not secrets in arbitrary files.
+basenames protect known sensitive names, not secrets elsewhere.
 
 `FILE` blocks can write new or fully displayed files. `EDITS` binds an
 existing file hash and one unique nonempty span of the shown excerpt to a
@@ -86,7 +86,7 @@ originals and roll back; a failed rollback quarantines the run
 ([contract](../INVARIANTS.md#nothing-lands-before-it-is-judged)). A failed
 check feeds bounded output to the next iteration, which sees files the
 run created (cloud planners included, redacted). Never edit a live
-workspace concurrently.
+workspace.
 
 ## Optional repository retrieval
 
@@ -141,8 +141,8 @@ may be indeterminate: inspect commit and clone before discarding;
 approving again completes a killed approve.
 
 Push pins the recorded origin, destination and approved object ID; publish
-opens the draft against the recorded base only if the remote branch still
-reads back as the approved commit. Unpinned legacy runs cannot push. Each
-rechecks gates. Closing the page stops no step. HTTPS uses the gh
-credential helper, GitHub.com SSH your own configuration. Readbacks are
-point-in-time.
+opens the draft against the recorded base only while the remote branch is
+still the approved commit. After an unknown publish outcome, check GitHub
+before publishing again. Unpinned legacy runs cannot push. Each
+rechecks gates. Closing the page stops no step. HTTPS uses gh
+credentials, GitHub.com SSH your configuration.
