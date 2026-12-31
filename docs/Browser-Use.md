@@ -14,13 +14,13 @@ and a temporary profile. In clones run
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --ignore-scripts` in `browser/`.
 The app stages its embedded sidecar beside Playwright in `<home>/browser`
 after `browser prepare`. It refuses mismatched bundled scripts, manifests
-or lockfiles. Child processes receive no keys. Use a literal
+or lockfiles. Children receive no keys. Use a literal
 `models.local_llm.api_key` instead of `env:NAME`. Tasks travel in private files.
-Audits record hashes.
+Audits record hashes and abandoned requests.
 
 Observations carry expiring ARIA refs, 40 elements and 4,000 characters.
 `observe` takes `page: 2` to continue or `find` to filter. Scrolling
-returns page 1. Small tuned windows return `409 BROWSER_WINDOW` before launch.
+returns page 1. Small windows return `409 BROWSER_WINDOW` before launch.
 Defaults allow 24 turns and 900 seconds, reserving 20 for reporting.
 Exhaustion or later model timeouts return `finished: false` with `report.stopped`.
 Three consecutive failures stop work. Stuck frames have bounded waits.

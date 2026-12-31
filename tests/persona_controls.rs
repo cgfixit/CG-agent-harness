@@ -722,5 +722,9 @@ async fn persona_edits_and_proposals_are_audited_with_their_account() {
     let decided = row("soul_proposal_decision");
     assert_eq!((&decided["owner"], &decided["id"]), (&json!(root), &proposal["id"]));
     assert_eq!(decided["status"], "applied");
+    // Every one of these asks for a reason: its length shows one was given.
+    for row in [&edit, &submitted, &decided] {
+        assert!(row["reason_chars"].as_u64().unwrap() > 0, "{row}");
+    }
     assert!(!audit.contains("_PERSONA"), "persona text never reaches the audit log");
 }

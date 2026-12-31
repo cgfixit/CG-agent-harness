@@ -208,7 +208,19 @@ impl McpRuntime {
         }
         match declared.transport {
             Transport::Stdio => {
-                match call_stdio(
+                let capabilities = declared
+                    .capabilities
+                    .as_ref()
+                    .ok_or_else(|| HarnessError::config("MCP stdio capabilities are required"))?;
+                let abandoned = audit.if_abandoned(json!({
+                    "event": "mcp_stdio_spawn",
+                    "transport": "stdio",
+                    "capabilities": capabilities,
+                    "server": server,
+                    "tool": tool,
+                    "outcome": "abandoned",
+                }));
+                let called = call_stdio(
                     &declared.argv,
                     declared.cwd.as_deref(),
                     &declared.env,
@@ -217,14 +229,12 @@ impl McpRuntime {
                     self.timeout,
                     self.max_result_bytes,
                     Some(home),
-                    declared
-                        .capabilities
-                        .as_ref()
-                        .ok_or_else(|| HarnessError::config("MCP stdio capabilities are required"))?,
+                    capabilities,
                     worker_exe,
                 )
-                .await
-                {
+                .await;
+                abandoned.settle();
+                match called {
                     Ok(outcome) => {
                         audit.log(json!({
                             "event": "mcp_stdio_spawn",
@@ -262,7 +272,16 @@ impl McpRuntime {
                     Some(url) => url,
                     None => return refuse("MCP_SSE", "sse server missing url".into()),
                 };
-                match tokio::time::timeout(self.timeout, call_sse(self, url, tool, arguments)).await {
+                let abandoned = audit.if_abandoned(json!({
+                    "event": "mcp_sse_call",
+                    "transport": "sse",
+                    "server": server,
+                    "tool": tool,
+                    "outcome": "abandoned",
+                }));
+                let called = tokio::time::timeout(self.timeout, call_sse(self, url, tool, arguments)).await;
+                abandoned.settle();
+                match called {
                     Ok(Ok(result)) => {
                         audit.log(json!({
                             "event": "mcp_sse_call",
