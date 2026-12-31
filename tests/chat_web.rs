@@ -4489,6 +4489,27 @@ async fn listing_title_survives_navigation_and_a_new_cached_focus_can_still_add_
     assert!(!error.to_string().contains(title));
     assert!(!error.to_string().contains("unfinished-model-marker"));
     assert_eq!(model.requests.lock().unwrap().len(), before + 2);
+
+    let mut cut_call = fetch("unfinished-query", "cut");
+    cut_call["choices"][0]["finish_reason"] = json!("length");
+    model.set_reply(json!([fetch(first, "cached"), cut_call]));
+    let (status, error) = server
+        .post_json(
+            "/api/chat",
+            json!({"message":format!("Read {url} and give one result title")}),
+        )
+        .await;
+    assert_eq!(status, 502);
+    assert_eq!(common::code(&error), "WEB_TOOL_LIMIT");
+    let details = &error["detail"]["details"];
+    assert_eq!(details["web_reads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(details["web_reads"][0]["args"]["query"], first);
+    assert_eq!(details["completion_tokens"], 4);
+    assert_eq!(details["finish_reason"], "length");
+    assert_eq!(details["truncated"], true);
+    assert!(!error.to_string().contains("unfinished-query"));
+    assert!(!error.to_string().contains(title));
+    assert_eq!(model.requests.lock().unwrap().len(), before + 4);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     task.abort();
 }

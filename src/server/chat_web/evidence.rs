@@ -1427,6 +1427,51 @@ mod tests {
         assert!(first_listing_entry("1\nSnippet: A Story.").is_none());
     }
 
+    #[tokio::test]
+    async fn a_result_title_survives_a_chunk_boundary_and_a_tight_evidence_budget_in_one_receipt() {
+        let url = "https://journal.example/results";
+        let title = "Solar Winds Above a Quiet Coast in Tromsø";
+        for (padding, tokens) in [(1174, 6000), (1070, 256), (1174, 256), (100, 6000)] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = crate::common::config::AppConfig::from_str(
+                &format!("web:\n  evidence_tokens: {tokens}"),
+                std::path::Path::new("config.yaml"),
+            )
+            .unwrap();
+            let web = WebTool::new(dir.path(), &cfg).unwrap();
+            web.allow_rule(url, "articles", &[], true).unwrap();
+            let text = format!(
+                "{}\n1\nCite\n{title}\nSnippet: Solar Wind Search Results.\n{}",
+                "é".repeat(padding),
+                "z".repeat(1300)
+            );
+            web.cache_page(&revision_page(url, text.clone()), None).unwrap();
+            let query = Query {
+                focus: "search results for solar wind",
+                listing: Some(("Give one article title from these search results.", &[])),
+                comparison: None,
+            };
+            let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
+                .await
+                .unwrap();
+            let delivered = result["text"].as_str().unwrap();
+            assert!(delivered.chars().count() <= tokens * 4);
+            let first = &result["receipts"][0];
+            let start = first["start"].as_u64().unwrap() as usize;
+            let end = first["end"].as_u64().unwrap() as usize;
+            let source = &text[start..end];
+            assert!(delivered.starts_with(source));
+            assert!(
+                source.contains(title),
+                "no complete result title at {padding} characters with {tokens} tokens"
+            );
+            if padding == 100 {
+                assert!(source.contains("Snippet: Solar Wind Search Results."));
+            }
+        }
+    }
+
     #[test]
     fn only_broad_or_first_title_requests_carry_into_search_results_queries() {
         let request = "Read once. Give one article title from these search results. Use only this URL.";
