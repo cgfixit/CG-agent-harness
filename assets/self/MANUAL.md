@@ -261,7 +261,7 @@ The exact non-secret allowlist in `src/server/config_reload.rs::RELOADABLE` hold
 - `AUTH_REQUIRED`, login refused → Sign in (account caps).
 - `AUTH_LIMIT` → Check both inventories.
 - `WEB_SEARCH_COOLDOWN` → Provider code and cooldown (providers).
-- `WEB_UNITS_UNAVAILABLE`, `WEB_SEARCH_DAILY_CAP` → Inspect provider and ledger metadata; eligible fallbacks may serve.
+- `WEB_UNITS_UNAVAILABLE`, `WEB_SEARCH_DAILY_CAP` → Restore `tools/web_units.sqlite` or delete it and `tools/web_units.established`; caps reset at 00:00 UTC.
 - Home lock or port taken → Quit it, or use another home and port.
 - App waits at startup → Answer macOS prompts; run the whole bundle from Applications.
 - Config change ignored → Check Setup and reloadable limits; a closed window leaves the backend up.

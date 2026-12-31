@@ -144,6 +144,8 @@ fn web_err(e: &HarnessError) -> ApiError {
         "WEB_SEARCH_KEY_REJECTED" => "The configured SerpAPI or Tavily key was rejected. Check API Keys; no fallback was attempted.",
         "WEB_SEARCH_QUOTA" => "SerpAPI or Tavily quota or rate limit reached, and no enabled fallback hop answered.",
         "WEB_SEARCH_PROVIDER" => "The search provider could not be reached or returned an error, and no enabled fallback hop answered (web.search.fallback_*). Nothing was fabricated; retry in a moment.",
+        // Fixed text: the ledger's own message can carry SQLite's error (`private_sqlite::connect`).
+        "WEB_UNITS_UNAVAILABLE" => "The local count of paid web requests cannot be read, so Tavily and SerpAPI requests are refused, and no enabled fallback hop answered. Restore tools/web_units.sqlite in the harness home, or delete it together with tools/web_units.established to count today again from zero. Public Google needs https://www.google.com/* allowed.",
         "WEB_SEARCH_PACED" => "Public Google searches stay at least 3 seconds apart, and the next one could not start within web.request_seconds. Wait a moment, then retry.",
         "WEB_SEARCH_KEY_MISSING" => "web.search.provider names a keyed provider (serpapi or tavily) whose key is not active. Add it in API Keys, or set web.search.provider to auto and restart.",
         "WEB_RULE_UNKNOWN" => "No rule has that ID or pattern, so nothing was removed. /web status lists rule IDs and patterns; www and apex hosts, and patterns with and without /*, are different rules.",
@@ -962,5 +964,21 @@ mod tests {
         let shown = web_err(&HarnessError::new("WEB_SEARCH_DAILY_CAP", message));
         assert_eq!(shown.code, "WEB_SEARCH_DAILY_CAP");
         assert_eq!(shown.message, message);
+    }
+
+    #[test]
+    fn a_lost_paid_ledger_names_its_files_and_not_the_sqlite_error() {
+        let shown = web_err(&HarnessError::new(
+            crate::server::web_units::UNITS_UNAVAILABLE,
+            "database refused: /private/path",
+        ));
+        assert_eq!(shown.code, "WEB_UNITS_UNAVAILABLE");
+        for file in [
+            crate::server::web_units::LEDGER_FILE,
+            crate::server::web_units::MARKER_FILE,
+        ] {
+            assert!(shown.message.contains(&format!("tools/{file}")), "{}", shown.message);
+        }
+        assert!(!shown.message.contains("/private/path"));
     }
 }

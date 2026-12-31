@@ -15,7 +15,7 @@
 #      lines, one per line, '#' comments allowed; keep personal lists there, not here).
 #
 # The built-in list is technical references only (14 rules). If the total
-# exceeds web.max_rules (shipped default 64; homes seeded earlier may keep 32),
+# exceeds web.max_rules (shipped 256, also the most; homes seeded earlier may keep less),
 # raise it in the home config.yaml and restart the server.
 set -euo pipefail
 BIN=${CGAH_BIN:-cgagentharness}
