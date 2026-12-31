@@ -53,6 +53,69 @@ async fn request(server: &TestServer, session: &str, method: Method, path: &str,
         .unwrap()
 }
 
+/// #1548: signing out ends a browser loop's receipts, although an ordinary
+/// sign-out leaves the account's sign-in count as it was.
+#[tokio::test]
+async fn signing_out_ends_what_a_browser_loop_read() {
+    let model = start_mock_model().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this content fixture binds only to loopback.
+    let addr = listener.local_addr().unwrap();
+    let page = axum::Router::new().route(
+        "/page",
+        axum::routing::get(|| async { "RECEIPT_ANCHOR needs two replicas." }),
+    );
+    let content = tokio::spawn(async move { axum::serve(listener, page).await.unwrap() });
+    let options = ServerOptions {
+        web_resolve: Some(("docs.example".into(), addr)),
+        ..Default::default()
+    };
+    let server = spawn_server(&model.base_url(), options.with("auth.enabled", "true")).await;
+    let code = std::fs::read_to_string(server.home.join("setup-code")).unwrap();
+    let bootstrap = login(&server, "admin", code.trim()).await;
+    let password = cgagentharness::common::random_urlsafe(24);
+    let change = json!({"current_password":code.trim(), "password":password});
+    let changed = request(&server, &bootstrap, Method::POST, "/api/auth/password", change).await;
+    let admin = cookie(&changed);
+    let post = |session: String, path: String, body: Value| {
+        let server = &server;
+        async move {
+            let response = request(server, &session, Method::POST, &path, body).await;
+            let status = response.status();
+            let text = response.text().await.unwrap();
+            assert!(status.is_success(), "{path}: {text}");
+            serde_json::from_str::<Value>(&text).unwrap()
+        }
+    };
+    let url = "http://docs.example/page"; // DevSkim: ignore DS137138 because docs.example resolves only to the loopback fixture.
+    post(admin.clone(), "/api/web/allow".into(), json!({"url":url})).await;
+    let session = post(admin.clone(), "/api/sessions".into(), json!({})).await;
+    let sid = session["session_id"].as_str().unwrap();
+    let goal = json!({"goal":"Explain the replica rule.","web_mode":"fetch"});
+    post(admin.clone(), format!("/api/sessions/{sid}/goal"), goal).await;
+    // Whether the turn's first model request already holds the passage.
+    let turn = |session: String| {
+        let (post, model) = (&post, &model);
+        async move {
+            let sent = model.requests.lock().unwrap().len();
+            let body = json!({"message":"continue","session_id":sid,"loop":true,"loop_id":"a1a1a1a1a1a1a1a1"});
+            post(session, "/api/chat".into(), body).await;
+            let first = model.requests.lock().unwrap()[sent]["messages"].to_string();
+            first.contains("RECEIPT_ANCHOR")
+        }
+    };
+    let args = json!({"url":url,"query":"replicas"}).to_string();
+    let mut fetch = ok_reply("", 10, 2);
+    fetch["choices"][0]["message"]["tool_calls"] =
+        json!([{"id":"read","type":"function","function":{"name":"web_fetch","arguments":args}}]);
+    model.set_reply(json!([fetch, ok_reply("Noted.", 10, 2)]));
+    assert!(!turn(admin.clone()).await);
+    assert!(turn(admin.clone()).await, "the same loop continues");
+    post(admin, "/api/auth/logout".into(), json!({})).await;
+    let again = login(&server, "admin", &password).await;
+    assert!(!turn(again).await, "nothing read before the sign-out returns");
+    content.abort();
+}
+
 #[tokio::test]
 async fn configuration_reload_is_admin_csrf_guarded_atomic_and_effective() {
     let model = start_mock_model().await;

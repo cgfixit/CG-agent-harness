@@ -353,6 +353,7 @@ pub async fn logout(State(state): State<Arc<AppState>>, req: Request<Body>) -> A
     manager(&state)?;
     if let Ok(account) = actor(&state, &req) {
         state.diag.forget_owner(&account.user_id);
+        state.loops.forget_browser_loops(&account.user_id);
     }
     if let Some(token) = cookie_value(&req) {
         let st = state.clone();

@@ -54,7 +54,7 @@ console.log('Loop web-tool stop policy: per-read failures continue, repeating re
 const source=html.slice(html.indexOf('async function runLoopTurns()'),html.indexOf('function requestLoopStop('));
 function fixture() {
  let resolve, reject, started; const reached=new Promise(a=>{started=a;}); const upload=new Promise((a,b)=>{resolve=a;reject=b;});
- const ctx=vm.createContext({MAX_LOOP_FAILURES:2,loopState:{remaining:1,total:1},currentSession:'old',sessionRevision:1,sessionGoal:'old goal',paintGoalLoop(){},api:async()=>({goal:'old goal'}),loopTurnPrompt:()=>'',inflightSearch:null,inflightChat:null,retryAttachmentIds:null,attachInput:{files:['file']},sendBtn:{disabled:false},uploadChatAttachments:()=>{started();return upload;},releaseSendGate(){ctx.releases++;},releases:0,showError(){ctx.errors++;},errors:0,stopLoop(){ctx.loopState=null;},paintAttach(){},sendChat:async()=>'',sleepMs:async()=>{}});
+ const ctx=vm.createContext({crypto,MAX_LOOP_FAILURES:2,loopState:{remaining:1,total:1},currentSession:'old',sessionRevision:1,sessionGoal:'old goal',paintGoalLoop(){},api:async()=>({goal:'old goal'}),loopTurnPrompt:()=>'',inflightSearch:null,inflightChat:null,retryAttachmentIds:null,attachInput:{files:['file']},sendBtn:{disabled:false},uploadChatAttachments:()=>{started();return upload;},releaseSendGate(){ctx.releases++;},releases:0,showError(){ctx.errors++;},errors:0,stopLoop(){ctx.loopState=null;},paintAttach(){},sendChat:async()=>'',sleepMs:async()=>{}});
  vm.runInContext(source,ctx);
  return {ctx,resolve,reject,reached};
 }
@@ -73,11 +73,19 @@ console.log('Old loop upload success/failure preserves the new session and loop.
 // unattended loop up to MAX_LOOP_FAILURES; an attended loop hands the retry to the operator; a
 // refusal that already stopped the loop inside sendChat is never retried.
 function retryFixture(auto, sendChat) {
- const box={MAX_LOOP_FAILURES:2,LOOP_COOLDOWN_MS:0,MAX_LOOP_TOTAL_COMPLETION_TOKENS:12000,WEB_TOOL_NEXT_STEP:{},loopState:{remaining:1,total:1,auto,failures:0,completionTokens:0,lastReply:''},currentSession:'s',sessionRevision:1,sessionGoal:'goal',paintGoalLoop(){},api:async()=>({goal:'goal'}),loopTurnPrompt:()=>'turn',inflightSearch:null,inflightChat:null,retryAttachmentIds:null,attachInput:{files:[]},sendBtn:{disabled:false},releaseSendGate(){},showError(){},paintAttach(){},sends:0,notices:[],stops:[],sleepMs:async()=>{},repliesNearlyRepeat:()=>false,replyHasGoalDone:()=>false};
- box.sendChat=async()=>{box.sends++;return sendChat(box);};
+ const box={crypto,MAX_LOOP_FAILURES:2,LOOP_COOLDOWN_MS:0,MAX_LOOP_TOTAL_COMPLETION_TOKENS:12000,WEB_TOOL_NEXT_STEP:{},loopState:{remaining:1,total:1,auto,failures:0,completionTokens:0,lastReply:''},currentSession:'s',sessionRevision:1,sessionGoal:'goal',paintGoalLoop(){},api:async()=>({goal:'goal'}),loopTurnPrompt:()=>'turn',inflightSearch:null,inflightChat:null,retryAttachmentIds:null,attachInput:{files:[]},sendBtn:{disabled:false},releaseSendGate(){},showError(){},paintAttach(){},sends:0,notices:[],stops:[],sleepMs:async()=>{},repliesNearlyRepeat:()=>false,replyHasGoalDone:()=>false};
+ box.ids=[];box.sendChat=async(text,asLoop,extra)=>{box.sends++;box.ids.push(extra.loop_id);return sendChat(box);};
  box.sys=m=>{box.notices.push(m);};
  box.stopLoop=r=>{box.stops.push(r);box.loopState=null;};
  const ctx=vm.createContext(box); vm.runInContext(source,ctx); return ctx;
+}
+{
+ // Every turn of one loop, across a manual pause and a retry, names the same id; a new loop names another (#1548).
+ const manual=retryFixture(false,box=>box.sends===2?null:'Progress '+box.sends); const loop=manual.loopState; loop.remaining=loop.total=3;
+ await manual.runLoopTurns(); await manual.runLoopTurns(); await manual.runLoopTurns();
+ assert.equal(manual.sends,3); assert.match(manual.ids[0],/^[0-9a-f]{32}$/); assert.equal(new Set(manual.ids).size,1);
+ manual.loopState={remaining:1,total:1,auto:false,failures:0,completionTokens:0,lastReply:''}; await manual.runLoopTurns();
+ assert.notEqual(manual.ids[3],manual.ids[0]);
 }
 {
  const once=retryFixture(true,box=>box.sends===1?null:'Progress on the goal.'); await once.runLoopTurns();

@@ -2030,6 +2030,11 @@ pub(crate) async fn chat_inner(
     } else if web_turn {
         let active_loop = if req.loop_turn { state.loops.active_for_session(&owner, &session.session_id) } else { None };
         if loop_turn.is_some() && active_loop.is_none() { return Err(cancelled()); }
+        let evidence_id = match (&active_loop, &req.loop_id) {
+            (Some(run), _) => Some(run.run_id.clone()),
+            (None, Some(id)) => Some(state.loops.browser_loop(&owner, sign_ins, &session.session_id, id, &session.goal)),
+            (None, None) => None,
+        };
         crate::server::chat_web::run_stream(
             &state,
             &web,
@@ -2049,6 +2054,7 @@ pub(crate) async fn chat_inner(
             &req.message,
             &session.session_id,
             active_loop.as_ref().map(|run| run.run_id.as_str()),
+            evidence_id.as_deref(),
             output,
             &local_usage,
         )
@@ -2607,6 +2613,7 @@ pub async fn cancel_chat(
     user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
 ) -> ApiResult<Json<Value>> {
     let owner = super::auth::context_owner(user);
+    state.loops.forget_browser_loops(&owner);
     let refused = chat_lock_refusal(StatusCode::FORBIDDEN, "only that account can stop it");
     let cancelled = state
         .chat_owner
