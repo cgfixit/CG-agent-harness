@@ -330,11 +330,11 @@ Audit lines name its origin only. `web.fetch_provenance: false` turns this off.
 Chat exposes only two read-only model tools while web is enabled: configured-provider
 search and permitted URL fetch. The dispatcher bounds calls, tokens, time and
 arguments and rechecks current account/URL permissions before reads and evidence
-delivery. A turn that already holds a notes-corpus read (`source=notes_corpus`) does not offer or run `web_search` or its `search_web`/`websearch` aliases unless that user message asks for outside, web, or internet sources. `web.chat_tool_calls` (default 30, range 1–30) remains the tool-round ceiling. Every hop writes up to the chat token ceiling at the configured temperature, since the model may answer on a hop that offers tools instead of calling one (a smaller planning cap cut such answers off and they were generated again). When a hop that offers no tools returns no text after web activity, the harness asks once more in that turn with a note that no tools remain: no tool is offered, no call is spent, the usage is counted and the note is never stored. If that is empty too, the harness writes a reply listing what the web calls did and, when something had succeeded, marks the turn `WEB_FINAL_EMPTY`, which a `/loop` counts toward `loop.max_failures`. It cannot mutate policy, credentials, accounts or repositories, including
+delivery. A turn that already holds a notes-corpus read (`source=notes_corpus`) does not offer or run `web_search` or its `search_web`/`websearch` aliases unless that user message asks for outside, web, or internet sources. `web.chat_tool_calls` (default 30, range 1–30) remains the tool-round ceiling. Every hop writes up to the chat token ceiling at the configured temperature, since the model may answer on a hop that offers tools instead of calling one. When a hop that offers no tools returns no text after web activity, the harness asks once more in that turn with a note that no tools remain: no tool is offered, no call is spent, the usage is counted and the note is never stored. If that is empty too, the harness writes a reply listing what the web calls did and, when something had succeeded, marks the turn `WEB_FINAL_EMPTY`, which a `/loop` counts toward `loop.max_failures`. It cannot mutate policy, credentials, accounts or repositories, including
 local `/loop` turns. Search-provider snippets are listings, not fetched
 linked pages; each content fetch still requires its own URL permission.
 Restart-only `web.search.result_reads.enabled` (ships true; operator decision,
-2026-11-12, one day after it was added off) is the one exception: an administrator's chat or `/loop` web turn may read the exact
+2026-11-12) is the one exception: an administrator's chat or `/loop` web turn may read the exact
 URLs its own search listings returned, as listed, for that turn or that loop run
 only, at most `max_urls` (default 100) held. The one derived URL: with `result_reads.arxiv_pdf` (a `flag_is_true` gate; ships true, operator decision 2026-11-14, #883), a listed `https://arxiv.org/abs/<id>` also grants exactly `https://arxiv.org/pdf/<id>` (same host and identifier, no query or fragment), counted in `max_urls`. Only `admin` (operator decision, 2026-11-12, after review): that role keeps the URL policy and could add the same rule, so a listing grants nothing the account lacks. `operator` turns stay bound by the policy, and `/api/web` reports the setting off to them. A home without accounts has one local user, who owns the policy file and is treated as its administrator. A server-run loop reloads the account before each turn, so a demoted account loses the grant on its next turn and evidence read under it no longer restores. Literal `false` keeps reads to the URL policy alone. Like the two self-knowledge switches, this one is not a `flag_is_true` gate: a home whose config lacks the key reads it as on (operator decision, 2026-11-12), so an existing home gains these reads at its next start without an edit, a literal boolean is used as written, and any other value fails boot. `common::config::MISSING_MEANS_ON` lists every such key; the guard requires each to be read through `flag_missing_on` and no other key to use it. The grant lives in memory on that
 turn's policy snapshot and is never written to `tools/web_allowlist.json`. Blocked
@@ -373,10 +373,11 @@ preview frame's CSP refuses every connection.
   the web section of `tests/panels.rs` and `scripts/chat-browser-acceptance.mjs`
   (reply, inserted markup and preview against a collector, under the CSPs read from `console.rs`).
 
-Server-managed goal evidence holds bounded references, not page bodies. Reuse
-requires current account/URL authority, matching cache hashes and acceptable age;
+Goal evidence of server runs and browser `/loop`s holds bounded references, not
+page bodies. A browser loop's binds account, sign-in, session, loop and goal,
+without search grants. Reuse requires current account/URL authority, matching cache hashes and acceptable age;
 quote validation proves provenance, not logical support. No evidence is promoted
-to private memory. Ending or cancelling the run clears these references.
+to private memory. Ending a run, stopping chat or signing out clears them.
 
 
 ## The browser never supplies a command
