@@ -2359,3 +2359,32 @@ async fn a_browser_task_asked_by_an_account_demoted_while_the_model_loads_never_
     );
     mock.abort();
 }
+
+/// The browser child is the binary resolved at startup, as for the coding and
+/// PDF children. Linux names a replaced executable `<path> (deleted)`, so a
+/// lookup per task refused every `/browse` after an upgrade until a restart.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_task_runs_the_binary_resolved_at_startup() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("browser-child");
+    std::fs::write(&exe, "#!/bin/sh\nprintf '{\"answer\":\"%s\"}\\n' \"$1 $2\"\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let model = start_mock_model().await;
+    let opts = ServerOptions {
+        shim_exe: Some(exe),
+        ..Default::default()
+    }
+    .with("auth.enabled", "true");
+    let server = spawn_server(&model.base_url(), opts).await;
+    let secret = cgagentharness::common::random_urlsafe(24);
+    let auth = server.state.auth.as_ref().unwrap();
+    auth.create_user("ops", &secret, "admin").unwrap();
+    let session = login(&server, "ops", &secret).await;
+    let body = json!({"task": "read the page title", "origins": ["https://example.com"]});
+    let reply = request(&server, &session, Method::POST, "/api/browser/run", body).await;
+    assert_eq!(reply.status(), 200);
+    let reply: Value = reply.json().await.unwrap();
+    assert_eq!(reply["report"]["answer"], "browser run", "{reply}");
+}

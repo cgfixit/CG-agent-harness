@@ -174,8 +174,6 @@ async fn prepare(
         }
     }
     let owner = super::auth::context_owner(user);
-    let exe = std::env::current_exe()
-        .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "BROWSER_FAILED", "harness binary not found"))?;
     let cwd = std::env::current_dir().map_err(|_| {
         ApiError::new(
             StatusCode::BAD_GATEWAY,
@@ -207,7 +205,8 @@ async fn prepare(
     // never reaches argv, the audit log or the report.
     let grants = session.grant_strings();
     let mut argv = vec![
-        exe.to_string_lossy().into_owned(),
+        // Resolved at startup: Linux renames a replaced binary to `<path> (deleted)`.
+        state.shim.exe.to_string_lossy().into_owned(),
         "browser".into(),
         "run".into(),
         format!("--task-file={}", task_file.path().display()),
