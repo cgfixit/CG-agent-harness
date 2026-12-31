@@ -1806,6 +1806,14 @@ function renderChatWebTools(events) {
       sys(event.tool + ': ' + event.code + ' — ' + event.message + (count > 1 ? ' (×' + count + ')' : ''), WEB_TOOL_NEXT_STEP[event.code]);
       continue;
     }
+    /* Log tools carry no result; file and rows may be null. logs_list counts
+       allowlist entries, not log rows, and an entry's file may not exist yet. */
+    if (String(event.tool).startsWith('logs_')) {
+      const unit = (event.tool === 'logs_list' ? ' allowed file' : ' row') + (event.rows === 1 ? '' : 's');
+      const facts = [event.file, event.rows == null ? null : event.rows + unit].filter(Boolean);
+      sys([event.tool, facts.join(', ')].filter(Boolean).join(': '));
+      continue;
+    }
     const result = event.result || {};
     if (event.tool === 'web_evidence') {
       sys('Evidence digest: ' + (result.supported || []).length + ' cited findings, ' + (result.conflicts || []).length + ' conflicts, ' + (result.inferences || []).length + ' inferences.', 'Quote references checked; logical support still needs review. ' + (result.missing || []).join(' '));
