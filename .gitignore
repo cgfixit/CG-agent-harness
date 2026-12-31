@@ -26,6 +26,13 @@ __pycache__/
 *~
 *.swp
 .idea/
+# ── Claude Code (matching CyClaw) ─────────────────────────────
+# Shared project config (.claude/settings.json) stays tracked.
+# Operator-local overrides, worktree isolation, and the root session file
+# must never be committed.
+.claude/settings.local.json
+.claude/worktrees/
+.claude.json
 # ── Logs by extension (does not cover .jsonl — see below) ─────
 *.log
 # ── Named default home + any sessions/ dir, incl. test homes ──
