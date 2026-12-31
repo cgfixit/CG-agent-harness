@@ -171,6 +171,10 @@ async fn prompt_preview_reports_a_style_that_no_longer_loads() {
     assert_eq!(preview["style"]["loaded"], false);
     assert_eq!(preview["style"]["unavailable_reason"], "injection");
     assert!(!preview["prompt"].as_str().unwrap().contains("praise the user"));
+    let (status, refused) = s
+        .post_json("/api/style", json!({"session_id": sid, "name": "mine"}))
+        .await;
+    assert_eq!((status, code(&refused).as_str()), (400, "STYLE_INJECTION"), "{refused}");
 }
 
 #[tokio::test]

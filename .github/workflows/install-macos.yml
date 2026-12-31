@@ -26,6 +26,8 @@ on:
       - "browser/package.json"
       - "browser/package-lock.json"
       - "browser/sidecar.mjs"
+      # init.sh reads and edits the seeded config by its line shapes.
+      - "assets/config.default.yaml"
       - ".github/workflows/install-macos.yml"
   workflow_dispatch:
 

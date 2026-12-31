@@ -137,6 +137,11 @@ await check(evaluate, {}, f => {
   assert.equal(f.outputs.conclusion, 'success'); assert.equal(f.outputs.finished, 'true');
   assert.equal(f.outputs.stale_body, 'false');
 });
+// A PR merged or pushed to meanwhile is no failed run on main, and no verdict:
+// publish closes the check as failure without `finished` (cases below).
+for (const livePr of [{ ...pr, state: 'closed' }, { ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }]) {
+  await check(evaluate, { livePr }, f => { assert.deepEqual(f.failures, []); assert.deepEqual(f.outputs, {}); });
+}
 const thread = { isResolved: false, isOutdated: true, path: 'src/file.rs', line: 1,
   comments: { nodes: [{ body: '<b>Finding</b>', author: { login: 'reviewer' }, url: 'https://example.test/thread' }] } };
 await check(evaluate, { threads: [thread, { ...thread, isResolved: true }] }, f => {
@@ -175,9 +180,6 @@ await check(evaluate, { comments: [{ user: { login: bot }, body: securityFailedO
 });
 await check(evaluate, { comments: [{ user: { login: 'human' }, body: failedSummary }] }, f => {
   assert.equal(f.outputs.conclusion, 'success');
-});
-await check(evaluate, { livePr: { ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } } }, f => {
-  assert.equal(f.failures.length, 1); assert.equal(f.outputs.finished, undefined);
 });
 
 // An operator's own `@codex review` comment asks for a review of the PR as it
@@ -266,6 +268,7 @@ for (const [extra, conclusion, livePr] of [
   [{ ...replaced, CONCLUSION: 'neutral', THREAD_COUNT: '2' }, 'neutral'],
   [{ ...replaced, RUN_CANCELLED: 'false' }, 'failure'],
   [{ ...replaced, EVAL_RESULT: 'failure' }, 'failure'],
+  [{ FINISHED: '', CONCLUSION: '', THREAD_COUNT: '', RUNNING_COUNT: '', FAILED_COUNT: '', STALE_BODY: '' }, 'failure'],
   [replaced, 'failure', moved],
 ]) {
   await check(publish, { env: extra, livePr }, f => {
