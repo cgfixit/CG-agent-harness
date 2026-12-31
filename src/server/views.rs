@@ -184,7 +184,7 @@ pub const HARNESS_SURFACES: [(&str, &str, &str, &str, &str); 84] = [
         "file input",
         "POST",
         "/api/notes-corpus",
-        "store owner-jailed .md/.txt notes for local chat retrieval",
+        "store owner-jailed .md/.txt/.pdf notes for local chat retrieval",
     ),
     (
         "goal",
