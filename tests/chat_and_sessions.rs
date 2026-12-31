@@ -1322,6 +1322,13 @@ async fn cancel_aborts_the_in_flight_turn_and_releases_the_gate() {
         assert_eq!(status, 409, "{body}");
         assert_eq!(code(&body), "CHAT_BUSY");
         assert_eq!(body["detail"]["details"]["cancel"], "/api/chat/cancel");
+        let (_, listed) = s.get_json("/api/sessions").await;
+        let sessions = listed["sessions"].as_array().unwrap();
+        assert_eq!(
+            sessions.len(),
+            1,
+            "a refused new chat leaves no empty session: {listed}"
+        );
         let audit = s.audit_log();
         assert!(
             audit.lines().any(|line| line.contains("\"event\":\"chat_busy\"")),
