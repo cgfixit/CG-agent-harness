@@ -15,7 +15,7 @@ contract: [INVARIANTS.md](../../INVARIANTS.md).
 - [`scope.rs`](scope.rs): operator IPv4 CIDRs inside RFC1918 or 127/8, prefix /16 to /32; `check_target`.
 - [`slash.rs`](slash.rs): `/net` and exact aliases; read-only subcommands, "did you mean", never connects.
 - [`sources.rs`](sources.rs): passive `/proc/net`, `getifaddrs`, fixed macOS `arp`/`netstat`; libc may open netlink internally.
-- [`tools.rs`](tools.rs): model-facing `netconnect_*` tools and the console panel; register only when armed.
+- [`tools.rs`](tools.rs): `netconnect_*` rows in `/api/tools` and the console panel, registered only when armed; chat is offered none.
 
 Tests: `tests/netconnect_*.rs` with [tests/netconnect_support/](../../tests/netconnect_support/README.md);
 workflow [.github/workflows/netconnect.yml](../../.github/workflows/netconnect.yml).

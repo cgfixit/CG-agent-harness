@@ -1534,10 +1534,6 @@ fn job_turn() -> Option<String> {
     None
 }
 
-/// The model turns of one task. `chat` answers one turn; `recheck` refuses a
-/// turn when the shared policy changed. A handoff, or a request held as the
-/// operator's step, ends the task at once: the rest of that batch is dropped.
-/// A request a page sent on its own is held and listed, and the task goes on.
 /// The system prompt's sentence on held requests. A read-only task's are
 /// never sent and never asked about, so the model is told that an action
 /// whose page shows a change changed nothing on the site.
@@ -1549,6 +1545,10 @@ fn holds_rule(read_only: bool) -> &'static str {
     }
 }
 
+/// The model turns of one task. `chat` answers one turn; `recheck` refuses a
+/// turn when the shared policy changed. A handoff, or a request held as the
+/// operator's step, ends the task at once: the rest of that batch is dropped.
+/// A request a page sent on its own is held and listed, and the task goes on.
 fn model_loop(
     session: &mut Session,
     sidecar: &mut dyn Driver,
