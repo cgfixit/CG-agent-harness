@@ -1164,9 +1164,19 @@ pub(super) async fn read<'a>(
                 if selected.len() == 3 {
                     break;
                 }
-                if !selected.iter().any(|p| p.id == passage.id) {
-                    selected.push(passage.clone());
+                if selected.iter().any(|p| p.id == passage.id) {
+                    continue;
                 }
+                if entry.is_some() && reserved > 0 {
+                    let used = selected
+                        .iter()
+                        .map(|p| p.text.chars().count() + "\n\n".len())
+                        .sum::<usize>();
+                    if used + passage.text.chars().count() > text_limit {
+                        break;
+                    }
+                }
+                selected.push(passage.clone());
             }
             if comparison && event.is_none() {
                 if reserved < 2 {
@@ -1439,7 +1449,14 @@ mod tests {
     async fn a_result_title_survives_a_chunk_boundary_and_a_tight_evidence_budget_in_one_receipt() {
         let url = "https://journal.example/results";
         let title = "Solar Winds Above a Quiet Coast in Tromsø";
-        for (padding, tokens) in [(1174, 6000), (1070, 256), (1174, 256), (100, 6000)] {
+        for (padding, tokens) in [
+            (1174, 6000),
+            (1070, 256),
+            (1174, 256),
+            (1174, 640),
+            (100, 640),
+            (100, 6000),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let cfg = crate::common::config::AppConfig::from_str(
                 &format!("web:\n  evidence_tokens: {tokens}"),
@@ -1460,16 +1477,17 @@ mod tests {
                 comparison: None,
             };
             let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
-            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
-                .await
-                .unwrap();
-            let delivered = result["text"].as_str().unwrap();
-            assert!(delivered.chars().count() <= tokens * 4);
+            let (mut result, mut selected, _) =
+                read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
+                    .await
+                    .unwrap();
+            let output = result["text"].as_str().unwrap();
+            assert!(output.chars().count() <= tokens * 4);
             let first = &result["receipts"][0];
             let start = first["start"].as_u64().unwrap() as usize;
             let end = first["end"].as_u64().unwrap() as usize;
             let source = &text[start..end];
-            assert!(delivered.starts_with(source));
+            assert!(output.starts_with(source));
             assert!(
                 source.contains(title),
                 "no complete result title at {padding} characters with {tokens} tokens"
@@ -1477,6 +1495,11 @@ mod tests {
             if padding == 100 {
                 assert!(source.contains("Snippet: Solar Wind Search Results."));
             }
+            let shown = delivered(&mut result, selected.clone());
+            omit_repeat(&mut result, &mut selected, &shown);
+            assert_eq!(result["already_delivered"], true, "replayed with {tokens} tokens");
+            assert_eq!(result["text"], "");
+            assert_eq!(result["receipts"], json!([]));
         }
     }
 

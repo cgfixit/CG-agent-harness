@@ -88,10 +88,10 @@ Chat displays and saves citations matching delivered fields
 ≤1,200 characters). “second paper arXiv ID” selects #2. Completed ID lists
 require verified headers. End single-listing prompts with “Report positions
 1 through 5 in order with the arXiv ID and title for each.” Buffered
-answers mark gaps within one snapshot (2–10 positions). Result-title
-queries preserve the first numbered title when it fits. Contiguous follow-ups preserve
-order. Dated revisions stop at headings, quoting adjacent passages
-within snapshots.
+answers mark gaps per snapshot (2–10 positions). Result-title queries
+favor the first numbered title plus whole ranked passages.
+Contiguous follow-ups preserve order. Dated revisions stop at headings,
+quoting adjacent passages within snapshots.
 [Revision answers](../src/server/chat_web/revision_answer.rs) preserve issue
 dates, probabilities, funder roles and collaboration sentences (600
 characters, actor and capacity), citing editions, issues, notices, signers,
