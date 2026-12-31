@@ -392,9 +392,27 @@ impl std::fmt::Display for WebSynthesis {
     }
 }
 
+/// The most browser loops whose receipts are kept; the oldest goes first.
+const MAX_BROWSER_LOOPS: usize = 32;
+
+/// What a browser `/loop` carries between its turns (#1548). The browser owns
+/// the turns; this holds only the receipts, one entry per session.
+struct BrowserLoop {
+    /// Server-made, so a late save after this entry ended finds nothing.
+    slot: String,
+    loop_id: String,
+    owner: String,
+    sign_ins: Option<u64>,
+    session_id: String,
+    goal: String,
+    web_evidence: super::chat_web::evidence::RunEvidence,
+}
+
 /// Active and recently finished runs, plus the persistence directory.
 pub struct LoopManager {
     runs: Mutex<HashMap<String, LoopEntry>>,
+    /// Least recently used first.
+    browser_loops: Mutex<Vec<BrowserLoop>>,
     /// Sessions whose start is between its refusals and `start`: a goal is
     /// saved in that window, so a second start must be refused before it saves
     /// its own (which would end the first run with `LOOP_GOAL_CHANGED`).
@@ -456,11 +474,63 @@ impl LoopManager {
         ))
     }
 
-    pub(crate) fn web_evidence(&self, owner: &str, run_id: &str, goal: &str) -> super::chat_web::evidence::RunEvidence {
+    /// The slot for a browser loop's next turn. Another loop, sign-in, owner
+    /// or goal on the session replaces it with an empty one.
+    pub(crate) fn browser_loop(
+        &self,
+        owner: &str,
+        sign_ins: Option<u64>,
+        session_id: &str,
+        loop_id: &str,
+        goal: &str,
+    ) -> String {
+        let mut loops = self.browser_loops.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = loops
+            .iter()
+            .position(|e| e.session_id == session_id)
+            .map(|index| loops.remove(index))
+            .filter(|e| e.owner == owner && e.sign_ins == sign_ins && e.loop_id == loop_id && e.goal == goal)
+            .unwrap_or_else(|| BrowserLoop {
+                slot: crate::common::random_hex(16),
+                loop_id: loop_id.to_owned(),
+                owner: owner.to_owned(),
+                sign_ins,
+                session_id: session_id.to_owned(),
+                goal: goal.to_owned(),
+                web_evidence: Default::default(),
+            });
+        if loops.len() >= MAX_BROWSER_LOOPS {
+            loops.remove(0);
+        }
+        let slot = entry.slot.clone();
+        loops.push(entry);
+        slot
+    }
+
+    /// `/loop stop`, STOP and sign-out end the owner's browser loops here, so
+    /// a request that still names one starts empty.
+    pub(crate) fn forget_browser_loops(&self, owner: &str) {
+        self.browser_loops
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|e| e.owner != owner);
+    }
+
+    /// `id` is a server run's id or a browser loop's slot.
+    pub(crate) fn web_evidence(&self, owner: &str, id: &str, goal: &str) -> super::chat_web::evidence::RunEvidence {
+        if let Some(entry) = self
+            .browser_loops
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|e| e.slot == id)
+        {
+            return entry.web_evidence.clone();
+        }
         self.runs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get(run_id)
+            .get(id)
             .filter(|e| e.owner == owner && e.run.goal == goal && !e.run.state.terminal() && !e.cancel.is_cancelled())
             .map(|e| e.web_evidence.clone())
             .unwrap_or_default()
@@ -512,15 +582,25 @@ impl LoopManager {
     pub(crate) fn save_web_evidence(
         &self,
         owner: &str,
-        run_id: &str,
+        id: &str,
         goal: &str,
         evidence: super::chat_web::evidence::RunEvidence,
     ) {
         if let Some(entry) = self
+            .browser_loops
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter_mut()
+            .find(|e| e.slot == id)
+        {
+            entry.web_evidence = evidence.receipts_only();
+            return;
+        }
+        if let Some(entry) = self
             .runs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .get_mut(run_id)
+            .get_mut(id)
             .filter(|e| e.owner == owner && e.run.goal == goal && !e.run.state.terminal() && !e.cancel.is_cancelled())
         {
             entry.web_evidence = evidence;
@@ -544,6 +624,7 @@ impl LoopManager {
         }
         Self {
             runs: Mutex::new(HashMap::new()),
+            browser_loops: Mutex::new(Vec::new()),
             starting: Mutex::new(Default::default()),
             dir,
         }
@@ -919,6 +1000,7 @@ async fn run_turns(
             session_id: Some(run.session_id.clone()),
             model: None,
             loop_turn: true,
+            loop_id: None,
             selected_facts: None,
             retrieve: false,
             retrieve_query: None,
@@ -1194,6 +1276,63 @@ mod tests {
         assert_eq!((mode(&dir), mode(&old), mode(&private)), (0o700, 0o600, 0o600));
         assert_eq!(mode(&outside), 0o644, "a link's target is never changed");
         assert_eq!(make_records_owner_only(&home.path().join("missing")), 0);
+    }
+
+    /// #1548: a browser loop's slot continues for the same account, sign-in,
+    /// session, loop and goal only; it keeps no search grant, and a save that
+    /// lands after the loop ended is dropped.
+    #[test]
+    fn a_browser_loop_slot_is_bound_and_bounded() {
+        let home = tempfile::tempdir().unwrap();
+        let loops = LoopManager::new(home.path());
+        let slot = |owner, sign_ins, session: &str, id, goal| loops.browser_loop(owner, sign_ins, session, id, goal);
+        let read = || {
+            let mut evidence = super::super::chat_web::evidence::RunEvidence::default();
+            evidence.queries.push("q".into());
+            evidence.granted.push("https://docs.example/a".into());
+            evidence.listed.push("https://docs.example/a".into());
+            evidence
+        };
+        let queries = |slot: &str| loops.web_evidence("a", slot, "g").queries.len();
+
+        let first = slot("a", Some(0), "s", "one", "g");
+        loops.save_web_evidence("a", &first, "g", read());
+        assert_eq!(slot("a", Some(0), "s", "one", "g"), first);
+        let kept = loops.web_evidence("a", &first, "g");
+        assert_eq!((kept.queries.len(), kept.granted.len(), kept.listed.len()), (1, 0, 0));
+
+        for (owner, sign_ins, id, goal) in [
+            ("a", Some(1), "one", "g"),
+            ("b", Some(0), "one", "g"),
+            ("a", Some(0), "two", "g"),
+            ("a", Some(0), "one", "other"),
+        ] {
+            let before = slot("a", Some(0), "s", "one", "g");
+            loops.save_web_evidence("a", &before, "g", read());
+            let after = slot(owner, sign_ins, "s", id, goal);
+            assert_ne!(after, before);
+            assert_eq!(
+                (queries(&before), queries(&after)),
+                (0, 0),
+                "{owner} {sign_ins:?} {id} {goal}"
+            );
+        }
+
+        let ended = slot("a", Some(0), "s", "one", "g");
+        let others = slot("b", Some(0), "t", "one", "g");
+        loops.forget_browser_loops("a");
+        loops.save_web_evidence("a", &ended, "g", read());
+        assert_eq!(queries(&ended), 0, "a late save finds no slot");
+        assert_eq!(
+            slot("b", Some(0), "t", "one", "g"),
+            others,
+            "another account's loop stays"
+        );
+
+        for n in 0..2 * MAX_BROWSER_LOOPS {
+            slot("a", None, &n.to_string(), "one", "g");
+        }
+        assert_eq!(loops.browser_loops.lock().unwrap().len(), MAX_BROWSER_LOOPS);
     }
 
     /// A restart ends every run, so a record an earlier process left `running`

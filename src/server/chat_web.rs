@@ -921,6 +921,7 @@ pub async fn run_stream(
     user_message: &str,
     session_id: &str,
     run_id: Option<&str>,
+    evidence_id: Option<&str>,
     output: Option<&tokio::sync::mpsc::Sender<Value>>,
     usage_snapshot: &std::sync::Mutex<UsageSnapshot>,
 ) -> Result<(ChatResult, Vec<Value>)> {
@@ -932,7 +933,7 @@ pub async fn run_stream(
         _ = lease.token.cancelled() => Err(error("WEB_CANCELLED", "chat web turn cancelled")),
         // A turn of several tool rounds gets more than one call's deadline; each
         // model call keeps its own (`ChatClient::timeout_for`).
-        result = tokio::time::timeout(Duration::from_secs_f64(state.web_turn_deadline_sec(model, &web.limits).max(1.0)), run_inner(state, web, owner, sign_in, system, history, model, cap, temperature, token_ratio, web_mode, result_reads, sized_tuned, loop_turn, goal, user_message, session_id, run_id, output, &mut usage, &mut known_completion_tokens, usage_snapshot)) =>
+        result = tokio::time::timeout(Duration::from_secs_f64(state.web_turn_deadline_sec(model, &web.limits).max(1.0)), run_inner(state, web, owner, sign_in, system, history, model, cap, temperature, token_ratio, web_mode, result_reads, sized_tuned, loop_turn, goal, user_message, session_id, run_id, evidence_id, output, &mut usage, &mut known_completion_tokens, usage_snapshot)) =>
             result.unwrap_or_else(|_| Err(error("WEB_TIMEOUT", "chat web turn deadline exceeded"))),
     };
     result.map_err(|failure| {
@@ -976,6 +977,7 @@ async fn run_inner(
     user_message: &str,
     session_id: &str,
     run_id: Option<&str>,
+    evidence_id: Option<&str>,
     output: Option<&tokio::sync::mpsc::Sender<Value>>,
     usage: &mut Option<crate::llm::spend::UsageTokens>,
     known_completion_tokens: &mut u64,
@@ -1032,7 +1034,8 @@ async fn run_inner(
     {
         route.observe_notes_in_prompt(context);
     }
-    let mut run_evidence = run_id
+    // A server run's id, or a browser loop's slot: receipts only, no budget.
+    let mut run_evidence = evidence_id
         .map(|id| state.loops.web_evidence(owner, id, goal))
         .unwrap_or_default();
     // `web.search.result_reads` (on as shipped), for a caller the route allows
@@ -1702,7 +1705,7 @@ async fn run_inner(
                     continue;
                 }
             }
-            if let Some(id) = run_id {
+            if let Some(id) = evidence_id {
                 run_evidence.candidates.keep_latest(web.result_reads.max_urls);
                 state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
             }
@@ -2236,7 +2239,7 @@ async fn run_inner(
                         // evidence was already delivered, even on a matching page.
                         complete_selections &= selected_count == delivered.len() && selected_count != 0;
                         run_evidence.remember(&delivered, comparison);
-                        if let Some(id) = run_id {
+                        if let Some(id) = evidence_id {
                             // A failed inference can retry the turn after its read allowance was spent.
                             state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
                         }
@@ -2292,7 +2295,7 @@ async fn run_inner(
                                 let fallback_on = web.firecrawl_ready().await;
                                 if run_evidence.refused(url.as_str(), &failure, fallback_on) {
                                     notice = "This call returned no evidence. This URL will give the same answer in this run. Do not retry it.";
-                                    if let Some(id) = run_id {
+                                    if let Some(id) = evidence_id {
                                         state.loops.save_web_evidence(owner, id, goal, run_evidence.clone());
                                     }
                                 }

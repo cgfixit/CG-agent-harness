@@ -5432,6 +5432,9 @@ async function runLoopTurns() {
   if (!loopState || loopState.running) return;
   const activeLoop = loopState;
   loopState.running = true;
+  /* The server keeps what this loop read under a random id, so the next turn
+     continues from it. A new loop gets a new id and starts empty. */
+  if (!activeLoop.id) activeLoop.id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
   paintGoalLoop();
   try {
     while (loopState === activeLoop && !loopState.stop && loopState.remaining > 0) {
@@ -5470,7 +5473,7 @@ async function runLoopTurns() {
           return;
         } finally { if (uploadRevision === sessionRevision && uploadSession === currentSession) releaseSendGate(); }
       }
-      const reply = await sendChat(framed, true, {attachment_ids: attachmentIds});
+      const reply = await sendChat(framed, true, {attachment_ids: attachmentIds, loop_id: activeLoop.id});
       if (loopState !== activeLoop || turnRevision !== sessionRevision || turnSession !== currentSession) return;
       if (reply !== null && retryAttachmentIds && retryAttachmentIds.session === turnSession) retryAttachmentIds = null;
       if (!loopState || loopState.stop) {
@@ -5882,6 +5885,7 @@ async function sendChat(text, asLoop, extra) {
   };
   const body = { message: text, session_id: targetSession };
   if (asLoop) body.loop = true;
+  if (asLoop && extra && extra.loop_id) body.loop_id = extra.loop_id;
   if (extra && extra.retrieve) {
     body.retrieve = true;
     if (extra.retrieve_query) body.retrieve_query = extra.retrieve_query;

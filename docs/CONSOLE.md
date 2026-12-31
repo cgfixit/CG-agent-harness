@@ -46,8 +46,9 @@ minutes; a timer over a minute late (hidden tabs) stops it.
 
 When `/api/status` advertises `server_loop`, eligible auto runs survive
 the tab, persist state under `loops/` and recheck the owner per turn; a
-restart marks them `failed`. Attachment and manual loops run in the
-browser. Their turns each have separate `web.run_limits` counters. A failed
+restart marks them `failed`. Browser-run attachment and manual loops
+reuse reads until stop or sign-out, with per-turn `web.run_limits`
+counters. A failed
 server-run turn retries after a doubling pause; while the model server is
 down (refused or reset connection, HTTP 502–504) it retries past
 `loop.max_failures` for up to two minutes. Server loops wait up to two

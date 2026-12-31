@@ -108,7 +108,7 @@ Refreshes proceed. A fruitless third pass withdraws tools (`web_replay_stop`).
 
 Changed evidence triggers digests (≤1,024 tokens). Invalid JSON fails
 without losing passages. Quotes match modulo whitespace. Quotes over
-160 characters invalidate claims. Runs retain nine URL/hash pairs (three
+160 characters invalidate claims. Loops retain nine URL/hash pairs (three
 passages each or ten ordered arXiv ID headers), 16 queries and one
 validated packet. Restoration rechecks permissions, age and hashes and maps
 citations to URLs.
