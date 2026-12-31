@@ -42,7 +42,7 @@ triple-gate topology.
 | Dependencies, telemetry | `docs/DEPENDENCIES.md`, both `deny.toml`, `browser/package-lock.json`, `scripts/playwright-pin-bump.py` |
 | Tests | `tests/README.md` (what each file proves), `tests/common/mod.rs` |
 
-Any other feature: the "Changing / Read first" table in `AGENTS.md`.
+Any other feature: "Read before changing" in `AGENTS.md`.
 
 ## 3. Which skill to load
 
