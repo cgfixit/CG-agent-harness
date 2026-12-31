@@ -34,7 +34,7 @@ async fn switch(s: &TestServer, model: &str, confirm: bool, expected: u16) -> Va
         std::fs::read_to_string(&path)
             .unwrap_or_default()
             .lines()
-            .filter(|line| line.contains("model_switched"))
+            .filter(|line| line.contains("model_switched") && line.contains("\"owner\":\""))
             .count()
     };
     let before = count();

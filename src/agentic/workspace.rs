@@ -1011,9 +1011,17 @@ impl<'a> RepoWorkspace<'a> {
     /// `binary` attribute from collapsing a changed file to "Binary files
     /// differ": the review contract is the raw bytes approve will commit, and
     /// the planner only writes bounded UTF-8, so the text form is the content.
-    pub fn diff(&self) -> Result<String> {
+    /// `base` is the accepted commit of a pending candidate: a killed approve can
+    /// leave the index already holding the change, which hides it from a plain diff.
+    pub fn diff(&self, base: Option<&str>) -> Result<String> {
         let tool = "diff";
-        let args = ["diff", "--no-ext-diff", "--no-textconv", "--text"];
+        // The value comes from a stored record: never let it read as a git option.
+        if base.is_some_and(|b| b.is_empty() || !b.bytes().all(|c| c.is_ascii_hexdigit())) {
+            return Err(HarnessError::agentic("the recorded base commit is not an object ID"));
+        }
+        let mut args = vec!["diff", "--no-ext-diff", "--no-textconv", "--text"];
+        args.extend(base);
+        args.push("--");
         let out = self.run_git(tool, &args, DEFAULT_GIT_WRITE_TIMEOUT_SEC, &[])?;
         self.audit
             .log(json!({"event": "agentic_repo_workspace_git_op", "op": tool, "bytes": out.len()}));

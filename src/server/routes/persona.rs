@@ -352,7 +352,7 @@ pub async fn edit(
         // The persona is shared by every account: audited with who changed it.
         state
             .audit
-            .log(json!({"event":"soul_human_edit","owner":owner,"revision":rev}));
+            .log(json!({"event":"soul_human_edit","owner":owner,"revision":rev,"reason_chars":req.reason.trim().chars().count()}));
         Ok(Json(json!({"revision":rev,"saved":true})))
     })
     .await
@@ -689,7 +689,8 @@ pub async fn propose(
         )
         .map_err(|_| io_error())?;
         state.audit.log(
-            json!({"event":"soul_proposal_submitted","owner":owner,"id":id,"revision":proposal["revision"]}),
+            json!({"event":"soul_proposal_submitted","owner":owner,"id":id,"revision":proposal["revision"],
+                "reason_chars":req.reason.trim().chars().count()}),
         );
         Ok(Json(proposal))
     })
@@ -780,7 +781,7 @@ pub async fn decide(
         }
         state
             .audit
-            .log(json!({"event":"soul_proposal_decision","owner":owner,"id":id,"status":record["status"]}));
+            .log(json!({"event":"soul_proposal_decision","owner":owner,"id":id,"status":record["status"],"reason_chars":req.reason.trim().chars().count()}));
         Ok(Json(record))
     })
     .await

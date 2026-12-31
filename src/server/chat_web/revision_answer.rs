@@ -1205,6 +1205,7 @@ mod tests {
             fetched_at: 0.0,
             content_hash: "original-snapshot".into(),
             original_sha256: None,
+            whole_lines: 0..text.len(),
             groups: vec![],
             score: 0.0,
         }

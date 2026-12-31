@@ -30,6 +30,26 @@ use serde_json::Value;
 
 use super::config::AppConfig;
 
+/// See [`Audit::if_abandoned`].
+pub struct IfAbandoned<'a> {
+    audit: &'a Audit,
+    event: Option<Value>,
+}
+
+impl IfAbandoned<'_> {
+    pub fn settle(mut self) {
+        self.event = None;
+    }
+}
+
+impl Drop for IfAbandoned<'_> {
+    fn drop(&mut self) {
+        if let Some(event) = self.event.take() {
+            self.audit.log(event);
+        }
+    }
+}
+
 const AUDIT_SKIP_KEYS: [&str; 3] = ["query_hash", "timestamp", "event"];
 const DEFAULT_AUDIT_FILE: &str = "logs/audit.jsonl";
 /// Longest a flush waits, queueing its barrier included, and longest dropping
@@ -892,6 +912,16 @@ impl Audit {
     /// and this handler has no one-step rollback of the policy file.
     pub fn log(&self, event: Value) -> bool {
         self.enqueue(event).is_ok()
+    }
+
+    /// Logs `event` unless [`IfAbandoned::settle`] runs first. A client that
+    /// disconnects drops its handler at the await, and the work it had started
+    /// still needs a line.
+    pub fn if_abandoned(&self, event: Value) -> IfAbandoned<'_> {
+        IfAbandoned {
+            audit: self,
+            event: Some(event),
+        }
     }
 
     /// [`Audit::log`] for a commit that must not land without its record.

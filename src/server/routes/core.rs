@@ -799,7 +799,7 @@ pub async fn model_select(
                 Ok(())
             })();
             state.audit.log(
-                json!({"event":"model_switched","from_provider":from_provider,"to_provider":to_provider,
+                json!({"event":"model_switched","owner":owner,"from_provider":from_provider,"to_provider":to_provider,
                 "model":model,"cloud":cloud.is_some(),"tuning_profile":cloud.as_ref().map(|c| &c["tuning_profile"]),
                 "result":if result.is_ok() {"selected"} else {"refused"}}),
             );

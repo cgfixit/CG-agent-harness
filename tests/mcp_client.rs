@@ -613,6 +613,42 @@ async fn sse_loopback_is_denied_until_explicitly_enabled() {
     let _ = child.kill();
 }
 
+/// The server may already have acted when the console tab closes.
+#[tokio::test]
+async fn a_call_whose_client_disconnects_is_still_audited() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture binds only to loopback.
+    let port = listener.local_addr().unwrap().port();
+    let yaml = format!(
+        "\n    - name: silent\n      transport: sse\n      url: http://127.0.0.1:{port}/sse\n      tools:\n        - echo\n", // DevSkim: ignore DS162092 DS137138 because this test uses a loopback HTTP fixture on purpose.
+    );
+    let server = McpServer::boot(&yaml, &[("mcp.sse_allow_loopback", "true")]).await;
+    let request = server.call(json!({"server":"silent","tool":"echo","arguments":{"k":"v"},"confirm":true}));
+    let held = tokio::select! {
+        (status, _) = request => panic!("answered {status} without a server reply"),
+        held = listener.accept() => held.unwrap(),
+    };
+    // `select!` dropped the request here, which closes its connection.
+    let audit = || std::fs::read_to_string(server.state.audit.path()).unwrap_or_default();
+    for _ in 0..100 {
+        if audit().contains("mcp_sse_call") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(held);
+    let log = audit();
+    let line = log
+        .lines()
+        .find(|line| line.contains("mcp_sse_call"))
+        .unwrap_or_else(|| panic!("{log}"));
+    let line: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(
+        (&line["server"], &line["tool"], &line["outcome"]),
+        (&json!("silent"), &json!("echo"), &json!("abandoned"))
+    );
+    assert!(!log.contains("\"k\":\"v\""), "{log}");
+}
+
 #[tokio::test]
 async fn sse_private_literal_is_denied() {
     let yaml =
