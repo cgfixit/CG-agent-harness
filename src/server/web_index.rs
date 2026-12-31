@@ -31,8 +31,33 @@ pub struct Passage {
     pub content_hash: String,
     #[serde(skip)]
     pub(super) original_sha256: Option<String>,
+    /// The bytes of `text` that are whole lines of the page. A passage can
+    /// start or end inside a line, and `text` alone cannot show it.
+    #[serde(skip)]
+    pub(super) whole_lines: std::ops::Range<usize>,
     pub groups: Vec<String>,
     pub score: f32,
+}
+
+/// [`Passage::whole_lines`] for `page[start..end]`. Blanks between the passage
+/// and the line's own end cut nothing off.
+pub(super) fn whole_lines(page: &str, start: usize, end: usize) -> std::ops::Range<usize> {
+    let text = &page[start..end];
+    let blank = [' ', '\t', '\r'];
+    let before = page[..start].trim_end_matches(blank);
+    let after = page[end..].trim_start_matches(blank);
+    let from = if before.is_empty() || before.ends_with('\n') {
+        0
+    } else {
+        text.find('\n').map_or(text.len(), |i| i + 1)
+    };
+    let closed = after.is_empty() || after.starts_with('\n') || text.ends_with('\n');
+    let to = if closed {
+        text.len()
+    } else {
+        text.rfind('\n').map_or(0, |i| i + 1)
+    };
+    from..to.max(from)
 }
 
 pub fn passages(page: &Page, policy: &Policy) -> Vec<Passage> {
@@ -62,6 +87,7 @@ pub fn passages(page: &Page, policy: &Policy) -> Vec<Passage> {
             fetched_at: page.fetched_at,
             content_hash: page.content_hash.clone(),
             original_sha256: page.source_sha256().map(str::to_owned),
+            whole_lines: whole_lines(&page.text, start, end),
             groups: groups.clone(),
             score: 0.0,
         })

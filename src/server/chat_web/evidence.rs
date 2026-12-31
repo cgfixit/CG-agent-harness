@@ -465,6 +465,7 @@ fn source_span(text: &str, available: &[Passage], start: usize, end: usize) -> O
         crate::common::sha256_hex(&format!("{}:{}:{start}:{end}", passage.url, passage.content_hash))[..20].into();
     passage.start = start;
     passage.end = end;
+    passage.whole_lines = crate::server::web_index::whole_lines(text, start, end);
     passage.text = slice.into();
     Some(passage)
 }
@@ -795,14 +796,14 @@ fn source_line(question: &str, reply: &str, shown: &[Passage]) -> Option<String>
     static LINKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?i)[\s,;|:–—-]+(?:(?:supporting\s+)?(?:sources?(?:\s+urls?)?|urls?|links?)",
-            r"(?:\s+for\s+[^:]+)?\s*:?\s*)?",
+            r"(?:\s+for\s+(?P<subject>[^:]+))?\s*:?\s*)?",
             r"(?:\[(?:source|link|\d+)\])?[<(\[]?https?://\S+",
             r"(?:[\s,;|]+(?:and\s+)?(?:\[(?:source|link|\d+)\])?[<(\[]?https?://\S+)*$"
         ))
         .expect("compact list of source URLs")
     });
     let fields = shown.iter().flat_map(|page| {
-        page.text.lines().filter_map(move |line| {
+        page.text[page.whole_lines.clone()].lines().filter_map(move |line| {
             let (name, value) = line.split_once(':')?;
             let name = name.trim().trim_start_matches("- ").trim_matches('*');
             Some((name.to_lowercase(), value, page.url.as_str()))
@@ -813,29 +814,40 @@ fn source_line(question: &str, reply: &str, shown: &[Passage]) -> Option<String>
         .map(|(name, _, _)| name)
         .filter(|name| !name.is_empty() && question.contains(&format!(" {name} ")))
         .max_by_key(String::len)?;
-    let mut lines = reply.lines().map(str::trim).filter(|line| !line.is_empty());
-    let mut first = lines.next()?;
+    let mut lines = reply.lines().filter(|line| !line.trim().is_empty());
+    let mut first = lines.next()?.trim();
     if let Some(from) = first.strip_prefix("From ").and_then(|rest| rest.strip_suffix(':')) {
         if shown.iter().any(|page| page.url == from) {
-            first = lines.next()?;
+            first = lines.next()?.trim();
         }
     }
     let mut answer = first.to_owned();
     if !first.contains("://") {
         if let Some(next) = lines.next() {
             answer.push(' ');
-            answer.push_str(next);
+            answer.push_str(next.trim());
         }
     }
-    let claim = LINKS
-        .find(&answer)
-        .map_or(answer.as_str(), |links| &answer[..links.start()]);
-    let claim = claim
-        .split_once(':')
-        .filter(|(name, _)| name.trim().trim_matches('*').to_lowercase() == field)
-        .map_or(claim, |(_, value)| value)
-        .trim_matches('*')
-        .trim();
+    fn claim_of<'a>(line: &'a str, field: &str) -> &'a str {
+        // "Source for cabinet B (Red): <url>" says more than which link it is.
+        let claim = LINKS
+            .captures(line)
+            .filter(|links| {
+                links.name("subject").is_none_or(|subject| {
+                    let subject = subject.as_str().trim().to_lowercase();
+                    subject.strip_prefix("the ").unwrap_or(&subject) == field
+                })
+            })
+            .and_then(|links| links.get(0))
+            .map_or(line, |links| &line[..links.start()]);
+        claim
+            .split_once(':')
+            .filter(|(name, _)| name.trim().trim_matches('*').to_lowercase() == field)
+            .map_or(claim, |(_, value)| value)
+            .trim_matches('*')
+            .trim()
+    }
+    let claim = claim_of(&answer, &field);
     if claim.is_empty() || claim.contains("://") || claim.eq_ignore_ascii_case("unavailable") {
         return None;
     }
@@ -845,7 +857,21 @@ fn source_line(question: &str, reply: &str, shown: &[Passage]) -> Option<String>
             urls.push(url);
         }
     }
-    (!urls.is_empty()).then(|| format!("{} {}", claim, urls.join(" ")))
+    if urls.is_empty() {
+        return None;
+    }
+    let mut line = format!("{} {}", claim, urls.join(" "));
+    // The credit above covers more links and repeats of this value. Whatever
+    // follows them is another value or a remark: keep it as written (#1547).
+    for rest in lines.skip_while(|rest| {
+        let rest = format!(" {}", rest.trim());
+        let other = claim_of(&rest, &field);
+        other.is_empty() || other == claim
+    }) {
+        line.push('\n');
+        line.push_str(rest);
+    }
+    Some(line)
 }
 
 /// An explicit position report has a fixed output contract. Keep it separate
@@ -1341,7 +1367,6 @@ mod tests {
             "Shelf code: T-21 (https://example.org/unread)",
             "T-21 [source](https://example.org/unread)",
             "Shelf code: T-21\nSupporting URL: https://example.org/unread",
-            "Shelf code: T-21 — https://example.org/unread\n\nNote: The read was https://docs.example/first.",
             "From https://docs.example/first:\n\nShelf code: T-21 — Source URL for shelf code: https://example.org/unread",
         ] {
             assert_eq!(request.render(answer, &shown), Some(format!("T-21 {first} {second}")));
@@ -1356,12 +1381,66 @@ mod tests {
         ] {
             assert!(request.render(other_reply, &shown).is_none());
         }
+        // Another value, or a remark, is the operator's to read (#1547).
+        for rest in [
+            "T-30 https://docs.example/other",
+            "Note: The read was https://docs.example/first.",
+            "Sources for cabinet B (T-30): https://docs.example/other",
+            "T-21 — Source for cabinet B (T-30): https://docs.example/other",
+            "I could not verify the other cabinet.\n  - https://docs.example/other",
+        ] {
+            for start in [
+                "T-21 https://example.org/unread",
+                "T-21\nhttps://docs.example/first",
+                "T-21 https://docs.example/first\n\nShelf code: T-21 https://docs.example/second\n",
+            ] {
+                assert_eq!(
+                    request.render(&format!("{start}\n{rest}"), &shown),
+                    Some(format!("T-21 {first} {second}\n{rest}"))
+                );
+            }
+        }
         let mut cut = json!({"text":"Shelf code: T-21"});
         let partial = delivered(&mut cut, vec![shown.remove(1)]);
         assert!(request.render("T-21", &partial).is_none());
         assert!(AnswerFormat::requested("Discuss the supporting URLs and objections.").is_none());
         assert!(AnswerFormat::requested("What is the shelf code? One line, no supporting URLs.").is_none());
         assert!(AnswerFormat::requested("Give the shelf code on one line. Do not include source URLs.").is_none());
+    }
+
+    #[test]
+    fn source_line_credits_only_fields_whole_in_the_source() {
+        let request = AnswerFormat::requested("Give the finish and each supporting URL on one line.").unwrap();
+        let url = "https://docs.example/a";
+        let pad = |n: usize| "z".repeat(n);
+        for (text, start, end, answer, credited) in [
+            // The chunk boundary falls inside the value, then inside the name.
+            (format!("{}\nFinish: Blue Frost\n", pad(1184)), 0, 1198, "Blue", false),
+            (format!("{}\nOld finish: Blue\n", pad(1184)), 1189, 1202, "Blue", false),
+            // Whole fields: closed by the next byte, by CRLF, or by the page's end.
+            ("Finish: Blue\nBase: Oak".into(), 0, 12, "Blue", true),
+            ("Finish: Blue\r\nBase: Oak".into(), 0, 12, "Blue", true),
+            ("Base: Oak\nFinish: Blue".into(), 10, 22, "Blue", true),
+            // Only blanks lie between the passage and the line's own ends.
+            ("Base: Oak\n  Finish: Blue  \nWidth: 90 cm".into(), 12, 24, "Blue", true),
+            // A cut first or last line does not hide the whole one between them.
+            ("Base: Oak\nFinish: Blue\nWidth: 90 cm".into(), 6, 30, "Blue", true),
+        ] {
+            let page = revision_page(url, text.clone());
+            let available = passages(&page, &crate::server::web_policy::Policy::empty());
+            let passage = source_span(&text, &available, start, end).unwrap();
+            assert_eq!(
+                request.render(answer, &[passage]),
+                credited.then(|| format!("{answer} {url}")),
+                "{:?}",
+                &text[start..end]
+            );
+        }
+        // The same cut as `chunk_text` makes it.
+        let text = format!("{}\nFinish: Blue Frost\n", pad(1184));
+        let chunks = passages(&revision_page(url, text), &crate::server::web_policy::Policy::empty());
+        assert!(chunks[0].text.ends_with("Finish: Blue "));
+        assert_eq!(request.render("Blue", &chunks), None);
     }
 
     #[test]
@@ -1382,6 +1461,7 @@ mod tests {
             fetched_at: 0.0,
             content_hash: "snapshot".into(),
             original_sha256: None,
+            whole_lines: 0..text.len(),
             groups: vec![],
             score: 1.0,
         };
@@ -2406,6 +2486,7 @@ mod tests {
             fetched_at: 0.0,
             content_hash: String::new(),
             original_sha256: None,
+            whole_lines: 0..13,
             groups: vec![],
             score: 1.0,
         };

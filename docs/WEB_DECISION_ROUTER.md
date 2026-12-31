@@ -80,8 +80,8 @@ change. `WEB_FALLBACK_CAP` marks hourly/daily limits (daily emits
 ### Passage selection and loop carryover
 
 “Give the finish and each supporting URL on one line.”
-Chat displays and saves citations matching delivered fields
-(`Finish: Blue`) and literal answers. Verify prose yourself.
+Citations match whole delivered fields (`Finish: Blue`) and literal
+answers; later lines stay. Verify prose yourself.
 
 [BM25](../src/server/chat_web/evidence.rs) delivers ≤3 whole passages/read,
 ≤2/page across pages. arXiv favors unseen entries (ID, title, opening,

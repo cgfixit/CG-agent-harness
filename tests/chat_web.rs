@@ -4586,6 +4586,85 @@ async fn source_credit_uses_the_delivered_field_in_the_answer_and_session() {
     task.abort();
 }
 
+/// #1547: a second record's value stays in the answer, and a value cut by the
+/// passage boundary earns no citation. Buffered, streamed and reopened alike.
+#[tokio::test]
+async fn one_line_answers_keep_every_value_and_credit_only_whole_fields() {
+    let base = "http://docs.example"; // DevSkim: ignore DS137138 because only the loopback fixture serves these records.
+    let origin = Router::new()
+        .route("/a", get(|| async { "Transit cabinet A\nFinish: Blue\n" }))
+        .route("/b", get(|| async { "Transit cabinet B\nFinish: Red\n" }))
+        .route(
+            "/cut",
+            get(|| async { format!("{}\nFinish: Blue Frost\n", "z".repeat(1184)) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture binds only to loopback.
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, origin).await.unwrap() });
+    let model = common::start_mock_model().await;
+    let server = listing_spawn(&model, address, common::ServerOptions::default()).await;
+    let (a, b, cut) = (format!("{base}/a"), format!("{base}/b"), format!("{base}/cut"));
+    for url in [&a, &b, &cut] {
+        assert_eq!(server.post_json("/api/web/allow", json!({"url":url})).await.0, 200);
+    }
+    let both = format!("Blue {a}\nRed {b}");
+    for (urls, question, proposed, expected, delivered) in [
+        (
+            vec![&a, &b],
+            "Give the finish of both cabinets and each supporting URL on one line.",
+            &both,
+            both.as_str(),
+            vec!["Finish: Blue\n", "Finish: Red\n"],
+        ),
+        (
+            vec![&cut],
+            "Give the finish and each supporting URL on one line.",
+            &"Blue".to_string(),
+            "Blue",
+            vec!["Finish: Blue "],
+        ),
+    ] {
+        let args: Vec<_> = urls
+            .iter()
+            .map(|url| json!({"url":url,"query":"finish"}).to_string())
+            .collect();
+        let batch: Vec<_> = args.iter().map(|arg| ("web_fetch", arg.as_str())).collect();
+        let list = urls.iter().map(|url| url.as_str()).collect::<Vec<_>>().join(" and ");
+        let message = format!("Read {list}. {question}");
+        for stream in [false, true] {
+            model.set_reply(json!([tool_batch(&batch), common::ok_reply(proposed, 30, 6)]));
+            let reply = if stream {
+                let text = server
+                    .req(reqwest::Method::POST, "/api/chat")
+                    .header("Accept", "text/event-stream")
+                    .json(&json!({"message":message}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                let last = text.lines().filter_map(|line| line.strip_prefix("data: ")).next_back();
+                let done: Value = serde_json::from_str(last.unwrap()).unwrap();
+                assert_eq!(done["type"], "done");
+                done["data"].clone()
+            } else {
+                let (status, reply) = server.post_json("/api/chat", json!({"message":message})).await;
+                assert_eq!(status, 200);
+                reply
+            };
+            for (read, end) in reply["web_tools"].as_array().unwrap().iter().zip(&delivered) {
+                assert!(read["result"]["text"].as_str().unwrap().ends_with(end));
+            }
+            assert_eq!(reply["reply"], expected);
+            let sid = reply["session_id"].as_str().unwrap();
+            let (_, session) = server.get_json(&format!("/api/sessions/{sid}")).await;
+            assert_eq!(session["messages"][1]["content"], expected);
+        }
+    }
+    task.abort();
+}
+
 #[tokio::test]
 async fn source_credit_mentions_do_not_displace_newer_reads_in_the_next_prompt() {
     for first in [
