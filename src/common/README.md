@@ -38,6 +38,7 @@ Contracts: [INVARIANTS.md](../../INVARIANTS.md); process rules:
 - [`process.rs`](process.rs): `RunSpec`/`run`/`run_cancellable`: argv-only runner, `MAX_CAPTURE_BYTES`, `which`.
 - [`ratelimit.rs`](ratelimit.rs): in-memory per-client sliding window; guards pass live limits to `allow_with_limits`/`retry_after_with_limits`.
 - [`repo_paths.rs`](repo_paths.rs): `canonical_repo_relative_path`: rejects absolute, `..`, leading `-`, `:`, trailing dot or space.
+- [`run_budget.rs`](run_budget.rs): pure timing inputs (`gh`, git, clone and probe timeouts, retry backoff) shared by console admission and the coding child.
 - [`sandbox_wrap.rs`](sandbox_wrap.rs): Seatbelt profile and bubblewrap argv wrapping; refuses binding the host root. Linux also binds `/etc/alternatives` read-only so Debian `cc` links resolve.
 - [`tool_broker.rs`](tool_broker.rs): tool-name allowlist `decide`/`assert_allowed`; empty allowlist denies.
 - [`typed_urls.rs`](typed_urls.rs): `typed_urls`: the http(s) URLs a person wrote in prose or markdown, for chat and `/browse`.

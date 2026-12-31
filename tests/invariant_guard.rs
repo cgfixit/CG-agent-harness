@@ -3855,11 +3855,14 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator-requested (2026-12-18) sync trimmed it to 486 words; rounded up to the next 10 so the cut stays cut.
     ("docs/netconnect.md", Guide, 490),
     ("docs/screenshots/README.md", Evidence, 120),
+    // why: operator-approved (2026-12-31) row so the index can list browser_policy.rs; 162 words, cap 170.
+    ("examples/README.md", Guide, 170),
     // why: the seven folder-README rows below are operator-requested per-file indexes (one line per file);
     // each is its size plus about 10%, rounded up to the next 10.
     // why: operator-approved (2026-10-14) install-macos.sh and start-macos.sh lines, then the operator-requested
     // Terminal-walkthrough, user-guide and init.sh lines; 564 words plus about 2%, rounded up to the next 10.
-    ("scripts/README.md", Guide, 780),
+    // why: operator-approved (2026-12-31) raise from 780 so the index lists the 15 scripts it omitted; 945 words, cap 960.
+    ("scripts/README.md", Guide, 960),
     // why: operator-approved (2026-10-30) three-run bakeoff10 matrix beside the script; 1782 words, rounded up to the next 100.
     ("scripts/bakeoff/report.md", Guide, 1800),
     ("src/agentic/README.md", Guide, 550),
@@ -3867,7 +3870,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: README audit removes three words; retain the existing headroom.
     ("src/netconnect/README.md", Guide, 387),
     // why: operator-approved (2026-11-05) raise to the measured count for the opt-in Firecrawl fetch fallback (phase 2 of web search).
-    ("src/server/README.md", Guide, 748),
+    // why: operator-approved (2026-12-31) raise from 748 so the index lists the 7 modules it omitted; 834 words, cap 840.
+    ("src/server/README.md", Guide, 840),
     ("src/server/routes/README.md", Guide, 390),
     ("tests/README.md", Guide, 930),
 ];

@@ -11,6 +11,7 @@ The loopback HTTP/HTTPS console. [`guards.rs`](guards.rs),
 - [`agent_schedules.rs`](agent_schedules.rs): persisted recurring schedules, at-most-once per occurrence, through `prepare_run`.
 - [`attachment_index.rs`](attachment_index.rs): query-ranked passage fence over owner-verified attachments.
 - [`attachments.rs`](attachments.rs): chat upload `AttachmentStore`: cap-std jail, UUID blobs, multipart parse.
+- [`browser_jobs.rs`](browser_jobs.rs): detached `/browse` jobs: owner-bound, bounded, in memory only; a restart ends them.
 - [`chat_web.rs`](chat_web.rs): chat `web_search`/`web_fetch` loop; [evidence](chat_web/evidence.rs) retains references, [replay](chat_web/replay.rs) ends repeats.
 - [`client.rs`](client.rs): `account`/`web` portal clients; `tls` inspects or renews home-owned certificates.
 - [`compaction.rs`](compaction.rs): prompt-window estimation, reply reservation, web budgets, summary compaction.
@@ -21,6 +22,7 @@ The loopback HTTP/HTTPS console. [`guards.rs`](guards.rs),
 - [`docx.rs`](docx.rs): bounded DOCX main-document text extraction; no relationships, macros or disk.
 - [`env_keys.rs`](env_keys.rs): `MANAGED_KEYS` allowlist for `/api/keys`: masked status, credential-store writes.
 - [`errors.rs`](errors.rs): `ApiError` JSON `detail` envelope the console's `api()` helper reads.
+- [`fetch_confirm.rs`](fetch_confirm.rs): pending operator confirmations for model-composed `web_fetch` URLs; authorizes nothing.
 - [`generation_gate.rs`](generation_gate.rs): single-holder local-LLM gate; busy claim returns 409; bounded preemption.
 - [`guards.rs`](guards.rs): **core path.** Same-origin, loopback, rate limit, `account_gate` RBAC, `CSRF_HEADER`.
 - [`headers.rs`](headers.rs): **core path.** Outermost security headers (`DEFAULT_CSP`, no-store), loopback `trusted_host`.
@@ -58,15 +60,20 @@ The loopback HTTP/HTTPS console. [`guards.rs`](guards.rs),
 - [`tool_inventory.rs`](tool_inventory.rs): chat-callable tool names for prompts and grounding capability claims.
 - [`transport.rs`](transport.rs): loopback TLS: PEM bundle generation, private material reads, listener scheme.
 - [`views.rs`](views.rs): `HARNESS_SURFACES` registry, tools and skills views; the wired check behind `/api/tools`.
+- [`web_capture.rs`](web_capture.rs): opt-in evaluation capture (`capture.jsonl`, `pages.jsonl`), outside the content-free audit.
 - [`web_command.rs`](web_command.rs): pure `/web` slash grammar parser; infers no URLs.
 - [`web_google.rs`](web_google.rs): `WebTool::google_search`; [`web_provider.rs`](web_provider.rs) plans its hops, [`web_tavily.rs`](web_tavily.rs) adds Tavily.
 - [`web_firecrawl.rs`](web_firecrawl.rs): key-gated Firecrawl re-read of a failed exact fetch.
 - [`web_index.rs`](web_index.rs): rebuildable Tantivy passage index over the authorized web cache.
 - [`web_intent.rs`](web_intent.rs): natural-language search intent parser (engine, count, quoted terms).
 - [`web_ledger.rs`](web_ledger.rs) records targets and counts. Later prompts rank eligible reads by relevance, then recency.
+- [`web_observe.rs`](web_observe.rs): optional, lossy observation of chat web inputs; never gates a read.
 - [`web_policy.rs`](web_policy.rs): URL allow and deny rules, canonical URL and public-IP checks.
 - [`web_research.rs`](web_research.rs): bounded research controller: planned queries, cited evidence, no authority.
+- [`web_run_budget.rs`](web_run_budget.rs): `web.run_limits` per-run search and read counts; both ship 0 (off).
 - [`web_search.rs`](web_search.rs): `WebTool` fetch and search: policy, pinned DNS, extraction, [charsets](web_charset.rs).
+- [`web_select.rs`](web_select.rs): `web.tool_offer` and `web.typed_selection`: which turns get web tools; server-issued candidate ids.
+- [`web_units.rs`](web_units.rs): durable daily provider-unit ceilings (`web_units.sqlite`) for Tavily, SerpAPI and Firecrawl.
 - [`routes/`](routes/README.md): router assembly and HTTP handlers grouped by surface.
 
 Three stores share the word "memory": pinned notes (`memory_notes.rs`), the
