@@ -63,7 +63,7 @@ deadline passed (`mcp.timeout_sec`; `mcp.max_result_bytes` caps each
 newline-delimited response). `MCP_ROLE_REFUSED` names the server, not its
 arguments. SSE uses the 2024-11-05 HTTP+SSE transport, pinned DNS, bundled
 roots and its own `sse_allow_loopback` opt-in. Audit records authority and
-coarse outcomes.
+coarse outcomes, abandoned calls included.
 
 ## Private read-only memory gateway
 

@@ -473,14 +473,27 @@ pub async fn run(
         account,
         read_only: req.read_only,
     };
+    let abandoned = state.audit.if_abandoned(json!({
+        "event": "browser.run",
+        "owner": asked.owner,
+        "origins": asked.grants,
+        "model": asked.model,
+        "task_sha256": asked.task_sha256,
+        "job": asked.job,
+        "read_only": asked.read_only,
+        "exit": Value::Null,
+        "abandoned": true,
+    }));
     // Dropping the child future on a lost account kills its process tree.
     let result = tokio::select! {
         result = crate::shim::run_argv_with_env(&argv, &cwd, timeout, child_environment()) => result,
         () = account_lost(&state, &asked.account) => {
+            abandoned.settle();
             drop(task_file);
             return Err(account_withheld(&state, &asked));
         }
     };
+    abandoned.settle();
     drop(task_file);
     deliver(&state, &asked, result).await.map(Json)
 }
