@@ -1731,6 +1731,36 @@ fn write_script(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// `read_dir` has no useful order, so a list cut before it is sorted can lose the
+/// run that just finished. The records need no content: an unreadable one is listed.
+#[test]
+fn the_run_list_keeps_the_newest_records_of_a_large_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    config_with(&home, &[("agentic.enabled", "true")]);
+    let runs = home.join("data/agentic/workspaces/runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let start = std::time::SystemTime::now() - std::time::Duration::from_secs(10_000);
+    // Newest first: tmpfs lists the last file made first, ext4 in hash order.
+    for n in (0..4_600u64).rev() {
+        let file = std::fs::File::create(runs.join(format!("{n:032x}.json"))).unwrap();
+        file.set_modified(start + std::time::Duration::from_secs(n)).unwrap();
+    }
+    let (code, out, err) = run_agentic(&home.join("config.yaml"), &["real-repo-runs"], &[], &home);
+    assert_eq!(code, 0, "{err}");
+    let listed: Value = serde_json::from_str(&out).unwrap();
+    let ids: Vec<&str> = listed["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["run_id"].as_str().unwrap())
+        .collect();
+    let newest: Vec<String> = (4_600 - 128..4_600u64).rev().map(|n| format!("{n:032x}")).collect();
+    assert_eq!(ids, newest);
+    assert_eq!(listed["truncated"], true);
+}
+
 /// A read `gh` refuses prints what `gh` said below the exit code, without terminal
 /// control bytes or text-direction overrides: part of it comes from the remote.
 #[cfg(unix)]
@@ -2030,6 +2060,33 @@ async fn real_repo_run_smoke_end_to_end() {
         &home,
     );
     assert_eq!(code, 4, "publish without --confirm: {err}");
+    // An unknown outcome is recorded, and does not end publication for good:
+    // the operator checks GitHub, then publishes again below.
+    let flooding = dir.path().join("flooding");
+    std::fs::create_dir_all(&flooding).unwrap();
+    write_script(
+        &flooding.join("gh"),
+        "#!/bin/sh\n[ \"$1\" = --version ] && { echo 'gh version 2.60.0'; exit 0; }\nexec yes excessive-output\n",
+    );
+    let flooding_path = path_with(&flooding);
+    let (code, out, err) = ra(
+        &config,
+        &[
+            "real-repo-run-publish",
+            &format!("--run-id={run_id}"),
+            "--reason=r",
+            "--body=Reviewed fixture description",
+            "--confirm",
+        ],
+        &[("PATH", flooding_path.as_str())],
+        &home,
+    );
+    assert_ne!(code, 0, "{err}");
+    let unknown: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        unknown["pr_url"].as_str().unwrap().starts_with("INDETERMINATE:"),
+        "{out}"
+    );
     // A publish GitHub rejects names the cause too, such as the pull request
     // an interrupted publish already opened.
     let refusing = dir.path().join("refusing");
