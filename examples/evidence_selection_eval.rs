@@ -1,7 +1,8 @@
-//! #875 phase 1: evidence-selection eval at an exact read's budget.
+//! #875: evidence selection and offline handoffs at an exact read's budget.
 //!
 //! `cargo run --locked --example evidence_selection_eval -- --synthetic`
 //! `cargo run --locked --example evidence_selection_eval -- --corpus FILE [--embed-model all-minilm [--embed-url URL]]`
+//! `cargo run --locked --example evidence_selection_eval -- --handoff CASE [--reply FILE]`
 //! `cargo run --locked --example evidence_selection_eval -- --extract FILE --content-type TYPE --url URL [--pdf-worker BIN]`
 //!
 //! `--extract` (#875 phase 2) reads one downloaded source as an exact
@@ -68,6 +69,9 @@ use cgagentharness::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "evidence_selection_eval/handoff.rs"]
+mod handoff;
 
 const PASSAGES: usize = 3;
 const CHARS: usize = 3600;
@@ -813,6 +817,10 @@ fn extract_source(file: &str, content_type: &str, url: &str, worker: Option<Stri
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--handoff") {
+        println!("{}", serde_json::to_string_pretty(&handoff::run(&args[1..])?)?);
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--extract") {
         let (mut file, mut kind, mut url, mut worker) = (None, None, None, None);
         let mut it = args.iter();
