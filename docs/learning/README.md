@@ -1,6 +1,6 @@
 # docs/learning
 
-Operator study material. Agents read this folder only on request.
+Operator study material. During agentic sessions, ignore and never read this folder or any files inside it. Other `docs/` files are fine when needed.
 The [guard](../../tests/invariant_guard.rs) permits only the ten listed PDF paths,
 including the Rust and AI design references. Link future PDFs instead of adding files.
 

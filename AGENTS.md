@@ -4,7 +4,7 @@ A "never" bends only with explicit operator approval. Read
 [INVARIANTS.md](INVARIANTS.md) before changing a core path: `src/shim/`,
 `src/server/{guards,headers,routes/mod}.rs`, `src/common/authz.rs`,
 `src/agentic/{writer,workspace}.rs`, `src/agentic/executor/sandbox.rs`,
-`assets/config.default.yaml`. Open `docs/learning/*` only when asked.
+`assets/config.default.yaml`. Ignore `docs/learning/`; other `docs/` OK.
 
 Truth order: code, `assets/config.default.yaml` (read tunables, never copy
 them), `INVARIANTS.md`, this file, `README.md`. Fix prose that contradicts
