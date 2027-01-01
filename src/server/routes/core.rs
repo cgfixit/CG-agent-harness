@@ -2375,9 +2375,11 @@ pub(crate) async fn chat_inner(
     if let Some(spend) = cloud_spend {
         spend.landed().await;
     }
-    let (updated, owner_live, historical_source_note) = written.map_err(|e| ApiError::from_err(StatusCode::BAD_GATEWAY, &e))?;
     // Account for the reply even on a late refusal. The outer error path
     // adds summary tokens separately. The writer audited its own refusal.
+    let (updated, owner_live, historical_source_note) = written.map_err(|e| {
+        ApiError::from_err(StatusCode::BAD_GATEWAY, &e.detail("known_completion_tokens", reply.completion_tokens))
+    })?;
     let check_delivery = || {
         if owner_live && authorized() {
             return Ok(());
