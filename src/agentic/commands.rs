@@ -651,9 +651,7 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
     let result = match outcome {
         Ok(r) => r,
         Err(e) => {
-            record.status = "failed".into();
-            record.error = Some(e.message.clone());
-            save_run(&runs_dir, &mut record)?;
+            settle_failed(&runs_dir, &mut record, &e);
             tools.close_after_loop(Some(&e));
             err(&message_with_cause(&e));
             return Ok(exit_code_for(&e));
@@ -701,9 +699,9 @@ fn cmd_real_repo_run(ctx: &AgenticCtx, opts: &Opts) -> Result<u8> {
     Ok(EXIT_OK)
 }
 
-/// Settle a record that was saved as "running" when the run fails outside the
-/// loop. The caller still returns the original error, so the exit code and
-/// stderr are unchanged; a record that cannot be saved only adds a line.
+/// Settle a record that was saved as "running" when the run fails, in the loop
+/// or outside it. The caller still returns the original error, so the exit
+/// code and stderr are unchanged; a record that cannot be saved only adds a line.
 fn settle_failed(runs_dir: &Path, record: &mut RealRepoRunRecord, error: &HarnessError) {
     record.status = "failed".into();
     record.error = Some(error.message.clone());

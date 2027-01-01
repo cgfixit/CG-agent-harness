@@ -2683,6 +2683,91 @@ async fn a_failure_after_acceptance_settles_the_run_record() {
     }
 }
 
+/// A loop that fails must still report its own error and remove its clone when
+/// the run record cannot be saved. The planner fails here after replacing the
+/// runs directory with a file, so no later save can land.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_failure_keeps_its_error_when_the_record_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = real_bare_repo_on(dir.path(), "trunk");
+    let path = path_with(&install_fake_gh(dir.path(), &bare));
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let workspaces = home.join("data").join("agentic").join("workspaces");
+    let runs = workspaces.join("runs");
+    let app = ollama_router().route(
+        "/v1/chat/completions",
+        post(move || async move {
+            std::fs::rename(&runs, runs.with_extension("moved")).unwrap();
+            std::fs::write(&runs, "").unwrap();
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because the test fixture binds only an ephemeral loopback port.
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let base = format!("\"http://127.0.0.1:{port}/v1\""); // DevSkim: ignore DS137138 because this loopback URL is the test's own fixture.
+    config_with(
+        &home,
+        &[
+            ("agentic.enabled", "true"),
+            ("agentic.deepagent_github.enabled", "true"),
+            ("agentic.deepagent_github.allow_git_write_tools", "true"),
+            ("agentic.deepagent_github.base_url", &base),
+            ("agentic.deepagent_github.model", "\"mock-model\""),
+            ("agentic.deepagent_github.planner_timeout_sec", "30"),
+        ],
+    );
+    let checks = home.join("checks.json");
+    std::fs::write(
+        &checks,
+        json!({"checks": [{"name": "true", "argv": ["true"]}]}).to_string(),
+    )
+    .unwrap();
+    if let Err(e) = cgagentharness::agentic::executor::production_sandbox(false) {
+        if std::env::var_os("CGAH_REQUIRE_CHECK_SANDBOX").is_some() {
+            panic!("hard check sandbox required; cannot skip: {}", e.message);
+        }
+        eprintln!("SKIP a_loop_failure_keeps_its_error: no hard sandbox on this host (fail-closed by design)");
+        return;
+    }
+    let (code, out, err) = tokio::task::block_in_place(|| {
+        run_agentic(
+            &home.join("config.yaml"),
+            &[
+                "real-repo-run",
+                "--instruction=x",
+                "--checks-file",
+                checks.to_str().unwrap(),
+                "--branch=claude/unsaved",
+                "--commit-message=m",
+                "--reason=r",
+                "--confirm",
+                "--max-iterations=1",
+            ],
+            &[("PATH", &path), ("GROK_API_KEY", ""), ("ANTHROPIC_API_KEY", "")],
+            &home,
+        )
+    });
+    assert_eq!(code, 2, "stdout={out} stderr={err}");
+    assert!(
+        err.contains("local proposer invocation failed (HTTP 500)"),
+        "stdout={out} stderr={err}"
+    );
+    assert!(
+        err.contains("could not record the run failure"),
+        "stdout={out} stderr={err}"
+    );
+    let clones: Vec<String> = std::fs::read_dir(&workspaces)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("cgah-repo-clone-"))
+        .collect();
+    assert!(clones.is_empty(), "clone leaked: {clones:?}");
+}
+
 /// An approve whose branch became durable but whose checkout could not finish
 /// must settle the record as failed with the commit named, not leave it pending:
 /// a second approve cannot succeed and a reject would delete the clone and branch.
