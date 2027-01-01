@@ -179,8 +179,10 @@ fn ssn_valid(text: &str) -> bool {
 
 /// IPv6 candidates for `redact_ips` (group 1), set apart from identifiers so
 /// a path such as `std::net` never yields one, and kept only when they parse
-/// as an address, so clock times such as `12:30:45` stay.
-const IPV6_CANDIDATE: &str = r"(?:^|[^0-9A-Za-z_:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?:$|[^0-9A-Za-z_:.])";
+/// as an address, so clock times such as `12:30:45` stay. The group never ends
+/// in a lone colon, and one `:` or `.` may follow it, so an address that ends
+/// a clause or a sentence is still one.
+const IPV6_CANDIDATE: &str = r"(?:^|[^0-9A-Za-z_:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){0,7}(?::[0-9A-Fa-f]{1,4}|::))[.:]?(?:$|[^0-9A-Za-z_:.])";
 
 fn ipv6_valid(text: &str) -> bool {
     (text.contains("::") || text.matches(':').count() == 7)
@@ -389,12 +391,27 @@ impl Redactors {
             );
         }
         for (re, replacement, check) in &self.checked {
-            for caps in re.captures_iter(text) {
-                let span = caps.get(1).or_else(|| caps.get(0));
-                if let Some(m) = span.filter(|m| !m.is_empty() && check(m.as_str())) {
-                    // A whole-match rule (cards, IBANs) checks the whole match;
-                    // a labeled rule checks the number it captured.
-                    spans.push((m.start(), m.end(), *replacement));
+            // A whole-match rule (cards, IBANs) checks the whole match; a
+            // labeled rule checks the number it captured. The search resumes
+            // where that span ends, not the match: the separator a pattern
+            // reads after one address is the one it needs before the next.
+            let mut at = 0;
+            while let Some(m) = re
+                .captures_at(text, at)
+                .and_then(|caps| caps.get(1).or_else(|| caps.get(0)))
+                .filter(|m| m.end() > at)
+            {
+                at = m.end();
+                // A number followed by its expiry or security code fails as a
+                // whole, so drop trailing groups until the rest passes.
+                let mut span = m.as_str();
+                while !span.is_empty() && !check(span) {
+                    span = span
+                        .rfind([' ', '-'])
+                        .map_or("", |cut| span[..cut].trim_end_matches([' ', '-']));
+                }
+                if !span.is_empty() {
+                    spans.push((m.start(), m.start() + span.len(), *replacement));
                 }
             }
         }
@@ -1228,6 +1245,13 @@ mod tests {
             ("acct # 12345678901 thanks", "acct # ", "12345678901"),
             ("ssn 123-45-6789", "ssn ", "6789"),
             ("peer 2001:db8::1 and fe80::1ff:fe23:4567:890a", "peer ", "2001:db8"),
+            // An address that ends a clause or a sentence, and two a space apart.
+            ("dial 2001:db8::1: connection refused", ": connection refused", "db8"),
+            ("cannot reach 2001:db8::1.", "cannot reach ", "db8"),
+            ("peers 2001:db8::1 2001:db8::2\n2001:db8::3", "peers ", "db8"),
+            // A card number with its expiry or security code after it.
+            ("card 4111 1111 1111 1111 12/27", " 12/27", "4111"),
+            ("card 5500-0000-0000-0004 123", "card ", "5500"),
         ] {
             let out = r.redact(text);
             assert!(out.contains(kept) && !out.contains(gone), "{text} -> {out}");
@@ -1241,6 +1265,8 @@ mod tests {
             "ssn 000-12-3456 and 666-12-3456", // invalid areas
             "use std::net::Ipv6Addr at 12:30:45",
             "ratio 3:2:1 and a :: b",
+            "call crate::db::add, then db::add::Row",
+            "order 4111 1111 1111 1112 34", // no Luhn-valid prefix
         ] {
             assert_eq!(r.redact(text), text, "kept as is");
         }
