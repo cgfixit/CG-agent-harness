@@ -205,12 +205,12 @@ async fn pull_inner(
     match result {
         Ok(()) => {
             state.ollama.invalidate_inventory();
-            let inventory = refresh_inventory(&state)
-                .await
-                .unwrap_or_else(|_| json!({"configured_state":"installed"}));
             state
                 .audit
                 .log(json!({"event":"ollama_pull_finished","model":req.model,"ok":true}));
+            let inventory = refresh_inventory(&state)
+                .await
+                .unwrap_or_else(|_| json!({"configured_state":"installed"}));
             Ok(Json(json!({
                 "model": req.model,
                 "state": "installed",
