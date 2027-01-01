@@ -624,14 +624,15 @@ mod tests {
         let store = SessionStore::new(dir.path()).unwrap();
         let owned = store.for_owner("user_search_literal");
         let session = owned.create("test", "fixture").unwrap();
-        let commit = "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+        let commit = &crate::common::sha256_hex("deployed")[..40];
+        let absent = &crate::common::sha256_hex("absent")[..40];
         say(&owned, &session.session_id, &format!("deploy {commit} => done 🙂"));
         for query in [commit, "=>", "🙂"] {
             let hits = search_sessions(&owned, query).unwrap();
             assert_eq!(hits.len(), 1, "{query}: {hits:?}");
             assert!(hits[0].snippet.contains(query), "{hits:?}");
         }
-        for query in ["<=", "0123456789abcdef0123456789abcdef01234567"] {
+        for query in ["<=", absent] {
             assert!(search_sessions(&owned, query).unwrap().is_empty(), "{query}");
         }
     }
