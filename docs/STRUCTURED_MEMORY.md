@@ -97,17 +97,18 @@ excludes memory.
 
 ## FTS retrieval
 
-A contentless, Porter-stemmed FTS5 index covers active facts and updates
-with each mutation; bounded, quoted tokens keep input out of MATCH syntax.
-Explicit searches match all terms whole; `/search` returns candidates only.
+A contentless, Porter-stemmed FTS5 index tracks active facts; bounded,
+quoted tokens keep input out of MATCH syntax.
+Explicit searches match all terms whole, refusing over
+`max_retrieval_tokens` words; `/search` returns candidates only.
 `retrieve: true` or `/memory retrieve` force-includes rechecked hits
-for a turn. `auto_retrieval` adds top hits unpicked, matching a
-meaningful term in the message's first 4,096 characters: filler and words
-over `max_retrieval_token_chars` are skipped, the longest
-`max_retrieval_tokens` kept. `max_retrieval_results` bounds both paths.
-Busy or corrupt retrieval fails soft for chat (audit: status, counts).
-`/facts?q=…` is a literal substring lookup. Enabling retrieval rebuilds the
-index.
+for one turn. `auto_retrieval` adds top hits unpicked matching a meaningful
+term in the message's first 4,096 characters, skipping filler and words
+over `max_retrieval_token_chars`, keeping the longest `max_retrieval_tokens`.
+`max_retrieval_results` bounds both paths.
+Busy or corrupt chat retrieval fails soft, naming its class in
+`retrieval_error` and audit `structured_memory_retrieval_failed`.
+`/facts?q=…` is a literal substring lookup. Enabling retrieval reindexes.
 
 ## Consolidation
 

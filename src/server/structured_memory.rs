@@ -1368,7 +1368,15 @@ impl StructuredMemoryStore {
         } else {
             // Every term must match, so a clipped one would hide the fact that
             // stores the whole word. The query bound above bounds each term.
-            crate::server::structured_memory_fts::safe_match(query, max_tokens, max_chars)
+            // A dropped term would widen the match: refuse it instead.
+            let terms = crate::server::structured_memory_fts::tokenize_query(query, max_tokens + 1, max_chars);
+            if terms.len() > max_tokens {
+                return Err(HarnessError::new(
+                    "STRUCTURED_MEMORY_SEARCH",
+                    "search query has more words than the configured bound",
+                ));
+            }
+            crate::server::structured_memory_fts::match_expression(&terms)
         };
         let Some(expr) = matched else {
             self.record_retrieval_health(&Ok(0), true);
@@ -3533,8 +3541,16 @@ pub fn merge_recall(selected: RecallResult, retrieved: RecallResult, max: usize)
         }
         merged.injected.push(fact);
     }
-    merged.dropped.extend(selected.dropped);
-    merged.dropped.extend(retrieved.dropped);
+    // A selection dropped as stale or over the recall gate may still be
+    // injected by retrieval; report it once, as included.
+    let injected: std::collections::BTreeSet<_> = merged.injected.iter().map(|f| f.id.clone()).collect();
+    merged.dropped.extend(
+        selected
+            .dropped
+            .into_iter()
+            .chain(retrieved.dropped)
+            .filter(|d| !injected.contains(&d.id)),
+    );
     merged
 }
 
@@ -3698,18 +3714,23 @@ mod tests {
             injected,
             dropped: Vec::new(),
         };
-        let selected = recall(vec![fact("a", "selected"), fact("b", "selected")]);
+        let mut selected = recall(vec![fact("a", "selected"), fact("b", "selected")]);
+        // The selection of `d` went stale, and search injects its current revision.
+        selected.dropped.push(DroppedSelection {
+            id: "d".to_string(),
+            reason: "stale_revision",
+        });
         // Search found the selected fact `a` again, and one new fact `c`.
-        let retrieved = recall(vec![fact("a", "fts"), fact("c", "fts")]);
-        let merged = merge_recall(selected, retrieved, 1);
+        let retrieved = recall(vec![fact("a", "fts"), fact("d", "fts"), fact("c", "fts")]);
+        let merged = merge_recall(selected, retrieved, 3);
         let ids = |ids: Vec<&str>| ids.into_iter().map(str::to_string).collect::<Vec<_>>();
         assert_eq!(
             merged.injected.iter().map(|f| f.id.clone()).collect::<Vec<_>>(),
-            ids(vec!["a"])
+            ids(vec!["a", "b", "d"])
         );
         assert_eq!(
             merged.dropped.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
-            ids(vec!["b", "c"])
+            ids(vec!["c"])
         );
     }
 
@@ -4984,6 +5005,27 @@ mod tests {
                 "{miss}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_search_refuses_more_words_than_it_can_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let cap = store.limits.max_retrieval_tokens;
+        let words: Vec<String> = (0..=cap).map(|i| format!("w{i}")).collect();
+        store
+            .add_fact("user_alice", &words[..cap].join(" "), "", "add")
+            .unwrap();
+        assert_eq!(
+            store
+                .search_facts_fts("user_alice", &words[..cap].join(" "), 4)
+                .unwrap()
+                .len(),
+            1
+        );
+        // The fact lacks the last word, so an all-terms search must not return it.
+        let err = store.search_facts_fts("user_alice", &words.join(" "), 4).unwrap_err();
+        assert_eq!(err.code, "STRUCTURED_MEMORY_SEARCH");
     }
 
     #[test]
