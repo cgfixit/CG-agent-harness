@@ -86,6 +86,12 @@ fn llm_err(message: impl Into<String>) -> HarnessError {
     HarnessError::new(LLM_ERROR_CODE, message)
 }
 
+/// `message` for a 2xx whose body cannot be read: the call was metered, its
+/// counts are unknown, so recorders write a `usage_missing` spend row.
+pub(crate) fn billed_without_usage(message: &str) -> HarnessError {
+    llm_err(message).with_details(json!({"prompt_tokens": null, "completion_tokens": null, "usage_reported": false}))
+}
+
 pub(crate) fn token_count(v: Option<&Value>) -> u64 {
     match v {
         Some(Value::Number(n)) => n
@@ -301,11 +307,9 @@ pub fn finish_reason_label(response: &Value) -> &'static str {
 
 /// Extract body text + usage or fail with a typed error (never echoes the body).
 pub fn parse_chat_response(parsed: &Value, fallback_model: &str) -> Result<ChatResult> {
-    let obj = parsed.as_object().ok_or_else(|| {
-        llm_err("malformed response from model server").with_details(json!({
-            "prompt_tokens": null, "completion_tokens": null, "usage_reported": false
-        }))
-    })?;
+    let obj = parsed
+        .as_object()
+        .ok_or_else(|| billed_without_usage("malformed response from model server"))?;
     let first = obj
         .get("choices")
         .and_then(|c| c.as_array())
@@ -844,15 +848,15 @@ impl ChatClient {
             while let Some(chunk) = resp
                 .chunk()
                 .await
-                .map_err(|_| llm_err("malformed response from model server"))?
+                .map_err(|_| billed_without_usage("malformed response from model server"))?
             {
                 if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    return Err(llm_err("model response exceeds limit"));
+                    return Err(billed_without_usage("model response exceeds limit"));
                 }
                 body.extend_from_slice(&chunk);
             }
-            let parsed: Value =
-                serde_json::from_slice(&body).map_err(|_| llm_err("malformed response from model server"))?;
+            let parsed: Value = serde_json::from_slice(&body)
+                .map_err(|_| billed_without_usage("malformed response from model server"))?;
             Ok::<Value, HarnessError>(parsed)
         }
         .await

@@ -959,7 +959,13 @@ pub async fn run_stream(
             result.unwrap_or_else(|_| Err(error("WEB_TIMEOUT", "chat web turn deadline exceeded"))),
     };
     result.map_err(|failure| {
+        // A billed call with no counts (`billed_without_usage`) makes the turn's total
+        // unknown; adding it again changes nothing, so a digest round is not double-counted.
+        let uncounted = failure.details["usage_reported"] == false
+            && failure.details["prompt_tokens"].is_null()
+            && failure.details["completion_tokens"].is_null();
         if failure.code == "WEB_REVISION_USAGE"
+            || uncounted
             || failure.details["think_leak"] == true && failure.details.get("usage_reported").is_some()
         {
             let call = crate::llm::spend::UsageTokens::from_failure(&failure.details);
