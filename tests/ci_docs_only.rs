@@ -501,14 +501,30 @@ fn ruleset_contexts_have_one_unskippable_producer_on_prs_and_the_queue() {
         .iter()
         .find(|rule| rule["type"] == "required_status_checks")
         .expect("required status checks");
-    assert_eq!(checks["parameters"]["strict_required_status_checks_policy"], true);
-    let contexts: Vec<String> = checks["parameters"]["required_status_checks"]
+    // protect-main allows a branch behind main, but still requires every named Actions check.
+    assert_eq!(checks["parameters"]["strict_required_status_checks_policy"], false);
+    let mut contexts: Vec<String> = checks["parameters"]["required_status_checks"]
         .as_array()
         .expect("checks")
         .iter()
-        .map(|check| check["context"].as_str().expect("context").to_string())
+        .map(|check| {
+            let context = check["context"].as_str().expect("context");
+            assert_eq!(
+                check["integration_id"], 15368,
+                "{context} must come from GitHub Actions"
+            );
+            context.to_string()
+        })
         .collect();
-    assert!(!contexts.is_empty());
+    contexts.sort_unstable();
+    assert_eq!(
+        contexts,
+        [
+            "check_otel (oracle, mutation self-test)",
+            "docs impact",
+            "required gate (ci.yml jobs per event)"
+        ]
+    );
 
     let mut producers: Vec<(String, String, Value, Value)> = Vec::new();
     for entry in std::fs::read_dir(repo_root().join(".github/workflows")).unwrap() {
