@@ -184,6 +184,10 @@ async fn pull_inner(
         .log(json!({"event":"ollama_pull_started","model":req.model}));
     let limits = PullLimits::from_config(&state.cfg);
     let send = sender.cloned();
+    // A client that disconnects drops this handler mid-pull, which ends the pull.
+    let abandoned = state
+        .audit
+        .if_abandoned(json!({"event":"ollama_pull_aborted","model":req.model}));
     let result = ollama::pull_model(
         &native,
         &req.model,
@@ -197,6 +201,7 @@ async fn pull_inner(
         },
     )
     .await;
+    abandoned.settle();
     match result {
         Ok(()) => {
             state.ollama.invalidate_inventory();

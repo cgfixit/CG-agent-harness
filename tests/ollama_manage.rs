@@ -1352,6 +1352,23 @@ async fn start_paced_pull(lines: usize, gap_ms: u64, finish: bool) -> String {
 }
 
 #[tokio::test]
+async fn a_pull_whose_client_disconnects_is_audited_as_aborted() {
+    // One progress line, then silence: only the disconnect ends this pull.
+    let endpoint = start_paced_pull(1, 0, false).await;
+    let s = spawn_server(&endpoint, ServerOptions::default()).await;
+    let pull = s
+        .req(Method::POST, "/api/ollama/pull")
+        .json(&json!({"model": "tinyllama:latest"}));
+    let client = tokio::spawn(async move { pull.send().await.map(|_| ()) });
+    eventually("the pull to start", || s.audit_log().contains("ollama_pull_started")).await;
+    client.abort();
+    eventually("the abandoned pull to be audited", || {
+        s.audit_log().contains("ollama_pull_aborted")
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn pull_outlives_timeout_sec_while_progress_keeps_arriving() {
     // Six lines 400 ms apart take 2.4 s: longer than the 1 s deadline, but no
     // single gap is. A whole-transfer timeout would cut this pull off.
