@@ -1,8 +1,17 @@
 # docs/learning
 
 Operator study material. Agents read this folder only on request.
-The [guard](../../tests/invariant_guard.rs) prohibits new PDFs.
-Existing PDFs cover Rust and AI software design.
+The [guard](../../tests/invariant_guard.rs) permits only the ten listed PDF paths,
+including the Rust and AI design references. Link future PDFs instead of adding files.
+
+## Harness and YARA-Gate
+
+- [Harness user guide](CG-Agent-Harness-User-Guide.pdf)
+- [Harness use cases](cg-agent-harness-best-use-cases.pdf)
+- [Self-knowledge manual (draft)](CG_Agent_Harness_-notfinishedyet-Self_Knowledge_Manual.pdf)
+- [Evidence and answers (#875)](Issue%20875%20%C2%B7%20Evidence%20and%20answers.pdf)
+- [YARA-Gate user guide](yara-gate-user-guide.pdf)
+- [YARA-Gate and Harness integration notes](Strong%20-debatable%20but%20thanks-%20gate.%20Missing%20bridge.%20_%20yara-gate%20%C3%97%20CG-agent-harness.pdf)
 
 ## Harness web and PDF evidence pilot (November 2026)
 

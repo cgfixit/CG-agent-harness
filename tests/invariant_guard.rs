@@ -3966,12 +3966,19 @@ fn folder_readme_row(path: &str) -> Option<(Kind, usize)> {
 /// Nothing may join this grandfather list.
 const ROOT_SCREENSHOTS: &[&str] = &[];
 
-/// PDFs already under `docs/`. Nothing may join these, and the list only shrinks.
+/// Only the existing, explicitly approved PDFs under `docs/`. Link future PDFs instead.
+/// The six learning guides from #1567 stay in place by operator request (2026-12-31).
 const DOCS_PDFS: &[&str] = &[
     "docs/learning/AI for code complexity optimization A hybrid perspective.pdf",
+    "docs/learning/CG-Agent-Harness-User-Guide.pdf",
+    "docs/learning/CG_Agent_Harness_-notfinishedyet-Self_Knowledge_Manual.pdf",
     "docs/learning/Guide_to_AI_Software_Design_From_Con.pdf",
     "docs/learning/Intro-to-Rust-from-Python-PowerShell.pdf",
+    "docs/learning/Issue 875 · Evidence and answers.pdf",
+    "docs/learning/Strong -debatable but thanks- gate. Missing bridge. _ yara-gate × CG-agent-harness.pdf",
+    "docs/learning/cg-agent-harness-best-use-cases.pdf",
     "docs/learning/rust_cheat_sheet_a4.pdf",
+    "docs/learning/yara-gate-user-guide.pdf",
 ];
 
 /// Files over [`LARGE_FILE_BYTES`] already in the tree. A new one needs a row
