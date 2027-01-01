@@ -459,7 +459,9 @@ fi
 if [ "$build" = 1 ]; then
   say "building the backend with Rust $toolchain (first build compiles every dependency)"
   # Through rustup, wherever it lives (~/.cargo, Homebrew, a custom CARGO_HOME).
-  (cd "$root" && run rustup run "$toolchain" cargo build --release --locked)
+  # --check, init.sh and start-web.sh read this clone's target/, so an
+  # inherited target directory must not move the build.
+  (cd "$root" && export CARGO_TARGET_DIR="$root/target" && run rustup run "$toolchain" cargo build --release --locked)
 fi
 
 # ---------------------------------------------------------------- 7. the app

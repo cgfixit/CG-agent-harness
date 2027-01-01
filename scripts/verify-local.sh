@@ -9,6 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CLIPPY="${CLIPPY:-cargo clippy}"
+# Where cargo builds: CARGO_TARGET_DIR or a config's build.target-dir can move it out of ./target.
+target=$(cargo metadata --format-version 1 --no-deps --locked | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 
 # Same commands as .github/workflows/diff-lint.yml, so a local run and CI
 # cannot disagree about the recurring-mistake lints (CG and AL rules).
@@ -23,7 +25,7 @@ echo "== contract scripts"
 python3 scripts/test-grok-acp-probe.py
 python3 scripts/test-prepare-cargo.py
 python3 scripts/test-release-plan.py
-GROK_API_KEY="" ANTHROPIC_API_KEY="" DEEPAGENT_API_KEY="" CGAH_TEST_BINARY=target/debug/cgagentharness python3 scripts/test-desktop-backend.py
+GROK_API_KEY="" ANTHROPIC_API_KEY="" DEEPAGENT_API_KEY="" CGAH_TEST_BINARY="$target/debug/cgagentharness" python3 scripts/test-desktop-backend.py
 if command -v node >/dev/null 2>&1; then
   for t in scripts/test-*.mjs; do echo "== $t"; node "$t"; done
 else
@@ -31,4 +33,4 @@ else
 fi
 echo "== release build"; cargo build --release --locked
 if [[ "${SKIP_LIVE:-0}" == "1" ]]; then echo "== live smoke skipped"; exit 0; fi
-SMOKE_REQUIRE_MODEL=1 exec scripts/smoke-ollama.sh
+SMOKE_REQUIRE_MODEL=1 BIN="$target/release/cgagentharness" exec scripts/smoke-ollama.sh

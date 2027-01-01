@@ -21,10 +21,14 @@ fn script() -> PathBuf {
 /// advisory (another process may take it before the script binds), so a
 /// port-in-use refusal from the script or the fake retries on a fresh port.
 fn run_on_free_port(home: &Path, bin: &Path) -> (u16, Output) {
+    on_free_port(|port| run(home, bin, port))
+}
+
+fn on_free_port(run: impl Fn(&str) -> Output) -> (u16, Output) {
     let mut seen = Vec::new();
     for _ in 0..5 {
         let port = TcpListener::bind((LOOPBACK, 0)).unwrap().local_addr().unwrap().port();
-        let out = run(home, bin, &port.to_string());
+        let out = run(&port.to_string());
         if !stderr(&out).contains("already in use") {
             return (port, out);
         }
@@ -150,4 +154,43 @@ fn url_scheme_follows_only_a_literal_tls_true() {
             "{config:?}: {stdout}"
         );
     }
+}
+
+/// A clone with no backend yet builds one and then runs it. A `cargo` that
+/// builds where the real one does (`CARGO_TARGET_DIR` when set, else
+/// `./target`) stands in, and the caller's environment sets that variable.
+#[test]
+fn runs_the_backend_it_built_when_a_target_dir_is_inherited() {
+    let dir = tempfile::tempdir().unwrap();
+    let scripts = dir.path().join("clone/scripts");
+    let tools = dir.path().join("tools");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::copy(script(), scripts.join("start-web.sh")).unwrap();
+    let cargo = tools.join("cargo");
+    std::fs::write(
+        &cargo,
+        "#!/bin/sh\nout=${CARGO_TARGET_DIR:-target}/release\nmkdir -p \"$out\" && cp \"$FAKE_BACKEND\" \"$out/cgagentharness\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let (port, out) = on_free_port(|port| {
+        Command::new("bash")
+            .arg(scripts.join("start-web.sh"))
+            .arg(port)
+            .env("PATH", &path)
+            .env("CARGO_TARGET_DIR", dir.path().join("elsewhere"))
+            .env("FAKE_BACKEND", fake_backend(dir.path()))
+            .env("CGAGENTHARNESS_HOME", dir.path())
+            .env("NO_OPEN", "1")
+            .env("CGAH_FAKE_HOST", LOOPBACK)
+            .env_remove("CGAH_BIN")
+            .env_remove("PORT")
+            .output()
+            .unwrap()
+    });
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout} {}", stderr(&out));
+    assert!(stdout.contains(&format!("https://{LOOPBACK}:{port}/")), "{stdout}");
 }
