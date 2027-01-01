@@ -1092,12 +1092,15 @@ async fn whole_facts_match_chat_and_preview_receipts_with_and_without_pins() {
         &model.base_url(),
         recall()
             .with("structured_memory.retrieval", "true")
-            .with("structured_memory.auto_retrieval", "true"),
+            .with("structured_memory.auto_retrieval", "true")
+            .with("structured_memory.max_fact_chars", "4000"),
     )
     .await;
+    // Two fill the memory body alone; one fills the facts' share beside a pin.
+    let body = "界".repeat(cgagentharness::server::prompts::MAX_MEMORY_CHARS * 3 / 8 - 30);
     let mut facts = Vec::new();
     for i in 0..4 {
-        let text = format!("Observatory {i} {} ending {i}.", "界".repeat(925));
+        let text = format!("Observatory {i} {body} ending {i}.");
         facts.push(add_fact(&s, &text, "archive").await);
     }
     let picks: Vec<_> = facts
@@ -1174,7 +1177,8 @@ async fn adversarial_note_and_fact_share_exact_reserved_budget() {
         recall().with("structured_memory.max_fact_chars", "4000"),
     )
     .await;
-    let long_fact = "F".repeat(2_000);
+    // Longer than the facts' 3300-character share.
+    let long_fact = "F".repeat(3_400);
     let fact = add_fact(&s, &long_fact, "long").await;
     s.post_json("/api/memory", json!({"enabled": true})).await;
     // Pinned notes are 500 chars each; four notes exceed the 1500 reserved slice.
@@ -1203,6 +1207,27 @@ async fn adversarial_note_and_fact_share_exact_reserved_budget() {
     let full_note = s.state.notes.context_text();
     assert!(prompt.contains(&full_note.chars().take(1500).collect::<String>()));
     assert!(!prompt.contains(&full_note.chars().take(1501).collect::<String>()));
+}
+
+/// Pinned notes alone, loaded from the notes store, fill the whole memory
+/// body, and the preview reports that body as its limit.
+#[tokio::test]
+async fn pinned_notes_alone_fill_the_memory_body() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), recall()).await;
+    s.post_json("/api/memory", json!({"enabled": true})).await;
+    // Twelve 500-character notes are more than the body holds.
+    for i in 0..12 {
+        let (code, _) = s
+            .post_json("/api/memory/add", json!({"text": format!("{}{i:02}", "N".repeat(498))}))
+            .await;
+        assert_eq!(code, 200);
+    }
+    let (status, preview) = s.post_json("/api/prompt/preview", json!({})).await;
+    assert_eq!(status, 200, "{preview}");
+    let max = cgagentharness::server::prompts::MAX_MEMORY_CHARS;
+    assert_eq!(preview["limits"]["memory"], max);
+    assert_eq!(preview["structured_facts"]["budget"]["pinned_used"], max);
 }
 
 #[tokio::test]

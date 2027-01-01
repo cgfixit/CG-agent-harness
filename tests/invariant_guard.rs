@@ -1021,6 +1021,17 @@ fn limit_rows_agree_with_the_constants_they_mirror() {
         int("personality.soul_max_chars").max,
         cgagentharness::server::prompts::SOUL_CHARS_HARD_CAP
     );
+    // Either memory share alone may fill the whole prompt body.
+    for key in [
+        "structured_memory.pinned_prompt_chars",
+        "structured_memory.selected_fact_prompt_chars",
+    ] {
+        assert_eq!(
+            int(key).max,
+            cgagentharness::server::prompts::MAX_MEMORY_CHARS as u64,
+            "{key}"
+        );
+    }
     let chat = float("models.local_llm.timeout_sec");
     assert_eq!(chat.default, cgagentharness::llm::openai_chat::DEFAULT_CHAT_TIMEOUT_SEC);
     assert_eq!(chat.max, cgagentharness::server::model_limits::MAX_TIMEOUT_SEC as f64);

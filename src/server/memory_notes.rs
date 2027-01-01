@@ -13,7 +13,8 @@ use crate::common::injection::Scanner;
 
 pub const MAX_NOTE_CHARS: usize = 500;
 pub const MAX_NOTES: usize = 20;
-pub const MAX_PROMPT_CHARS: usize = 3000;
+/// Pinned notes alone may fill the whole memory prompt body.
+pub const MAX_PROMPT_CHARS: usize = super::prompts::MAX_MEMORY_CHARS;
 
 const PREAMBLE: &str =
     "The following are persistent operator-pinned notes from /memory, shared across sessions in this home. \

@@ -792,10 +792,11 @@ structured_memory:
   max_retrieval_tokens: 16 # clamped to 1–32 search words, not model tokens
   max_retrieval_token_chars: 32 # clamped to 1–64
   max_search_time_ms: 250 # clamped to 10–5000; a slower search is discarded, not interrupted
-  # Pinned notes and facts share one 3000-character prompt body, fixed in code. Either
-  # alone may use all of it; with both, each keeps to its share below.
-  pinned_prompt_chars: 1500 # clamped to 1–3000
-  selected_fact_prompt_chars: 1500 # clamped to 1–3000
+  # Pinned notes and facts share one 4800-character prompt body, fixed in code at 5% of
+  # the shipped chat.compact_prompt_tokens. Either alone may use all of it; with both,
+  # each keeps to its share below.
+  pinned_prompt_chars: 1500 # clamped to 1–4800
+  selected_fact_prompt_chars: 3300 # clamped to 1–4800
   max_consolidation_episodes: 8 # clamped to 1–16
   max_consolidation_candidates: 8 # clamped to 1–16
   # Drop lower-confidence candidates; omitted model confidence remains accepted.

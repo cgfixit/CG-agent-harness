@@ -906,16 +906,19 @@ async fn loop_exchange_reports_the_whole_facts_delivered_to_its_model() {
         ServerOptions::default()
             .with("structured_memory.enabled", "true")
             .with("structured_memory.retrieval", "true")
-            .with("structured_memory.auto_retrieval", "true"),
+            .with("structured_memory.auto_retrieval", "true")
+            .with("structured_memory.max_fact_chars", "4000"),
     )
     .await;
     let store = s.state.structured_memory.as_ref().unwrap();
+    // Two of these fill the memory body; a third does not fit.
+    let body = "文".repeat(cgagentharness::server::prompts::MAX_MEMORY_CHARS * 3 / 8);
     let facts = (0..4)
         .map(|i| {
             store
                 .add_fact(
                     "local",
-                    &format!("Observatory record {i} {} end{i}", "文".repeat(920)),
+                    &format!("Observatory record {i} {body} end{i}"),
                     "archive",
                     "operator entry",
                 )
