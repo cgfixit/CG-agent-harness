@@ -153,7 +153,7 @@ A non-bootstrap administrator may use **Reload limits**, CSRF-guarded
 rate-limit hits, claims and capacity carry over. A tighter ceiling
 can return 429 at once; SIGHUP works when the route is rate-limited. Audit
 records `config_reloaded` or `config_reload_refused` without raw YAML; the
-route never saves edits. `/api/status` shows active limits.
+route never saves edits. `/api/status` shows active loop limits.
 
 Invalid input returns `CONFIG_RELOAD_INVALID`, a restart-only change
 `CONFIG_RESTART_REQUIRED`; both keep the running snapshot and the file. Authority, credentials, providers,
