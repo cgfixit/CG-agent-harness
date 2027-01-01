@@ -18,6 +18,9 @@ use crate::server::state::AppState;
 
 static EDIT_LOCK: Mutex<()> = Mutex::new(());
 const MAX_BYTES: usize = 256 * 1024;
+/// A proposal record wraps its text in JSON, which writes one character in up
+/// to six bytes.
+const MAX_RECORD_BYTES: usize = 6 * crate::server::prompts::SOUL_CHARS_HARD_CAP as usize + 4096;
 const MAX_RECORDS: usize = 32;
 /// Proposals within `MAX_RECORDS`. Every role that may propose shares them, so
 /// they never take the room an administrator's save needs for its backup.
@@ -37,6 +40,12 @@ fn valid_id(id: &str) -> bool {
     crate::common::is_lower_hex(id, 64)
 }
 fn read(dir: &Dir, name: &str) -> ApiResult<Option<String>> {
+    read_bounded(dir, name, MAX_BYTES)
+}
+fn read_record(dir: &Dir, id: &str) -> ApiResult<Option<String>> {
+    read_bounded(dir, &format!("{id}.json"), MAX_RECORD_BYTES)
+}
+fn read_bounded(dir: &Dir, name: &str, max: usize) -> ApiResult<Option<String>> {
     match dir.symlink_metadata(name) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Ok(m) if m.is_file() && !m.file_type().is_symlink() => (),
@@ -50,10 +59,10 @@ fn read(dir: &Dir, name: &str) -> ApiResult<Option<String>> {
     let mut text = String::new();
     dir.open(name)
         .map_err(|_| io_error())?
-        .take(MAX_BYTES as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|_| io_error())?;
-    if text.len() > MAX_BYTES {
+    if text.len() > max {
         return Err(error("SOUL_TOO_LARGE", "Existing persona exceeds the editing bound"));
     }
     Ok(Some(text))
@@ -95,7 +104,7 @@ fn record_ids(dir: &Dir, suffix: &str) -> ApiResult<Vec<String>> {
         .collect())
 }
 fn status_of(dir: &Dir, id: &str) -> Option<String> {
-    let record: Value = serde_json::from_str(&read(dir, &format!("{id}.json")).ok()??).ok()?;
+    let record: Value = serde_json::from_str(&read_record(dir, id).ok()??).ok()?;
     record["status"].as_str().map(str::to_string)
 }
 /// Whether the history has room for one more record. At a limit the oldest
@@ -700,10 +709,8 @@ fn proposal(state: &AppState, id: &str) -> ApiResult<Value> {
     if !valid_id(id) {
         return Err(error("SOUL_PROPOSAL", "Invalid proposal identifier"));
     }
-    serde_json::from_str(
-        &read(&records(state)?, &format!("{id}.json"))?.ok_or_else(|| error("SOUL_PROPOSAL", "No such proposal"))?,
-    )
-    .map_err(|_| io_error())
+    serde_json::from_str(&read_record(&records(state)?, id)?.ok_or_else(|| error("SOUL_PROPOSAL", "No such proposal"))?)
+        .map_err(|_| io_error())
 }
 pub async fn review(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     super::structured_memory::off_worker(move || {
