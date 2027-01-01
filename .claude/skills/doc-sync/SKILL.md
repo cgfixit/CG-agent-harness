@@ -2,7 +2,7 @@
 name: doc-sync
 description: |
   Make README.md and docs/*.md say what origin/main does. Full mode audits
-  every doc against the code and trims each updated file by 5-15%; diff mode
+  every doc against the code and (trim optional based on context) trims each updated file by 5-15%; diff mode
   (`/doc-sync <ref>`) fixes only sections a diff made stale. Edit-only.
   Manual-only; run it when asked to "doc-sync", "sync the docs", "fix doc
   drift" or "refresh and trim the README".
@@ -71,7 +71,7 @@ own notes.
   fan an edit out to mirrors; replace a stale copy with a link, or name it in
   the report.
 - Quote code and config values from `rg`, never from memory or a report.
-- Then cut 5-15% of the file's words: stale history, repeated caveats,
+- Then (optionally based on each file cap and overall max word cap) cut ~5-15% of the file's words: stale history, repeated caveats,
   restated config values, filler ("note that", "in order to"), long examples
   a link covers. Never cut a security limit, a refusal, a "not a gate"
   caveat or a gate's shipped value; limits stay in.
