@@ -1433,12 +1433,7 @@ pub(crate) async fn chat_inner(
     let spend_source = if req.loop_turn { "loop" } else { "chat" };
     // Cancellation can drop inference or post-response work; retain completed usage.
     let local_usage = std::sync::Mutex::new(crate::server::chat_web::UsageSnapshot::default());
-    // Awaited after the select below.
-    let failed_row = std::sync::Mutex::new(None);
-    let record_local_failure = |tokens, billed_model: &str| {
-        let event = failed_local_spend(spend_source, tokens, billed_model);
-        *failed_row.lock().unwrap() = Some(spawn_spend_row(&state, event));
-    };
+    let mut failed_model = None;
     let _pending_spend = PendingLocalSpend {
         state: &state,
         usage: &local_usage,
@@ -1448,10 +1443,7 @@ pub(crate) async fn chat_inner(
     let result = tokio::select! {
         biased;
         _ = turn_cancelled() => {
-            let mut usage = local_usage.lock().unwrap();
-            if let Some(tokens) = usage.pending.take() {
-                record_local_failure(tokens, &model);
-            }
+            let usage = local_usage.lock().unwrap();
             Err(cancelled().details(json!({"known_completion_tokens": usage.known_completion_tokens})))
         },
         result = async {
@@ -1879,6 +1871,7 @@ pub(crate) async fn chat_inner(
                     ratio,
                     state.prompt_cap(&model),
                     budget.as_deref(),
+                    &local_usage,
                 )
                 .await
                 {
@@ -1959,8 +1952,7 @@ pub(crate) async fn chat_inner(
     let local_failure = |e: crate::common::errors::HarnessError| {
         // Usage metadata is attached only after receiving a model response.
         if e.details.get("usage_reported").is_some() {
-            local_usage.lock().unwrap().pending.take();
-            record_local_failure(crate::llm::spend::UsageTokens::from_failure(&e.details), &model);
+            local_usage.lock().unwrap().pending = Some(crate::llm::spend::UsageTokens::from_failure(&e.details));
         }
         // A web turn re-reads the account before each read and before its
         // answer (`web_research::authorize_owner`); a plain or log-tool turn
@@ -2091,10 +2083,13 @@ pub(crate) async fn chat_inner(
                 Some(&model),
                 max_tokens,
                 temperature,
-                output.map(|sender| crate::llm::openai_stream::Output {
-                    sender,
-                    validate: &account_live,
-                }),
+                crate::llm::openai_chat::ReplyTarget {
+                    stream: output.map(|sender| crate::llm::openai_stream::Output {
+                        sender,
+                        validate: &account_live,
+                    }),
+                    on_billed: Some(&|| crate::server::chat_web::UsageSnapshot::mark_billed(&local_usage)),
+                },
             )
             .await;
         // A plain reply is accepted only on `stop`, so success is that label.
@@ -2143,13 +2138,9 @@ pub(crate) async fn chat_inner(
         };
         // Plain chat needs the same protection as completed web rounds while
         // loaded_window awaits Ollama. Unknown dimensions remain unknown.
-        *local_usage.lock().unwrap() = crate::server::chat_web::UsageSnapshot {
-            pending: Some(tokens.clone()),
-            known_completion_tokens: reply.completion_tokens,
-        };
+        local_usage.lock().unwrap().update_reply(tokens, reply.completion_tokens);
         if reply.body_text.trim().is_empty() {
-            local_usage.lock().unwrap().pending.take();
-            record_local_failure(tokens, &reply.model);
+            failed_model = Some(reply.model.clone());
             return Err(ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 "EMPTY_MODEL_RESPONSE",
@@ -2235,7 +2226,7 @@ pub(crate) async fn chat_inner(
     // the blocking pool in this one poll, and the row is still written before
     // the reply returns.
     let spend = (!cloud_selected).then(|| {
-        let tokens = local_usage.lock().unwrap().pending.take().expect("completed local usage");
+        let tokens = local_usage.lock().unwrap().take_pending().expect("completed local usage");
         let event = crate::llm::spend::SpendEvent {
             provider: "local",
             model: &reply.model,
@@ -2497,10 +2488,14 @@ pub(crate) async fn chat_inner(
     Ok(Json(response))
         } => result,
     };
-    // A failed turn's row is on disk before its error is answered.
-    let failed_write = failed_row.lock().unwrap().take();
-    if let Some(write) = failed_write {
-        let _ = write.await;
+    // A failed turn may have paid only for its summary. Consume the pending
+    // row once, before awaiting the write, so a disconnect cannot repeat it.
+    if result.is_err() {
+        let pending = local_usage.lock().unwrap().take_pending();
+        if let Some(tokens) = pending {
+            let event = failed_local_spend(spend_source, tokens, failed_model.as_deref().unwrap_or(&model));
+            let _ = spawn_spend_row(&state, event).await;
+        }
     }
     result.map_err(|mut error: ApiError| {
         // Loop limits use known subtotals even when the complete usage is unknown.
@@ -2597,7 +2592,7 @@ struct PendingLocalSpend<'a> {
 
 impl Drop for PendingLocalSpend<'_> {
     fn drop(&mut self) {
-        let pending = self.usage.lock().unwrap_or_else(|p| p.into_inner()).pending.take();
+        let pending = self.usage.lock().unwrap_or_else(|p| p.into_inner()).take_pending();
         if let Some(tokens) = pending {
             crate::llm::spend::record(
                 &self.state.audit,

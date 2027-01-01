@@ -609,13 +609,22 @@ async fn a_plain_stream_stops_at_the_next_chunk_once_the_account_changes() {
 async fn disconnect_and_explicit_cancel_stop_upstream_without_saving_partial_text() {
     let (url, active, task) = model().await;
     let s = spawn_server(&url, ServerOptions::default()).await;
-    for web in [true, false] {
+    let mut expected = 0;
+    for web in [false, true] {
         s.post_json("/api/web", json!({"enabled":web})).await;
         for explicit in [true, false] {
             let (_, session) = s.post_json("/api/sessions", json!({})).await;
             let id = session["session_id"].as_str().unwrap();
             let mut response = start(&s, id, "slow").await;
-            response.chunk().await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let mut received = String::new();
+                while !received.contains("hello") {
+                    let chunk = response.chunk().await.unwrap().unwrap();
+                    received.push_str(&String::from_utf8_lossy(&chunk));
+                }
+            })
+            .await
+            .expect("first model delta before cancellation");
             assert_eq!(s.post_json("/api/chat", json!({"message":"busy"})).await.0, 409);
             if explicit {
                 assert_eq!(s.post_json("/api/chat/cancel", json!({})).await.0, 200);
@@ -625,6 +634,14 @@ async fn disconnect_and_explicit_cancel_stop_upstream_without_saving_partial_tex
                 drop(response);
             }
             released(&s, &active).await;
+            expected += 1;
+            s.state.audit.flush_async().await;
+            let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap_or_default();
+            let rows: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(rows.len(), expected, "web={web}, explicit={explicit}");
+            let last = rows.last().unwrap();
+            assert_eq!(last["outcome"], "failed_after_billing");
+            assert_eq!(last["usage_missing"], true);
             assert!(s.state.store.for_owner("local").get(id).unwrap().messages.is_empty());
         }
     }
