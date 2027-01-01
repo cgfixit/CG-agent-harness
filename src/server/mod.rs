@@ -424,6 +424,8 @@ pub async fn build_app_with_sources(
                 "event": "chat_attachments_orphan_sweep_incomplete",
                 "code": e.code,
                 "message": e.message,
+                "removed": e.details["removed"],
+                "retained": e.details["retained"],
             }));
         }
     }
