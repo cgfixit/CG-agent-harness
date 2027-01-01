@@ -4140,22 +4140,31 @@ async function runSlash(line, webCommand) {
           const r = await api('/api/memory/clear', 'POST');
           sys('memory notes cleared; ' + String(r.count) + ' remain');
         } else if (!sub || sub === 'status') {
-          const r = await api('/api/memory');
-          memoryEnabled = !!r.enabled; paintMemory();
+          /* Pinned notes are administrator-managed: an operator or auditor
+             still gets their own store counts and gates below. */
+          const pins = can('manage_shared_content');
+          const r = pins ? await api('/api/memory') : {};
+          if (pins) { memoryEnabled = !!r.enabled; paintMemory(); }
           /* Owner-scoped counts live on the structured-memory status route;
              /api/memory is the home-wide pinned-note payload. A failed count
              read degrades to 'unavailable' instead of hiding the readout. */
           let store = null;
           try { store = await api('/api/structured-memory'); } catch (e) { store = null; }
           if (staleReview()) break;
+          if (!pins) {
+            const s = store || {};
+            r.structured_memory = Object.assign({}, s, {
+              auto_suggest_chat: !!(s.automatic_suggestions && s.automatic_suggestions.chat),
+              auto_suggest_coding: !!(s.automatic_suggestions && s.automatic_suggestions.coding) });
+          }
           const count = n => Number.isInteger(n) ? String(n) : 'unknown';
           const factRow = !store ? 'unavailable' : !store.enabled ? 'store off'
             : count(store.fact_count) + ' / ' + count(store.limits && store.limits.max_facts_per_owner) + ' — list with /memory facts';
           const proposalRow = !store ? 'unavailable' : !store.enabled ? 'store off'
             : count(store.pending_proposal_count) + ' — review with /memory proposals';
           sys(table([
-            ['harness /memory', r.enabled ? 'ON (injected)' : 'OFF (stored, not injected)'],
-            ['notes', String(r.count) + ' / ' + String(r.max_notes)],
+            ['harness /memory', !pins ? 'administrators only' : r.enabled ? 'ON (injected)' : 'OFF (stored, not injected)'],
+            ['notes', !pins ? 'administrators only' : String(r.count) + ' / ' + String(r.max_notes)],
             ['structured memory', (r.structured_memory && r.structured_memory.enabled) ? 'store on' : 'store off'],
             ['structured facts', factRow],
             ['pending proposals', proposalRow],

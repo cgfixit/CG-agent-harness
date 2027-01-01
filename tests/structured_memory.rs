@@ -1278,11 +1278,51 @@ async fn fts_search_is_candidates_only_and_owner_isolated() {
         .await
         .1;
     assert_eq!(operators["count"], 1);
+    // All terms must match: more words than it can match are refused, not dropped.
+    let (status, long) = s
+        .get_json("/api/structured-memory/search?q=prefer%20metric%20units%20in%20examples%20a%20b%20c%20d")
+        .await;
+    assert_eq!(status, 400, "{long}");
+    assert_eq!(code(&long), "STRUCTURED_MEMORY_SEARCH", "{long}");
+    let (status, filtered) = s
+        .get_json("/api/structured-memory/search?q=metric&category=style")
+        .await;
+    assert_eq!(status, 400, "{filtered}");
     let (status, closed) = spawn_server(&model.base_url(), enabled())
         .await
         .get_json("/api/structured-memory/search?q=metric")
         .await;
     assert_eq!(status, 409, "{closed}");
+}
+
+#[tokio::test]
+async fn chat_retrieval_failure_fails_soft_and_is_audited() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        retrieval().with("structured_memory.auto_retrieval", "true"),
+    )
+    .await;
+    add_fact(&s, "Prefer metric units in examples.", "pref").await;
+    rusqlite::Connection::open(s.home.join("memory/structured.sqlite3"))
+        .unwrap()
+        .execute_batch("DROP TABLE facts_fts")
+        .unwrap();
+    let (status, chat) = s.post_json("/api/chat", json!({"message": "metric units"})).await;
+    assert_eq!(status, 200, "{chat}");
+    assert_eq!(
+        chat["structured_facts"]["retrieval_error"], "STRUCTURED_MEMORY_FTS",
+        "{chat}"
+    );
+    let audit = s.audit_log();
+    let line = audit
+        .lines()
+        .find(|l| l.contains("structured_memory_retrieval_failed"))
+        .unwrap_or_else(|| panic!("no retrieval audit line: {audit}"));
+    assert!(
+        line.contains("STRUCTURED_MEMORY_FTS") && !line.contains("metric"),
+        "{line}"
+    );
 }
 
 #[tokio::test]

@@ -16,10 +16,10 @@ Recalled text is untrusted background ([contract](STRUCTURED_MEMORY.md),
 ## Pinned notes
 
 Administrators manage pins: `/memory add <note>` saves literal text;
-`/memory on|off` includes or excludes (keeping) notes in later turns; `/memory forget <id>` removes one, `/memory clear` all. The store
+`/memory on|off` includes or excludes (keeping) notes later; `/memory forget <id>` removes one, `/memory clear` all. The store
 holds 20 notes of up to 500 characters and shares the
 [prompt budget](STRUCTURED_MEMORY.md#prompt-budget) with structured facts.
-`/memory` and `/prompt` show inclusion.
+`/memory` (administrators) and `/prompt` show inclusion.
 
 ## Enable in an existing home
 
