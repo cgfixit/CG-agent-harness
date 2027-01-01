@@ -273,7 +273,10 @@ mod tests {
         let snapshot = prepared.join(&digest);
         std::fs::create_dir_all(&snapshot).unwrap();
         let manifest = serde_json::json!({
-            "lock_sha256": digest, "toolchain_root": home.path(), "runtime_roots": [], "rustc_version": "1",
+            "lock_sha256": digest,
+            "toolchain_root": home.path(),
+            "runtime_roots": [],
+            "rustc_version": "1",
         });
         std::fs::write(snapshot.join("prepared.json"), manifest.to_string()).unwrap();
         let message = refusal(&worktree, &prepared);
