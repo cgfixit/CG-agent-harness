@@ -325,7 +325,7 @@ search in the turn or its `/loop` run listed and the turn's message or goal did 
 administrator's streaming console turn pauses for Approve or Decline
 (`/api/chat/fetch-confirm`; owner-bound, one answer, 120 s) and rechecks web and policy
 before reading; `/loop`, JSON and other-role turns refuse it (`WEB_FETCH_COMPOSED`).
-Audit lines name its origin only. `web.fetch_provenance: false` turns this off.
+Audit lines name its origin only; a turn that ends mid-wait logs `abandoned`. `web.fetch_provenance: false` turns this off.
 
 Chat exposes only two read-only model tools while web is enabled: configured-provider
 search and permitted URL fetch. The dispatcher bounds calls, tokens, time and
