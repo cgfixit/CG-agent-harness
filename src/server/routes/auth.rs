@@ -64,8 +64,13 @@ fn cookie_value(req: &Request<Body>) -> Option<String> {
 }
 
 pub(super) fn session_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
-    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
-    for part in raw.split(';') {
+    let mut found = None;
+    let parts = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(';'));
+    for part in parts {
         // A segment with no `=` is skipped, not fatal. `?` here would return
         // from the whole function, so one nameless cookie ahead of ours -- a
         // trailing `;`, or `document.cookie = "v"` from any other app on
@@ -75,10 +80,15 @@ pub(super) fn session_cookie(headers: &axum::http::HeaderMap) -> Option<String> 
             continue;
         };
         if k.trim() == SESSION_COOKIE {
-            return Some(v.trim().to_string());
+            // A second one is planted (cookies are not port-scoped, and the
+            // browser sends a longer-path one first): trust neither.
+            if found.is_some() {
+                return None;
+            }
+            found = Some(v.trim().to_string());
         }
     }
-    None
+    found
 }
 
 fn set_cookie(resp: &mut Response, value: &str, secure: bool) {
@@ -1016,6 +1026,23 @@ mod tests {
         ] {
             assert_eq!(with_cookie(raw), Some("abc".into()), "raw={raw}");
         }
+    }
+
+    #[test]
+    fn two_session_cookies_are_no_session() {
+        // Another loopback app can plant a longer-path cookie the browser
+        // sends first; picking either one could sign the console in as the
+        // planted account.
+        assert_eq!(
+            with_cookie("cgagentharness_session=planted; cgagentharness_session=abc"),
+            None
+        );
+        let req = Request::builder()
+            .header(header::COOKIE, "cgagentharness_session=planted")
+            .header(header::COOKIE, "cgagentharness_session=abc")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(cookie_value(&req), None);
     }
 
     #[test]
