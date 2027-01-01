@@ -25,8 +25,8 @@ Evaluation only (#875), not defaults:
 `scripts/tag_ollama_models.py` creates those two tags.
 
 Install the base first; `num_ctx 32768` overrides the environment.
-`models.local_llm.reasoning_effort: none` controls thinking (compaction
-forces `none`). `/model use <tag>` picks the chat tag (browser tasks follow);
+`models.local_llm.reasoning_effort: none` controls thinking
+(Ollama compaction forces `none`). `/model use <tag>` picks the chat tag (browser tasks follow);
 the planner has its own `agentic.deepagent_github` model, provider and
 endpoint. Local endpoints are loopback-only. Pulls reject `:cloud`/`-cloud`
 even behind `@digest` or invisible characters. Inference, planning, warmup

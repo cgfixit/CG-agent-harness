@@ -3,7 +3,7 @@
 [![CI](https://github.com/cgfixit/CG-agent-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/cgfixit/CG-agent-harness/actions/workflows/ci.yml)
 [![Bundle](https://github.com/cgfixit/CG-agent-harness/actions/workflows/bundle.yml/badge.svg)](https://github.com/cgfixit/CG-agent-harness/actions/workflows/bundle.yml)
 
-**An affordable, secure research agent loop on your machine.** Local models research through a loopback-only Rust service; URL rules govern reads and cloud calls are capped.
+**An affordable, secure research agent loop on your machine.** Local models research through a loopback-only Rust service; URL rules and admin search listings govern reads; cloud output is capped.
 
 [![Browser task result](docs/screenshots/demo/browser-use-cgfixit-2026-12-08.png)](docs/screenshots/demo/browser-use-cgfixit-2026-12-08.png)
 
@@ -14,7 +14,7 @@
 | Capability | What it provides | Fresh home |
 |---|---|---|
 | **Web research** | Search, permitted reads, [result titles, one-line field citations](docs/WEB_DECISION_ROUTER.md#passage-selection-and-loop-carryover), `/web research` quote checks, PDF text, [opt-in capture](docs/SECURE_RESEARCH.md#chat-capture-for-offline-evaluation) and daily paid-provider caps. | One seeded Google rule. |
-| **Goal loops** | Eligible [server runs](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation) outlive the tab; fruitless repeats end early. | 200 turns, 200,000 tokens, five failures; local. |
+| **Goal loops** | Eligible [server runs](docs/CONSOLE.md#71-sessions-and-bounded-chat-continuation) outlive the tab; fruitless repeats end early. | 200 turns, 200,000 completion tokens, five failures; local. |
 | **Memory** | Pinned and [uploaded notes](docs/CONSOLE.md#text-file-attachments-and-prompt-preview), account-private facts. | Proposals need review. |
 | **Local chat** | Sessions, search, export, DOCX/PDF/YAML/text attachments, code with **Copy**, **STOP**, skills, styles; no Ollama cloud models. | Ollama on loopback. |
 | **Browser tasks** | `/browse <site> <task>` drives sandboxed Chrome on named sites, never types passwords, and sends an approved held write once; read-only jobs never ask. | Administrators. |
@@ -44,11 +44,11 @@ flowchart TD
 
 ## Design invariants
 
-[INVARIANTS.md](INVARIANTS.md) holds the contracts; [the guard](tests/invariant_guard.rs) and focused tests check them. Accounts are not tenants ([shared state](SECURITY.md#local-authority-and-shared-resources)).
+[INVARIANTS.md](INVARIANTS.md) holds contracts; [the guard](tests/invariant_guard.rs) and focused tests check them. Accounts are not tenants ([shared state](SECURITY.md#local-authority-and-shared-resources)).
 
 - **Loopback only.** Other binds are refused; fresh homes need HTTPS and login.
 - **Process isolation (I6).** Coding runs only as an `agentic` child behind an allowlisted [shim](src/shim/mod.rs); browser children get no provider keys.
-- **Gated writes.** Gates ship false; approve, push and publish need a reason and confirmation; checks run sandboxed.
+- **Gated writes.** Gates ship false; approve, push and publish need reason and confirmation; checks run sandboxed.
 - **Current permission.** Reads are DNS-pinned to public addresses; policy and sign-ins are rechecked after waits and before delivery.
 - **Strict config.** Gates need literal YAML `true`; malformed numbers and linked or non-regular job files stop startup.
 - **No secrets out, no telemetry.** Keys default to the OS credential store ([exceptions](docs/INSTALL.md#supported-managed-keys)) and never reach responses, logs or model context; both `deny.toml` files ban telemetry crates.
@@ -57,7 +57,7 @@ flowchart TD
 
 One home (`~/.CGagentHarness` or `CGAGENTHARNESS_HOME`) per app or server. macOS from scratch: `scripts/install-macos.sh`, then `scripts/start-macos.sh` ([guide](docs/INSTALL.md#1-quick-start-automated-macos-install)).
 
-1. **Local model.** Any OpenAI-compatible loopback server works; the default is a [derived tag](docs/MODELS.md#pin-32768-with-a-local-derived-tag). Budgets assume a **32,768-token window** (no `num_ctx` is sent):
+1. **Local model.** Any OpenAI-compatible loopback server works; create the default [derived tag](docs/MODELS.md#pin-32768-with-a-local-derived-tag) first. Budgets assume a **32,768-token window** (no `num_ctx` sent):
 
    ```bash
    OLLAMA_CONTEXT_LENGTH=32768 ollama serve
@@ -86,7 +86,7 @@ One home (`~/.CGagentHarness` or `CGAGENTHARNESS_HOME`) per app or server. macOS
 
 ## Commands and docs
 
-Every CLI command supports `--help`. [Console commands](docs/CONSOLE.md#78-slash-command-quick-reference) · [PDF guide](docs/learning/CG-Agent-Harness-User-Guide.pdf). [Defaults](assets/config.default.yaml) seed new `config.yaml` files; after edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). [Guides](docs/README.md) · [Contributor manual](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
+CLI commands support `--help`. [Console commands](docs/CONSOLE.md#78-slash-command-quick-reference) · [PDF guide](docs/learning/CG-Agent-Harness-User-Guide.pdf). [Defaults](assets/config.default.yaml) seed new `config.yaml` files; after edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). [Guides](docs/README.md) · [Contributor manual](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
 
 ## License
 

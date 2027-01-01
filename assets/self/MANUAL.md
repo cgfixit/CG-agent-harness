@@ -9,7 +9,7 @@ This manual is static text bundled with the build and indexed at startup. It is 
 ## readme: capability overview
 
 - Web research: Search, permitted reads, result titles, one-line field citations, `/web research` quote checks, PDF text, opt-in capture and daily paid-provider caps. Starts: One seeded Google rule.
-- Goal loops: Eligible server runs outlive the tab; fruitless repeats end early. Starts: 200 turns, 200,000 tokens, five failures; local.
+- Goal loops: Eligible server runs outlive the tab; fruitless repeats end early. Starts: 200 turns, 200,000 completion tokens, five failures; local.
 - Memory: Pinned and uploaded notes, account-private facts. Starts: Proposals need review.
 - Local chat: Sessions, search, export, DOCX/PDF/YAML/text attachments, code with **Copy**, **STOP**, skills, styles; no Ollama cloud models. Starts: Ollama on loopback.
 - Browser tasks: `/browse <site> <task>` drives sandboxed Chrome on named sites, never types passwords, and sends an approved held write once; read-only jobs never… Starts: Administrators.
@@ -63,7 +63,7 @@ Every proposed file is injection-scanned and code-shape-scanned, scope-checked a
 
 ## invariant: Secrets never reach a response or a log line
 
-Audit records are redacted recursively (emails, IPs, secret shapes, startup-loaded key values); model error bodies are never echoed; `AppConfig`/MCP Debug output omits raw secrets and local-backend Debug/Serialize omit API keys. `/api/keys` returns presence and a masked tail only; the tool broker logs an argv digest, never argv; validation errors substitute `(unexpected field)` for a caller-supplied key. A `query` field is stored as a SHA-256 hash or, with `logging.audit_fields.include_query_hash: false`,…
+Audit records are redacted recursively (emails, IPs, checked financial numbers, secret shapes, startup-loaded key values); model error bodies are never echoed; `AppConfig`/MCP Debug output omits raw secrets and local-backend Debug/Serialize omit API keys. `/api/keys` returns presence and a masked tail only; the tool broker logs an argv digest, never argv; validation errors substitute `(unexpected field)` for a caller-supplied key. A `query` field is stored as a SHA-256 hash or, with…
 
 ## invariant: Telemetry and unreviewed dependencies stay out
 

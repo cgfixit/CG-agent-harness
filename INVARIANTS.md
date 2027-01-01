@@ -575,7 +575,7 @@ against hostile filesystem races or later remote changes is claimed
 
 ## Secrets never reach a response or a log line
 
-Audit records are redacted recursively (emails, IPs, secret shapes, startup-loaded key values);
+Audit records are redacted recursively (emails, IPs, checked financial numbers, secret shapes, startup-loaded key values);
 model error bodies are never echoed; `AppConfig`/MCP Debug output omits raw
 secrets and local-backend Debug/Serialize omit API keys. `/api/keys` returns presence and a masked
 tail only; the tool broker logs an argv digest, never argv; validation errors

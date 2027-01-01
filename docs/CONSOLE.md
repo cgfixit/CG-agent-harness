@@ -58,10 +58,10 @@ once (`CHAT_BUSY` during server-run turns).
 
 #### Search and export session transcripts
 
-**Search transcripts** matches case-insensitive literal phrases (200
-characters maximum) across up to 200 sessions and 2,000,000 bytes: ≤16
-hits, two per session. Clearing history or deleting the account evicts
-your cached index. **Export .md** saves private Markdown in `exports/`
+**Search transcripts** matches case-insensitive literal phrases (≤200
+characters), usually needing a whole word, across 200 sessions, 2,000,000
+bytes: ≤16 hits, two per session. Clearing history or deleting the
+account evicts your cached index. **Export .md** saves private Markdown in `exports/`
 (attachment metadata only).
 
 ### 7.2 Default soul, effective prompt and persona editing
