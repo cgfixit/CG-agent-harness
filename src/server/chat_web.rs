@@ -807,7 +807,7 @@ async fn confirm_provenance(
         ));
     };
     audit("asked");
-    // A turn cancelled or disconnected mid-wait drops this future: still close the question.
+    // Cancellation can drop the turn while waiting for the answer or reloading policy.
     let abandoned = state
         .audit
         .if_abandoned(json!({"event":"web_fetch_provenance","owner":owner,
@@ -819,15 +819,18 @@ async fn confirm_provenance(
         .map_err(|_| error("WEB_CANCELLED", "chat stream disconnected"))?;
     let answer = tokio::time::timeout(Duration::from_secs(wait), &mut pending.answer).await;
     drop(pending);
-    abandoned.settle();
+    let finish = |outcome: &str| {
+        abandoned.settle();
+        audit(outcome);
+    };
     match answer {
         Ok(Ok(true)) => {}
         Ok(Ok(false)) => {
-            audit("denied");
+            finish("denied");
             return Err(composed("the operator declined this read"));
         }
         _ => {
-            audit("expired");
+            finish("expired");
             return Err(composed("nobody confirmed this read in time"));
         }
     }
@@ -836,7 +839,7 @@ async fn confirm_provenance(
     if let Err(failure) = authorize_turn(state, owner, sign_in) {
         // `authorize_turn` reads the web switch before the account: web
         // turned off is a policy change, as it is below.
-        audit(if failure.code == "WEB_DISABLED" {
+        finish(if failure.code == "WEB_DISABLED" {
             "policy_changed"
         } else {
             "account_changed"
@@ -845,13 +848,13 @@ async fn confirm_provenance(
     }
     let web_on = state.settings.lock().unwrap_or_else(|p| p.into_inner()).web_enabled;
     if !web_on || authority(web, &target).await.is_none() {
-        audit("policy_changed");
+        finish("policy_changed");
         return Err(error(
             "WEB_POLICY_CHANGED",
             "web access or the URL policy changed while waiting; not read",
         ));
     }
-    audit("approved");
+    finish("approved");
     given.insert(target.to_string());
     Ok(())
 }
@@ -2480,6 +2483,65 @@ mod tests {
             let mixed = [failed.clone(), json!({"tool":tool, "ok":true})];
             assert_eq!(web_retry_note(&mixed, false), ANSWER_NOW);
         }
+    }
+
+    #[test]
+    fn cancellation_during_the_post_approval_policy_check_closes_the_question() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let home = crate::common::home::Home::at(dir.path().to_path_buf());
+            let (_, state) = crate::server::build_app(crate::server::AppOptions::new(home))
+                .await
+                .unwrap();
+            let auth = state.auth.as_ref().unwrap();
+            auth.create_user("alice", &crate::common::random_hex(24), "admin")
+                .unwrap();
+            let account = auth.get_user("alice").unwrap();
+            let owner = &account.user_id;
+            state.web.allow("https://example.org/docs/*", true).unwrap();
+            let (sender, mut events) = tokio::sync::mpsc::channel(1);
+            let mut given = std::collections::BTreeSet::new();
+            {
+                let mut check = std::pin::pin!(confirm_provenance(
+                    &state,
+                    &state.web,
+                    owner,
+                    None,
+                    "https://example.org/docs/page",
+                    &mut given,
+                    true,
+                    false,
+                    Some(&sender)
+                ));
+                let question = tokio::select! {
+                    event = events.recv() => event.unwrap(),
+                    result = &mut check => panic!("expected a question, got {result:?}"),
+                };
+                let (release, hold) = std::sync::mpsc::channel();
+                let worker = tokio::task::spawn_blocking(move || hold.recv());
+                assert!(state
+                    .fetch_confirms
+                    .resolve(owner, question["id"].as_str().unwrap(), true));
+                assert!(futures_util::poll!(check.as_mut()).is_pending());
+                release.send(()).unwrap();
+                worker.await.unwrap().unwrap();
+            }
+            assert!(given.is_empty());
+            state.audit.flush_async().await;
+            let log = std::fs::read_to_string(state.audit.path()).unwrap();
+            let outcomes: Vec<_> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|row| row["event"] == "web_fetch_provenance")
+                .map(|row| row["outcome"].clone())
+                .collect();
+            assert_eq!(outcomes, [json!("asked"), json!("abandoned")]);
+        });
     }
 
     #[test]
