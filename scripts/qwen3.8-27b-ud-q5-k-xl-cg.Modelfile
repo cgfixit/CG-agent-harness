@@ -1,0 +1,15 @@
+# Bakeoff tag: qwen3.8:27b-ud-q5-k-xl-cg
+# Role: evaluation only (#875). Not a Harness default.
+# Base model: hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
+# Sampling matches the daily-driver Qwen MLX recipe; no speculative drafting.
+# Context: num_ctx 32768; the harness does not send num_ctx.
+# Think-off is request-time: /v1 reasoning_effort "none"; native /api/chat think:false.
+# Isolated evaluation: set models.local_llm.temperature to 0 as well.
+FROM hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q5_K_XL
+PARAMETER num_ctx 32768
+PARAMETER temperature 0
+PARAMETER top_p 0.9
+PARAMETER top_k 20
+PARAMETER min_p 0
+PARAMETER presence_penalty 0
+PARAMETER repeat_penalty 1

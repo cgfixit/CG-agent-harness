@@ -16,20 +16,22 @@ curl --fail --silent --show-error http://127.0.0.1:11434/api/ps
 
 ## Pin 32768 with a local derived tag
 
-```bash
-ollama create qwen3.8:27b-mlx-cg -f scripts/qwen3.8-27b-mlx-cg.Modelfile
-```
+Daily driver (shipped default):
+`ollama create qwen3.8:27b-mlx-cg -f scripts/qwen3.8-27b-mlx-cg.Modelfile`
 
-Install the base tag first; the recipe's `num_ctx 32768` overrides the
-environment. The derived tag is the shipped chat and planner default;
-`models.local_llm.reasoning_effort: none` controls thinking (an Ollama
-compaction summary forces `none`). `/model use <tag>` picks the exact chat
-tag (browser tasks follow it); the planner has its own
-`agentic.deepagent_github` model, provider and endpoint. Local endpoints are
-loopback-only. Pulls reject `:cloud`/`-cloud` tags even behind `@digest`
-or invisible characters. Inference, planning, warmup and `auto_tune` reject
-those tags and exclude models when Ollama's `/api/show` fails or reports a nonempty
-`remote_host` or `remote_model`.
+Evaluation only (#875), not defaults:
+`scripts/inkling-2-mini-32k-cg.Modelfile` → `inkling-2-mini:32k-cg`;
+`scripts/qwen3.8-27b-ud-q5-k-xl-cg.Modelfile` → `qwen3.8:27b-ud-q5-k-xl-cg`.
+`scripts/tag_ollama_models.py` creates those two tags.
+
+Install the base first; `num_ctx 32768` overrides the environment.
+`models.local_llm.reasoning_effort: none` controls thinking (compaction
+forces `none`). `/model use <tag>` picks the chat tag (browser tasks follow);
+the planner has its own `agentic.deepagent_github` model, provider and
+endpoint. Local endpoints are loopback-only. Pulls reject `:cloud`/`-cloud`
+even behind `@digest` or invisible characters. Inference, planning, warmup
+and `auto_tune` reject those tags and exclude models when `/api/show` fails
+or reports a nonempty `remote_host` or `remote_model`.
 
 ## Exact-model diagnostics and optional fallback
 
