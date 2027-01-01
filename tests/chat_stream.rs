@@ -359,6 +359,24 @@ async fn a_composed_fetch_waits_for_the_operator_and_reads_only_on_approval() {
     task.abort();
 }
 
+/// A turn cancelled while its composed-URL question is open still closes that
+/// question in the audit, as an abandoned MCP or browser call does.
+#[tokio::test]
+async fn a_composed_fetch_cancelled_while_waiting_is_audited_as_abandoned() {
+    let (s, reads, task) = composed_fetch_server().await;
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let id = session["session_id"].as_str().unwrap().to_string();
+    let mut response = start(&s, &id, "read the docs").await;
+    let mut text = String::new();
+    confirm_question(&mut response, &mut text).await;
+    let (status, body) = s.post_json("/api/chat/cancel", json!({})).await;
+    assert_eq!((status, &body["cancelled"]), (200, &json!(true)), "{body}");
+    text.push_str(&response.text().await.unwrap());
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing was read");
+    assert_eq!(provenance_outcomes(&s).await, ["asked", "abandoned"], "{text}");
+    task.abort();
+}
+
 /// #772 provenance matrix: a session goal (`/goal`) does not make a turn
 /// detached. A typed streamed turn under the goal still pauses for the
 /// operator; a streamed `/loop` turn toward the same goal is refused at once,

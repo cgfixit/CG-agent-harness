@@ -425,9 +425,8 @@ pub(crate) fn tool_message(id: &str, result: &Value) -> Result<Value> {
 /// metadata. A fetched page keeps its longest fitting prefix; only when not
 /// even one character fits beside its title is the title cut too. A search
 /// listing drops its related queries, then trailing results, then cuts the last
-/// one's snippet and title,
-/// then drops it too and says how many results it left out. URLs and the query
-/// are never cut. `None` when even that does not fit.
+/// one's snippet and title, then drops it too; once any result is dropped it
+/// says how many it left out. URLs and the query are never cut. `None` when even that does not fit.
 fn fit_result(mut result: Value, mut fits: impl FnMut(&Value) -> Result<bool>) -> Result<Option<Value>> {
     if fits(&result)? {
         return Ok(Some(result));
@@ -454,6 +453,8 @@ fn fit_result(mut result: Value, mut fits: impl FnMut(&Value) -> Result<bool>) -
                 break;
             }
             listing.pop();
+            let left = listing.len();
+            result["omitted_results"] = json!(total - left);
             if fits(&result)? {
                 return Ok(Some(result));
             }
@@ -806,6 +807,11 @@ async fn confirm_provenance(
         ));
     };
     audit("asked");
+    // A turn cancelled or disconnected mid-wait drops this future: still close the question.
+    let abandoned = state
+        .audit
+        .if_abandoned(json!({"event":"web_fetch_provenance","owner":owner,
+        "origin":origin,"outcome":"abandoned","loop_turn":loop_turn}));
     let wait = super::fetch_confirm::CONFIRM_WAIT_SECS;
     sender
         .send(json!({"type":"confirm_fetch","id":pending.id,"url":target.as_str(),"origin":origin,"wait_sec":wait}))
@@ -813,6 +819,7 @@ async fn confirm_provenance(
         .map_err(|_| error("WEB_CANCELLED", "chat stream disconnected"))?;
     let answer = tokio::time::timeout(Duration::from_secs(wait), &mut pending.answer).await;
     drop(pending);
+    abandoned.settle();
     match answer {
         Ok(Ok(true)) => {}
         Ok(Ok(false)) => {
@@ -2769,13 +2776,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(fitted["text"], "界界界");
-        // Listings drop trailing results and keep at least one.
-        let listing = json!({"provider":"p","results":[{"title":"1"},{"title":"2"},{"title":"3"}]});
-        let full = size(&listing);
-        let fitted = fit_result(listing.clone(), |v| Ok(size(v) < full - 10))
+        // Listings drop trailing results, keep at least one, and count the rest.
+        let row = |n: usize| json!({"title": n.to_string().repeat(40)});
+        let listing = json!({"provider":"p","results":[row(1),row(2),row(3),row(4)]});
+        let two = json!({"provider":"p","results":[row(1),row(2)],"omitted_results":2});
+        let fitted = fit_result(listing.clone(), |v| Ok(size(v) <= size(&two)))
             .unwrap()
             .unwrap();
-        assert_eq!(fitted["results"].as_array().unwrap().len(), 2);
+        assert_eq!(fitted, two);
         assert!(fit_result(listing, |v| Ok(size(v) < 10)).unwrap().is_none());
     }
 
@@ -2865,12 +2873,16 @@ mod tests {
         // A listing keeps one result, then cuts its snippet, then its title.
         let row = |title: usize, snippet: usize| json!({"rank":1,"title":"T".repeat(title),"url":url,"snippet":"S".repeat(snippet)});
         let listing = json!({"query":"q","results":[row(50, 300),row(1, 1)]});
-        let room = size(&json!({"query":"q","results":[row(50, 20)]}));
-        let fitted = fit_result(listing.clone(), |v| Ok(size(v) <= room)).unwrap().unwrap();
-        assert_eq!(fitted["results"], json!([row(50, 20)]));
-        let room = size(&json!({"query":"q","results":[row(10, 0)]}));
-        let fitted = fit_result(listing.clone(), |v| Ok(size(v) <= room)).unwrap().unwrap();
-        assert_eq!(fitted["results"], json!([row(10, 0)]));
+        let cut = json!({"query":"q","results":[row(50, 20)],"omitted_results":1});
+        let fitted = fit_result(listing.clone(), |v| Ok(size(v) <= size(&cut)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(fitted, cut);
+        let cut = json!({"query":"q","results":[row(10, 0)],"omitted_results":1});
+        let fitted = fit_result(listing.clone(), |v| Ok(size(v) <= size(&cut)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(fitted, cut);
         // A result that does not fit even bare is dropped too, and counted.
         let room = size(&json!({"query":"q","omitted_results":2,"results":[]}));
         let fitted = fit_result(listing.clone(), |v| Ok(size(v) <= room)).unwrap().unwrap();
