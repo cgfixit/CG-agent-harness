@@ -2091,10 +2091,13 @@ pub(crate) async fn chat_inner(
                 Some(&model),
                 max_tokens,
                 temperature,
-                output.map(|sender| crate::llm::openai_stream::Output {
-                    sender,
-                    validate: &account_live,
-                }),
+                crate::llm::openai_chat::ReplyTarget {
+                    stream: output.map(|sender| crate::llm::openai_stream::Output {
+                        sender,
+                        validate: &account_live,
+                    }),
+                    on_billed: Some(&|| crate::server::chat_web::UsageSnapshot::mark_billed(&local_usage)),
+                },
             )
             .await;
         // A plain reply is accepted only on `stop`, so success is that label.

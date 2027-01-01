@@ -463,10 +463,13 @@ pub async fn run(
                 cap,
                 temperature,
                 available,
-                output.map(|sender| crate::llm::openai_stream::Output {
-                    sender,
-                    validate: &validate,
-                }),
+                crate::llm::openai_chat::ReplyTarget {
+                    stream: output.map(|sender| crate::llm::openai_stream::Output {
+                        sender,
+                        validate: &validate,
+                    }),
+                    on_billed: Some(&|| UsageSnapshot::mark_billed(usage_snapshot)),
+                },
             )
             .await;
         let call = ModelCall {

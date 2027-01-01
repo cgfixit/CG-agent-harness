@@ -708,6 +708,14 @@ pub struct UsageSnapshot {
     pub(crate) known_completion_tokens: u64,
 }
 
+impl UsageSnapshot {
+    /// The normal response replaces this provisional row with the round totals.
+    /// On cancellation the turn owns one row, with unknown counts.
+    pub(crate) fn mark_billed(snapshot: &std::sync::Mutex<Self>) {
+        snapshot.lock().unwrap().pending = Some(crate::llm::spend::UsageTokens::default());
+    }
+}
+
 /// Canonical http(s) URLs the operator wrote in `text`.
 fn operator_urls(text: &str) -> impl Iterator<Item = String> + '_ {
     typed_urls(text).filter_map(|url| super::web_policy::canonical_url(url).ok().map(|url| url.to_string()))
@@ -1567,14 +1575,17 @@ async fn run_inner(
                     cap,
                     temperature,
                     available,
-                    output
-                        .filter(|_| {
-                            answer_format.is_none() && (!loop_turn || available.is_empty() && passages.is_empty())
-                        })
-                        .map(|sender| crate::llm::openai_stream::Output {
-                            sender,
-                            validate: &stream_validate,
-                        }),
+                    crate::llm::openai_chat::ReplyTarget {
+                        stream: output
+                            .filter(|_| {
+                                answer_format.is_none() && (!loop_turn || available.is_empty() && passages.is_empty())
+                            })
+                            .map(|sender| crate::llm::openai_stream::Output {
+                                sender,
+                                validate: &stream_validate,
+                            }),
+                        on_billed: Some(&|| UsageSnapshot::mark_billed(usage_snapshot)),
+                    },
                 )
                 .await
         };

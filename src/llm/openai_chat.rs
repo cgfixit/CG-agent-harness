@@ -50,6 +50,23 @@ pub struct ChatResult {
     pub peak_prompt_extra_tokens: u64,
 }
 
+/// A local call can be billed even when its body is buffered or the caller
+/// drops the future before the first chunk. Notify the turn on 2xx headers.
+#[derive(Clone, Copy, Default)]
+pub struct ReplyTarget<'a> {
+    pub(crate) stream: Option<super::openai_stream::Output<'a>>,
+    pub(crate) on_billed: Option<&'a (dyn Fn() + Sync)>,
+}
+
+impl<'a> From<Option<super::openai_stream::Output<'a>>> for ReplyTarget<'a> {
+    fn from(stream: Option<super::openai_stream::Output<'a>>) -> Self {
+        Self {
+            stream,
+            on_billed: None,
+        }
+    }
+}
+
 pub struct ChatClient {
     pub base_url: String,
     pub model: String,
@@ -462,14 +479,14 @@ impl ChatClient {
             .await
     }
 
-    pub async fn chat_stream(
+    pub async fn chat_stream<'a>(
         &self,
         system_prompt: &str,
         messages: &[ChatMessage],
         model: Option<&str>,
         max_tokens: u64,
         temperature: f64,
-        output: Option<super::openai_stream::Output<'_>>,
+        output: impl Into<ReplyTarget<'a>>,
     ) -> Result<ChatResult> {
         self.chat_inner(
             system_prompt,
@@ -477,7 +494,7 @@ impl ChatClient {
             model,
             max_tokens,
             temperature,
-            output,
+            output.into(),
             None,
             false,
             false,
@@ -502,7 +519,7 @@ impl ChatClient {
             model,
             max_tokens,
             temperature,
-            None,
+            ReplyTarget::default(),
             None,
             false,
             true,
@@ -525,7 +542,7 @@ impl ChatClient {
             model,
             max_tokens,
             temperature,
-            None,
+            ReplyTarget::default(),
             None,
             true,
             false,
@@ -550,7 +567,7 @@ impl ChatClient {
             Some(model),
             max_tokens,
             temperature,
-            None,
+            ReplyTarget::default(),
             Some(deadline_sec),
             false,
             false,
@@ -566,7 +583,7 @@ impl ChatClient {
         model: Option<&str>,
         max_tokens: u64,
         temperature: f64,
-        output: Option<super::openai_stream::Output<'_>>,
+        output: ReplyTarget<'_>,
         deadline: Option<f64>,
         json_mode: bool,
         summary: bool,
@@ -602,7 +619,7 @@ impl ChatClient {
     async fn post_without_think_leak(
         &self,
         payload: Value,
-        output: Option<super::openai_stream::Output<'_>>,
+        output: ReplyTarget<'_>,
         deadline: Option<f64>,
     ) -> Result<Value> {
         let first = self.send_payload(payload.clone(), output, deadline).await?;
@@ -634,7 +651,7 @@ impl ChatClient {
     /// Standard OpenAI tool protocol; the server validates and executes the
     /// narrow read-only tool schema. This client never dispatches a tool.
     #[allow(clippy::too_many_arguments)]
-    pub async fn chat_with_tools_stream(
+    pub async fn chat_with_tools_stream<'a>(
         &self,
         system: &str,
         messages: &[Value],
@@ -642,7 +659,7 @@ impl ChatClient {
         max_tokens: u64,
         temperature: f64,
         tools: &[Value],
-        output: Option<super::openai_stream::Output<'_>>,
+        output: impl Into<ReplyTarget<'a>>,
     ) -> Result<Value> {
         let mut all = vec![json!({"role":"system","content":system})];
         all.extend_from_slice(messages);
@@ -663,7 +680,10 @@ impl ChatClient {
         // correctly finishes with stop. Buffer only this tool-free final call;
         // the caller still validates completion, authority and any returned calls
         // before delivery, and cancellation/deadlines remain in send_payload.
-        let output = if tools.is_empty() { None } else { output };
+        let mut output = output.into();
+        if tools.is_empty() {
+            output.stream = None;
+        }
         self.post_without_think_leak(payload, output, None).await
     }
 
@@ -709,7 +729,7 @@ impl ChatClient {
         let mut all = vec![json!({"role":"system","content":system})];
         all.extend_from_slice(messages);
         let payload = self.completion(model, &all, sampling, tools, true, json, summary);
-        self.send_payload(payload, None, None).await
+        self.send_payload(payload, ReplyTarget::default(), None).await
     }
 
     /// The OpenAI chat body. A summary call to Ollama also sets `think` to
@@ -741,13 +761,8 @@ impl ChatClient {
         payload
     }
 
-    async fn send_payload(
-        &self,
-        mut payload: Value,
-        output: Option<super::openai_stream::Output<'_>>,
-        deadline: Option<f64>,
-    ) -> Result<Value> {
-        if output.is_some() {
+    async fn send_payload(&self, mut payload: Value, output: ReplyTarget<'_>, deadline: Option<f64>) -> Result<Value> {
+        if output.stream.is_some() {
             payload["stream"] = json!(true);
             payload["stream_options"] = json!({"include_usage":true});
         }
@@ -781,12 +796,7 @@ impl ChatClient {
         }
     }
 
-    async fn send_request(
-        &self,
-        payload: Value,
-        output: Option<super::openai_stream::Output<'_>>,
-        deadline: f64,
-    ) -> Result<Value> {
+    async fn send_request(&self, payload: Value, output: ReplyTarget<'_>, deadline: f64) -> Result<Value> {
         // Every local prompt (chat, research, memory, /browse, compaction) is
         // sent here, and a signed-in Ollama forwards a cloud tag to ollama.com.
         if payload["model"].as_str().is_some_and(super::ollama::cloud_tag) {
@@ -830,7 +840,10 @@ impl ChatClient {
                 return Err(llm_err(format!("model server returned HTTP {}", status.as_u16()))
                     .detail("status", status.as_u16()));
             }
-            if let Some(output) = output {
+            if let Some(mark) = output.on_billed {
+                mark();
+            }
+            if let Some(output) = output.stream {
                 if resp
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)
