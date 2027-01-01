@@ -516,7 +516,35 @@ mod tests {
         assert!(chunks
             .iter()
             .all(|c| c.text.chars().count() + c.title.chars().count() + 4 <= 1200));
-        assert!(MANUAL.len() <= 64 * 1024);
+        assert!(MANUAL.len() <= 96 * 1024);
+    }
+
+    /// A question only an owning guide answers reaches that guide's summary.
+    #[test]
+    fn guide_questions_select_the_owning_guide() {
+        let manual = SelfManual::build(MANUAL).unwrap();
+        let config = cfg(AppConfig::embedded_default()).unwrap();
+        for (question, guide) in [
+            (
+                "how does the notification outbox replay a webhook delivery",
+                "docs/SPEND_AND_NOTIFICATIONS.md",
+            ),
+            (
+                "how does netconnect decide which LAN hosts are in scope",
+                "docs/netconnect.md",
+            ),
+            (
+                "how does the desktop app sign and trust its loopback port",
+                "docs/DESKTOP.md",
+            ),
+        ] {
+            let picked = manual.select(question, &config).unwrap_or_else(|| panic!("{question}"));
+            assert!(
+                picked.block.contains(&format!("guide: {guide}")),
+                "{question}: {}",
+                picked.block
+            );
+        }
     }
 
     #[test]

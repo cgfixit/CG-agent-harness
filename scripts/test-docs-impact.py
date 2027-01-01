@@ -394,6 +394,14 @@ class DocsImpact(unittest.TestCase):
         self.assertEqual(IMPACT["guides_for"]("src/common/tool_broker.rs"), {"CONSOLE", "MCP"})
 
     def test_hosted_repair_updates_only_docs_at_the_expected_head(self):
+        # Both fixture guides feed the self-manual: the base carries the real
+        # generator and its other inputs, so the repair also regenerates it.
+        repository = SCRIPTS.parent
+        inputs = runpy.run_path(str(SCRIPTS / "build-self-manual.py"))["INPUTS"]
+        for name in [*inputs, REPAIR["MANUAL"]]:
+            if name not in (BROWSER_GUIDE, WEB_GUIDE):
+                self.write(name, (repository / name).read_text())
+        self.base = self.commit("manual input snapshot")
         self.write(COMPUTER, "const ENABLED: bool = true;\n")
         self.write(WEB, "const ENABLED: bool = true;\n")
         head = self.commit("candidate")
@@ -427,8 +435,10 @@ class DocsImpact(unittest.TestCase):
             self.assertEqual(payload["branch"], {"branchName": "codex/fixture", "repositoryNameWithOwner": REPO})
             self.assertIn(f"Docs-Impact: {WEB_GUIDE} ", payload["message"]["body"])
             additions = payload["fileChanges"]["additions"]
-            self.assertEqual([file["path"] for file in additions], [BROWSER_GUIDE])
-            self.assertIn(b"The feature is enabled.", base64.b64decode(additions[0]["contents"]))
+            added = {file["path"]: base64.b64decode(file["contents"]) for file in additions}
+            self.assertEqual(set(added), {BROWSER_GUIDE, REPAIR["MANUAL"]})
+            self.assertIn(b"The feature is enabled.", added[BROWSER_GUIDE])
+            self.assertIn(b"The feature is enabled.", added[REPAIR["MANUAL"]])
             self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
             self.assertFalse(self.git("status", "--porcelain"))
 

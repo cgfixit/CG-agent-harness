@@ -116,7 +116,7 @@ Keep `--locked` on every cargo command you write.
 `trim_report.py` prints base and current words, the trim percent and broken
 relative links per changed doc, and exits 1 out of band. `build-self-manual.py`
 rewrites `assets/self/MANUAL.md` from its `INPUTS` (`README.md`, `CONSOLE.md`,
-`API_ROUTES.md`, `TROUBLESHOOTING.md`, `MCP.md` among them); commit it when it
+`API_ROUTES.md`, `TROUBLESHOOTING.md`, `MCP.md` and its `GUIDES`); commit it when it
 changes. Lower each trimmed file's `DOCS_BUDGET` row and, if
 the group's slack test fails, its group cap: lowering needs no approval,
 raising does. Re-grep every name you wrote and open every link you touched.
