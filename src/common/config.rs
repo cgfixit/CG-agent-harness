@@ -200,7 +200,7 @@ pub const NUMERIC_LIMITS: &[Limit<u64>] = &[
     clamp("structured_memory.max_facts_per_owner", 64, 1, 256),
     clamp("structured_memory.max_proposals_per_owner", 50, 1, 128),
     clamp("structured_memory.max_reason_chars", 1000, 1, 1000),
-    clamp("structured_memory.max_retrieval_results", 4, 1, 16),
+    clamp("structured_memory.max_retrieval_results", 10, 1, 16),
     clamp("structured_memory.max_retrieval_token_chars", 32, 1, 64),
     clamp("structured_memory.max_retrieval_tokens", 16, 1, 32),
     clamp("structured_memory.max_search_query_chars", 64, 1, 256),
