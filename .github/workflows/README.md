@@ -6,26 +6,36 @@ Lint workflow edits with actionlint and zizmor. See [CI expectations](../../docs
 
 | File | Purpose and trigger |
 |---|---|
-| [`ci.yml`](ci.yml) | Every PR and release tests Linux and macOS through `required gate`; docs-only PRs skip narrower code jobs. Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)). |
+| [`ci.yml`](ci.yml) | Tests Linux and macOS on PRs and releases. Only docs-only PRs may skip browser guards. [Windows unsupported](https://github.com/cgfixit/CG-agent-harness/issues/1222). |
 | [`pr-template-check.yml`](pr-template-check.yml) | Checks body and base on open/edit/sync/reopen/ready. |
 | [`docs-impact.yml`](docs-impact.yml) | Checks guides per PR and queued commit. |
-| [`docs-impact-repair.yml`](docs-impact-repair.yml) | Repair missing guide updates on same-repository maintainer PRs (`pull_request`, base-commit scripts). |
-| [`review-gate-request.yml`](review-gate-request.yml) | Unprivileged trigger for PRs (including forks and body edits), reviews and review comments. |
-| [`review-gate.yml`](review-gate.yml) | Trusted dispatcher; validates request-run identity or handles Codex summary comments, then calls the evaluator. |
-| [`review-gate-evaluate.yml`](review-gate-evaluate.yml) | Advisory check: unresolved threads, running or failed reviews on this head, and a PR body not edited since an operator's `@codex review` comment are neutral; evaluation errors fail. A PR closed or pushed to meanwhile leaves no red run. Re-run the dispatcher after resolving threads. |
+| [`docs-impact-repair.yml`](docs-impact-repair.yml) | Optional same-repository maintainer repair. Recheck new heads. |
+| [`review-gate-request.yml`](review-gate-request.yml) | Unprivileged PR, fork, edit, review and comment trigger. |
+| [`review-gate.yml`](review-gate.yml) | Trusted dispatcher validates request identity or handles Codex summaries. |
+| [`review-gate-evaluate.yml`](review-gate-evaluate.yml) | Advisory. Neutral for unresolved threads, running or failed reviews, stale bodies after `@codex review`, closed PRs or superseded heads. Evaluation errors fail. Rerun after resolving threads. |
 
-Signed, reproducible main merges preserve [Dependabot’s template exemption](../../scripts/verify-dependabot.py).
-Missing guide review warns only for bot-only Cargo lockfile updates preserving
-constraints and reviewed pins. Queues stay strict.
+Signed, reproducible merges preserve [Dependabot’s template exemption](../../scripts/verify-dependabot.py).
+Only verified bot-only Cargo lockfile updates preserving constraints and reviewed
+pins can downgrade missing guide review to a warning. Queues stay strict.
 
-The [importable ruleset](../rulesets/main-protection.json) requires current squash PRs,
-`docs impact`, `required gate` and `check_otel`. Admin bypass requires a PR.
-After merge, update `protect-main`, compare `gh api repos/{owner}/{repo}/rules/branches/main`
-and verify only green, current PRs merge without bypass.
+Repair uses `DOCS_SYNC_OPENAI_API_KEY`, `DOCS_SYNC_MODEL` and `DOCS_SYNC_GITHUB_TOKEN`
+(Contents write) for bounded guide edits. Forks use [author checks](../../scripts/docs-impact.py).
+Trailers bind to diffs.
 
-[Docs repair](docs-impact-repair.yml) uses `DOCS_SYNC_OPENAI_API_KEY`, `DOCS_SYNC_MODEL`
-and `DOCS_SYNC_GITHUB_TOKEN` (Contents write). It reviews bounded diffs and guides
-and can commit to that head. Forks use [author checks](../../scripts/docs-impact.py). Trailers bind to diffs.
+## Main protection
+
+[`protect-main`](../rulesets/main-protection.json) requires squash merges (up-to-date branches optional).
+The base approval count is zero. Extra approval for unattributed Copilot changes is enabled.
+Admin bypass requires a PR. Deletion and force pushes are blocked.
+No signature or queue requirement.
+
+Required Actions checks are `docs impact`, `required gate (ci.yml jobs per event)`
+and `check_otel (oracle, mutation self-test)`. Other status checks are advisory.
+CodeQL, Clippy and DevSkim must report results. Errors, warnings and medium
+or higher security alerts block merges. Code quality blocks at warnings.
+
+Compare the template with `gh api repos/{owner}/{repo}/rulesets/27505140`
+and `gh api repos/{owner}/{repo}/rules/branches/main`. Verify merging without bypass.
 
 ## Packages and releases
 
@@ -42,12 +52,12 @@ and can commit to that head. Forks use [author checks](../../scripts/docs-impact
 | File | Purpose and trigger |
 |---|---|
 | [`workflow-lint.yml`](workflow-lint.yml) | actionlint, zizmor and release/review fixtures; pushes/PRs touching workflow or lint config, or manual. |
-| [`diff-lint.yml`](diff-lint.yml) | [`lint-diff.py`](../../scripts/lint-diff.py) is advisory. Checks DevSkim annotations, self-manual drift, docs caps, config prose, headings, ports and assertions; [`lint-actions.py`](../../scripts/lint-actions.py) checks apt use and path filters; PR or manual. |
-| [`telemetry-contract.yml`](telemetry-contract.yml) | [`check_otel.py`](../../.claude/skills/cgagentharness-otel-hardening/check_otel.py) and its mutation self-test: child-environment opt-outs, telemetry-free lock graphs, classified dependencies and spawn files; every PR, merge queue, main push, weekly (dated inventory review) or manual; a required check in the importable ruleset. |
-| [`script-lint.yml`](script-lint.yml) | ShellCheck, Python compilation, Node syntax, and disposable-repository Git-hook and `doc-sync` trim-report checks; filtered pushes/PRs or manual. |
-| [`clippy-sarif.yml`](clippy-sarif.yml) | Clippy findings in Security; separate from CI's Clippy gate; main push, PR, weekly or manual. |
+| [`diff-lint.yml`](diff-lint.yml) | Advisory [diff lint](../../scripts/lint-diff.py) covers DevSkim annotations, manual drift, docs caps, config prose, headings, ports and assertions. [Actions lint](../../scripts/lint-actions.py) checks apt and path filters. PR or manual. |
+| [`telemetry-contract.yml`](telemetry-contract.yml) | [`check_otel.py`](../../.claude/skills/cgagentharness-otel-hardening/check_otel.py) mutation tests cover child opt-outs, lock graphs, dependencies and spawn files. PR, queue, main push, weekly inventory review or manual. |
+| [`script-lint.yml`](script-lint.yml) | ShellCheck, Python compilation, Node syntax, Git hooks and `doc-sync` trim reports. Filtered pushes/PRs or manual. |
+| [`clippy-sarif.yml`](clippy-sarif.yml) | Clippy findings in Security. Main push, PR, weekly or manual. |
 | [`codeql.yml`](codeql.yml) | Rust and Actions code scanning; main push, PR, weekly or manual. |
-| [`devskim.yml`](devskim.yml) | Source security patterns; main push, PR targeting main, weekly or manual. |
+| [`devskim.yml`](devskim.yml) | Security patterns. Main push, PR targeting main, weekly or manual. |
 | [`gitleaks.yml`](gitleaks.yml) | Full-history secret scan; main push, PR, weekly or manual. |
 | [`dependency-advisories.yml`](dependency-advisories.yml) | RustSec (three Cargo lockfiles) and npm (browser sidecar) advisories; daily or manual. |
 | [`netconnect.yml`](netconnect.yml) | Scope/flag tests and Linux no-packet proof; filtered pushes/PRs or manual. |
