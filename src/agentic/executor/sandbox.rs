@@ -40,9 +40,6 @@ pub trait HardSandbox {
     fn name(&self) -> &'static str;
 }
 
-/// Where `truncate_output` cut the middle out. What follows it starts mid-line.
-pub(super) const TRUNCATED: &str = "\n... [output truncated at ";
-
 /// Half the budget from each end: test runners and Cargo print the failure
 /// that matters last, and the planner is fed the end of each stream.
 pub fn truncate_output(text: &str) -> String {
@@ -50,7 +47,7 @@ pub fn truncate_output(text: &str) -> String {
         return text.to_string();
     }
     format!(
-        "{}{TRUNCATED}{MAX_OUTPUT_CHARS} chars] ...\n{}",
+        "{}\n... [output truncated at {MAX_OUTPUT_CHARS} chars] ...\n{}",
         crate::common::clip_chars(text, MAX_OUTPUT_CHARS / 2),
         crate::common::tail_chars(text, MAX_OUTPUT_CHARS / 2)
     )
@@ -69,7 +66,8 @@ fn run_argv(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout
         Ok(out) => SandboxOutcome {
             exit_code: out.status.unwrap_or(-1),
             stdout: truncate_output(&out.stdout),
-            stderr: truncate_output(&out.stderr),
+            // Keep the bounded capture intact until Cargo diagnostics have been classified.
+            stderr: out.stderr,
             timed_out: false,
         },
         Err(process::ProcessError::Timeout { .. }) => SandboxOutcome {
