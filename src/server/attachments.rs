@@ -381,38 +381,69 @@ impl AttachmentStore {
     /// renamed into place before a crash cut off the manifest commit, and
     /// abandoned `.tmp` staging files. Runs under the store lock, so an
     /// in-progress upload (which commits blob then manifest under the same
-    /// lock) is never swept mid-way. Intended for startup recovery.
+    /// lock) is never swept mid-way. Intended for startup recovery. As in
+    /// [`unlink_owner`](Self::unlink_owner), an entry that cannot be read or
+    /// removed does not stop the rest; the first error is returned with
+    /// `removed` and `retained` (files that stayed) so the next boot retries.
     pub fn sweep_unreferenced_files(&self) -> Result<usize> {
+        #[derive(Default)]
+        struct Sweep {
+            removed: usize,
+            retained: usize,
+            first_error: Option<std::io::Error>,
+        }
+        impl Sweep {
+            fn note(&mut self, result: std::io::Result<()>) {
+                if let Err(e) = result {
+                    self.first_error.get_or_insert(e);
+                }
+            }
+            fn remove(&mut self, dir: &Dir, name: &std::path::Path) {
+                match dir.remove_file(name) {
+                    Ok(()) => self.removed += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        self.retained += 1;
+                        self.note(Err(e));
+                    }
+                }
+            }
+        }
         let io = |e: std::io::Error| HarnessError::new("IO_ERROR", format!("cannot sweep attachments: {e}"));
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         let manifest = self.load_manifest()?;
         let referenced: std::collections::BTreeSet<PathBuf> =
             manifest.blobs.iter().filter_map(|b| blob_rel(b).ok()).collect();
-        let mut removed = 0usize;
+        let mut sweep = Sweep::default();
         for entry in self.jail.entries().map_err(io)? {
-            let entry = entry.map_err(io)?;
-            let name = PathBuf::from(entry.file_name());
-            if !entry.file_type().map_err(io)?.is_dir() {
-                if name.as_os_str() != INDEX_NAME {
-                    self.jail.remove_file(&name).map_err(io)?;
-                    removed += 1;
+            let result = entry.and_then(|entry| {
+                let name = PathBuf::from(entry.file_name());
+                if !entry.file_type()?.is_dir() {
+                    if name.as_os_str() != INDEX_NAME {
+                        sweep.remove(&self.jail, &name);
+                    }
+                    return Ok(());
                 }
-                continue;
-            }
-            let owner_dir = entry.open_dir().map_err(io)?;
-            for file in owner_dir.entries().map_err(io)? {
-                let file = file.map_err(io)?;
-                if !file.file_type().map_err(io)?.is_file() {
-                    continue;
+                let owner_dir = entry.open_dir()?;
+                for file in owner_dir.entries()? {
+                    let result = file.and_then(|file| {
+                        if file.file_type()?.is_file() && !referenced.contains(&name.join(file.file_name())) {
+                            sweep.remove(&owner_dir, file.file_name().as_ref());
+                        }
+                        Ok(())
+                    });
+                    sweep.note(result);
                 }
-                let rel = name.join(file.file_name());
-                if !referenced.contains(&rel) {
-                    owner_dir.remove_file(file.file_name()).map_err(io)?;
-                    removed += 1;
-                }
-            }
+                Ok(())
+            });
+            sweep.note(result);
         }
-        Ok(removed)
+        match sweep.first_error {
+            None => Ok(sweep.removed),
+            Some(e) => Err(io(e)
+                .detail("removed", sweep.removed)
+                .detail("retained", sweep.retained)),
+        }
     }
 
     #[cfg(test)]
@@ -1412,6 +1443,45 @@ mod tests {
         assert!(path.exists());
         assert_eq!(store.unlink_owner("local").unwrap(), 1);
         assert_eq!(store.blob_count(), 0);
+    }
+
+    /// One owner directory whose orphan cannot be removed does not stop the
+    /// startup sweep from reclaiming every other orphan and staging file.
+    #[cfg(unix)]
+    #[test]
+    fn an_orphan_that_cannot_be_removed_does_not_stop_the_sweep() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let store = AttachmentStore::open(tmp.path()).unwrap();
+        let alice = store.store("alice", &[part("a.txt", "one")]).unwrap();
+        let bob = store.store("bob", &[part("b.txt", "two")]).unwrap();
+        let dir_of = |blob| blob_path(tmp.path(), blob).unwrap().parent().unwrap().to_path_buf();
+        let (stuck_dir, open_dir) = (dir_of(&alice[0]), dir_of(&bob[0]));
+        let stuck = stuck_dir.join("orphan.bin");
+        let orphans = [open_dir.join("orphan.bin"), tmp.path().join("stale.tmp")];
+        for path in std::iter::once(&stuck).chain(&orphans) {
+            std::fs::write(path, b"x").unwrap();
+        }
+        // Skip on hosts where directory permissions do not bind (root).
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        std::fs::set_permissions(&stuck_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = store.sweep_unreferenced_files().unwrap_err();
+        std::fs::set_permissions(&stuck_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(err.code, "IO_ERROR");
+        assert_eq!(
+            (&err.details["removed"], &err.details["retained"]),
+            (&json!(2), &json!(1))
+        );
+        assert!(orphans.iter().all(|p| !p.exists()), "every other orphan is reclaimed");
+        assert!(stuck.exists());
+        assert_eq!(store.blob_count(), 2, "referenced blobs are untouched");
+        assert_eq!(
+            store.sweep_unreferenced_files().unwrap(),
+            1,
+            "a later boot finishes the job"
+        );
     }
 
     #[test]
