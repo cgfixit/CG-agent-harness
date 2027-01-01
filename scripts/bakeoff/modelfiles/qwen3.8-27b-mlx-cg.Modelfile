@@ -1,7 +1,9 @@
 # Bakeoff tag: qwen3.8:27b-mlx-cg
-# MTP: draft_num_predict 2 (Ollama rejects draft_num_ctx; that name is invalid)
-# Think-off is request-time only on Ollama 0.40.x (PARAMETER think rejected).
-# Bakeoff + harness: /v1 reasoning_effort "none". Native /api/chat: think:false.
+# Role: daily driver. Shipped chat and planner default.
+# Base model: qwen3.8:27b-mlx
+# Context: num_ctx 32768; the harness does not send num_ctx.
+# Think-off is request-time: /v1 reasoning_effort "none"; native /api/chat think:false.
+# MTP: draft_num_predict 2 (Ollama rejects draft_num_ctx; that name is invalid).
 FROM qwen3.8:27b-mlx
 PARAMETER num_ctx 32768
 PARAMETER temperature 0

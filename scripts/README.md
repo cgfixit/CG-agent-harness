@@ -1,10 +1,7 @@
 # scripts
 
-Operator and CI helpers. Claude command permissions live in
-[settings.json](../.claude/settings.json). All `test-*.mjs` scripts run in
-`ci.yml`'s chat-browser job and `verify-local.sh`; they cover extracted console,
-desktop Setup and review-workflow JavaScript with fixtures. `workflow-lint.yml`
-also runs `test-review-gate.mjs`. [AGENTS.md](../AGENTS.md#quality-bar) owns the verification policy.
+Operator and CI helpers. `test-*.mjs` scripts run in `ci.yml` and
+`verify-local.sh`. [AGENTS.md](../AGENTS.md#quality-bar) owns verification.
 
 ## Operator
 
@@ -20,7 +17,9 @@ New Mac: run `init.sh` ([one command](../docs/INSTALL.md#one-command-initsh)) or
 - [`reset-macos.sh`](reset-macos.sh): dry-runs, or with `--yes` deletes, the harness home and Keychain entries.
 - [`uninstall-macos.sh`](uninstall-macos.sh) ([`uninstall.command`](../uninstall.command)): undoes `init.sh` after a preview: home, Keychain, app, clone; shared tools opt-in.
 - [`smoke-ollama.sh`](smoke-ollama.sh): live smoke of the release binary against local Ollama; optional `FINGERPRINT_OUT`.
-- [`qwen3.8-27b-mlx-cg.Modelfile`](qwen3.8-27b-mlx-cg.Modelfile): `ollama create` recipe pinning `num_ctx` 32768 ([MODELS.md](../docs/MODELS.md)).
+- [`qwen3.8-27b-mlx-cg.Modelfile`](qwen3.8-27b-mlx-cg.Modelfile): daily-driver recipe, `num_ctx` 32768 ([MODELS.md](../docs/MODELS.md)).
+- [`inkling-2-mini-32k-cg.Modelfile`](inkling-2-mini-32k-cg.Modelfile), [`qwen3.8-27b-ud-q5-k-xl-cg.Modelfile`](qwen3.8-27b-ud-q5-k-xl-cg.Modelfile): evaluation-only (#875).
+- [`tag_ollama_models.py`](tag_ollama_models.py): create and verify the evaluation tags.
 - [`live-ollama/`](live-ollama/): pinned Ollama, two checksummed models, baseline and fingerprint for `live-ollama.yml`.
 - [`bakeoff/`](bakeoff/): operator bench; `bakeoff_harness.py --self-test` is the `ci.yml` product gate against its fake Ollama.
 

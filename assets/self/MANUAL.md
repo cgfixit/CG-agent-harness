@@ -397,7 +397,7 @@ Desktop ownership and recovery: The desktop's control pipe requests backend shut
 ## guide: docs/MODELS.md: Select an installed model and check Ollama
 
 Run `ollama list` and check `http://127.0.0.1:11434/v1/models` before starting Ollama. The harness sends no `num_ctx`; for shipped web budgets set `OLLAMA_CONTEXT_LENGTH=32768` before `ollama serve` (Ollama.app: `launchctl setenv OLLAMA_CONTEXT_LENGTH 32768`, then relaunch) or use a derived tag. After a short generate on the exact tag, read `context_length` in `/api/ps`: tag names prove no loaded context. For a smaller window, reduce the web budgets.
-Pin 32768 with a local derived tag: Install the base tag first; the recipe's `num_ctx 32768` overrides the environment. The derived tag is the shipped chat and planner default; `models.local_llm.reasoning_effort: none` controls…
+Pin 32768 with a local derived tag: Daily driver (shipped default): `ollama create qwen3.8:27b-mlx-cg -f scripts/qwen3.8-27b-mlx-cg.Modelfile`
 Exact-model diagnostics and optional fallback: The desktop's **Setup and recovery → Check installed chat and planner models** probes `/models`: `installed` (listed exactly or in Ollama's form: `llama3.2` is `llama3.2:latest`; `library/` and…
 
 ## guide: docs/SPEND_AND_NOTIFICATIONS.md: Spend, analytics and completion notifications

@@ -1,0 +1,11 @@
+# Bakeoff tag: inkling-2-mini:32k-cg
+# Role: evaluation only (#875). Not a Harness default.
+# Base model: inkling-2-mini:latest (MLX). Recheck its digest; latest can move.
+# Expected base ID from the #1577 study: b6b13c34a25b.
+# Preserve the base model's native renderer, parser, stop behavior and sampling.
+# Context: num_ctx 32768; the harness does not send num_ctx.
+# Think-off is request-time: /v1 reasoning_effort "none"; native /api/chat think:false.
+# Isolated evaluation: set models.local_llm.temperature to 0 as well.
+FROM inkling-2-mini:latest
+PARAMETER num_ctx 32768
+PARAMETER temperature 0
