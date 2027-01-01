@@ -463,10 +463,13 @@ pub async fn run(
                 cap,
                 temperature,
                 available,
-                output.map(|sender| crate::llm::openai_stream::Output {
-                    sender,
-                    validate: &validate,
-                }),
+                crate::llm::openai_chat::ReplyTarget {
+                    stream: output.map(|sender| crate::llm::openai_stream::Output {
+                        sender,
+                        validate: &validate,
+                    }),
+                    on_billed: Some(&|| UsageSnapshot::mark_billed(usage_snapshot)),
+                },
             )
             .await;
         let call = ModelCall {
@@ -530,10 +533,10 @@ pub async fn run(
                 .zip(reported.get(field).filter(|v| v.is_number()))
                 .map(|(sum, count)| sum.saturating_add(crate::llm::openai_chat::token_count(Some(count))));
         }
-        *usage_snapshot.lock().unwrap() = UsageSnapshot {
-            pending: Some(totals.clone()),
-            known_completion_tokens,
-        };
+        usage_snapshot
+            .lock()
+            .unwrap()
+            .update_reply(totals.clone(), known_completion_tokens);
         if round == 0 {
             initial_prompt_tokens = crate::llm::openai_chat::initial_prompt_tokens(&response);
         }

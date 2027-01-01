@@ -97,7 +97,11 @@ impl CargoInputs {
             &std::fs::read(snapshot.join("prepared.json")).map_err(|_| missing("prepared.json is missing"))?,
         )
         .map_err(|_| missing("invalid prepared.json"))?;
-        if manifest.lock_sha256 != digest || std::fs::read(snapshot.join("Cargo.lock"))? != lock {
+        if manifest.lock_sha256 != digest
+            || std::fs::read(snapshot.join("Cargo.lock"))
+                .map_err(|_| missing("snapshot Cargo.lock is missing or unreadable"))?
+                != lock
+        {
             return Err(missing("snapshot lock mismatch"));
         }
         let toolchain = dunce::canonicalize(&manifest.toolchain_root).map_err(|_| missing("toolchain disappeared"))?;
@@ -255,5 +259,31 @@ mod tests {
             std::os::unix::fs::symlink("/dev/zero", &lock).unwrap();
             assert!(refusal(&worktree, &prepared).contains("not a regular file"));
         }
+    }
+
+    /// An interrupted preparation can leave `prepared.json` without the
+    /// snapshot's `Cargo.lock`: that names the remedy, like every sibling.
+    #[test]
+    fn a_snapshot_without_its_lock_names_the_preparation_remedy() {
+        let home = tempfile::tempdir().unwrap();
+        let (worktree, prepared) = (home.path().join("clone"), home.path().join("prepared"));
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join("Cargo.lock"), b"version = 4\n").unwrap();
+        let digest = crate::common::sha256_bytes_hex(b"version = 4\n");
+        let snapshot = prepared.join(&digest);
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let manifest = serde_json::json!({
+            "lock_sha256": digest,
+            "toolchain_root": home.path(),
+            "runtime_roots": [],
+            "rustc_version": "1",
+        });
+        std::fs::write(snapshot.join("prepared.json"), manifest.to_string()).unwrap();
+        let message = refusal(&worktree, &prepared);
+        assert!(
+            message.contains("snapshot Cargo.lock is missing or unreadable"),
+            "{message}"
+        );
+        assert!(message.contains("prepare-cargo.py"), "{message}");
     }
 }

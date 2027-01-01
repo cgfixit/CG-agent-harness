@@ -800,6 +800,11 @@ async fn irreducible_prompt_is_rejected_without_rewriting_the_session() {
 
 #[tokio::test]
 async fn compaction_is_persisted_only_with_a_successful_exchange() {
+    check_compaction_spend(true).await;
+    check_compaction_spend(false).await;
+}
+
+async fn check_compaction_spend(complete: bool) {
     let model = start_mock_model().await;
     let probe = spawn_server(&model.base_url(), ServerOptions::default()).await;
     let (_, created) = probe.post_json("/api/sessions", json!({})).await;
@@ -863,11 +868,25 @@ async fn compaction_is_persisted_only_with_a_successful_exchange() {
         "failed summary must not persist a compact"
     );
 
-    model.set_reply(ok_reply("compacted", 10, 2));
+    assert!(!s.home.join("logs/spend.jsonl").exists(), "503 is not a billed summary");
+    let mut reply = ok_reply("compacted", 10, 2);
+    if !complete {
+        reply["usage"]["prompt_tokens"] = serde_json::Value::Null;
+    }
+    model.set_reply(reply);
     let (status, body) = s
         .post_json("/api/chat", json!({"session_id":sid,"message":"next"}))
         .await;
     assert_eq!(status, 200, "{body}");
+    let row = only_compacted_turn(&s);
+    if complete {
+        assert_eq!(body["tally"]["total"], 24);
+        assert_eq!(row["input_tokens"], 20);
+    } else {
+        assert!(row["input_tokens"].is_null());
+    }
+    assert_eq!(row["output_tokens"], 4);
+    assert_eq!(row["usage_missing"], !complete);
     let session = s.state.store.for_owner("local").get(sid).unwrap();
     assert!(session.messages.iter().any(|message| message
         .text
@@ -879,6 +898,12 @@ async fn compaction_is_persisted_only_with_a_successful_exchange() {
         .any(|message| message["content"]
             .as_str()
             .is_some_and(|text| text.starts_with(cgagentharness::server::compaction::COMPACT_PREFIX))));
+}
+
+fn only_compacted_turn(s: &TestServer) -> serde_json::Value {
+    let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
+    assert_eq!(ledger.lines().count(), 1);
+    serde_json::from_str(&ledger).unwrap()
 }
 
 /// A model that answers chat turns with "fine" and summary calls with `summary`
@@ -972,6 +997,9 @@ async fn unusable_summary_falls_back(summary: Option<&'static str>) {
     let sent = requests.lock().unwrap().clone();
     assert_eq!(sent.len(), 2, "one summary attempt, then the reply");
     // Each call reports 100 prompt and 2 completion tokens: the tally counts both.
+    let row = only_compacted_turn(&s);
+    assert_eq!(row["input_tokens"], 200);
+    assert_eq!(row["output_tokens"], 4);
     assert_eq!(body["tally"]["prompt_tokens"], 200, "{body}");
     assert_eq!(body["tally"]["completion_tokens"], 4, "{body}");
     assert!(
@@ -1031,6 +1059,10 @@ async fn a_filtered_summary_refuses_the_turn_without_rewriting_the_session() {
         .await;
     assert_eq!(status, 502, "{body}");
     assert_eq!(requests.lock().unwrap().len(), 1, "the summary call only, no reply");
+    let row = only_compacted_turn(&s);
+    assert_eq!(row["outcome"], "failed_after_billing");
+    assert_eq!(row["input_tokens"], 100);
+    assert_eq!(row["output_tokens"], 2);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 

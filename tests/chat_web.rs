@@ -1553,6 +1553,45 @@ async fn budget_server(router: Router, calls: usize) -> (common::TestServer, Arc
     (s, reads, base)
 }
 
+/// A later round's 2xx with an unreadable body leaves the turn's spend row
+/// with unknown counts, not the earlier rounds' counts marked complete.
+#[tokio::test]
+async fn a_later_round_with_an_unreadable_body_makes_the_turns_spend_unknown() {
+    let router = common::ollama_router().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<Value>| async move {
+            let last = body["messages"].as_array().unwrap().last().unwrap().clone();
+            let fetch = last["content"].as_str().is_some_and(|text| text.starts_with("fetch"));
+            if last["role"] == "tool" {
+                ([("content-type", "application/json")], "{".to_string())
+            } else if fetch && body.get("tools").is_some() {
+                let call = json!({"id":"call_0","type":"function","function":{"name":"web_fetch",
+                    "arguments":json!({"url":"http://docs.example/docs/item"}).to_string()}}); // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+                let reply = json!({"model":"mock","choices":[{"finish_reason":"tool_calls","message":{"role":"assistant",
+                    "content":null,"tool_calls":[call]}}],"usage":{"prompt_tokens":100,"completion_tokens":20}});
+                ([("content-type", "application/json")], reply.to_string())
+            } else {
+                ([("content-type", "application/json")], common::ok_reply("Noted.", 10, 2).to_string())
+            }
+        }),
+    );
+    let (s, reads, _) = budget_server(router, 1).await;
+    let (status, body) = s
+        .post_json("/api/chat", json!({"message":"fetch http://docs.example/docs/item"})) // DevSkim: ignore DS137138 because this synthetic URL resolves only to the loopback fixture.
+        .await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "the first round read the page");
+    s.state.audit.flush_async().await;
+    let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(ledger.lines().last().unwrap()).unwrap();
+    assert_eq!(last["outcome"], "failed_after_billing", "{ledger}");
+    assert_eq!(last["usage_missing"], true, "{ledger}");
+    assert!(
+        last["input_tokens"].is_null() && last["output_tokens"].is_null(),
+        "{ledger}"
+    );
+}
+
 /// #1441: a window stop after the first page left the model planning another
 /// read. Keep the evidence even if no closing instruction fits beside it.
 #[tokio::test]

@@ -3652,7 +3652,8 @@ const DOCS_BUDGET: &[(&str, Kind, usize)] = &[
     // why: operator-approved (2026-12-14) +21 for the copied user turns in the compaction contract (#1369).
     // why: operator-approved (2026-12-18) raise to the measured 10,414 words, rounded up to the next 10, for the job-file,
     // sidecar build-match, credential read-back, spend-row repair and cloud-consent-first contracts (#1402-#1424).
-    ("INVARIANTS.md", Root, 10_420),
+    // why: operator-approved (2027-01-01) raise to 10,500 so the composed-fetch contract can name its abandoned outcome.
+    ("INVARIANTS.md", Root, 10_500),
     // why: README refresh folded Origins into the intro and trimmed duplicates; 1443 words, rounded up to the next 100.
     // why: operator-approved (2026-10-14) macOS installer and launcher pointer in Quick start; 1489 words, rounded up to the next 50.
     // why: dependency refresh removed five stale Linux prerequisite words; keep the cut.

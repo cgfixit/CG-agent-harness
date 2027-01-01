@@ -1352,6 +1352,23 @@ async fn start_paced_pull(lines: usize, gap_ms: u64, finish: bool) -> String {
 }
 
 #[tokio::test]
+async fn a_pull_whose_client_disconnects_is_audited_as_aborted() {
+    // One progress line, then silence: only the disconnect ends this pull.
+    let endpoint = start_paced_pull(1, 0, false).await;
+    let s = spawn_server(&endpoint, ServerOptions::default()).await;
+    let pull = s
+        .req(Method::POST, "/api/ollama/pull")
+        .json(&json!({"model": "tinyllama:latest"}));
+    let client = tokio::spawn(async move { pull.send().await.map(|_| ()) });
+    eventually("the pull to start", || s.audit_log().contains("ollama_pull_started")).await;
+    client.abort();
+    eventually("the abandoned pull to be audited", || {
+        s.audit_log().contains("ollama_pull_aborted")
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn pull_outlives_timeout_sec_while_progress_keeps_arriving() {
     // Six lines 400 ms apart take 2.4 s: longer than the 1 s deadline, but no
     // single gap is. A whole-transfer timeout would cut this pull off.
@@ -1388,4 +1405,44 @@ async fn pull_fails_when_the_stream_goes_silent_for_timeout_sec() {
         "idle deadline did not fire"
     );
     assert!(s.audit_log().contains("\"ollama_pull_finished\""));
+}
+
+#[tokio::test]
+async fn a_successful_pull_is_audited_before_inventory_refresh() {
+    let refreshing = Arc::new(tokio::sync::Notify::new());
+    let signal = refreshing.clone();
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": shipped_model()}]})) }),
+        )
+        .route("/api/pull", post(|| async { "{\"status\":\"success\"}\n" }))
+        .route(
+            "/api/tags",
+            get(move || async move {
+                signal.notify_one();
+                std::future::pending::<String>().await
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = spawn_server(&endpoint, ServerOptions::default()).await;
+    let pull = s
+        .req(Method::POST, "/api/ollama/pull")
+        .json(&json!({"model":"tinyllama:latest"}));
+    let client = tokio::spawn(async move { pull.send().await });
+    tokio::time::timeout(Duration::from_secs(5), refreshing.notified())
+        .await
+        .unwrap();
+    client.abort();
+    server.abort();
+    let audit = s.audit_log();
+    let outcomes: Vec<_> = audit
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["event"] == "ollama_pull_finished" || row["event"] == "ollama_pull_aborted")
+        .map(|row| row["ok"].clone())
+        .collect();
+    assert_eq!(outcomes, [json!(true)]);
 }

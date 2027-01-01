@@ -279,7 +279,7 @@ pub fn write_keys(path: &Path, updates: &BTreeMap<String, String>) -> Result<Val
     update_keys(path, updates, &[])
 }
 
-fn clean_updates(updates: &BTreeMap<String, String>, clear: &[String]) -> Result<BTreeMap<String, String>> {
+pub(crate) fn clean_updates(updates: &BTreeMap<String, String>, clear: &[String]) -> Result<BTreeMap<String, String>> {
     if updates.is_empty() && clear.is_empty() {
         return Err(err("no keys supplied"));
     }

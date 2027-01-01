@@ -64,10 +64,8 @@ impl Budget {
         collecting: bool,
         json: bool,
     ) -> crate::common::errors::Result<serde_json::Value> {
-        self.send_inner(
-            client, system, messages, model, sampling, tools, collecting, json, false,
-        )
-        .await
+        self.send_inner(client, system, messages, model, sampling, tools, collecting, json, None)
+            .await
     }
 
     /// [`send`] for a compaction summary, so an Ollama client forces thinking off.
@@ -79,12 +77,20 @@ impl Budget {
         messages: &[serde_json::Value],
         model: &str,
         sampling: crate::llm::openai_chat::TurnSampling,
-        tools: &[serde_json::Value],
-        collecting: bool,
-        json: bool,
+        on_billed: &(dyn Fn() + Sync),
     ) -> crate::common::errors::Result<serde_json::Value> {
-        self.send_inner(client, system, messages, model, sampling, tools, collecting, json, true)
-            .await
+        self.send_inner(
+            client,
+            system,
+            messages,
+            model,
+            sampling,
+            &[],
+            true,
+            false,
+            Some(on_billed),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -98,7 +104,7 @@ impl Budget {
         tools: &[serde_json::Value],
         collecting: bool,
         json: bool,
-        summary: bool,
+        summary: Option<&(dyn Fn() + Sync)>,
     ) -> crate::common::errors::Result<serde_json::Value> {
         let grant = self.take(sampling.max_tokens, collecting);
         if grant == 0 {
@@ -108,9 +114,9 @@ impl Budget {
             ));
         }
         sampling.max_tokens = grant;
-        let result = if summary {
+        let result = if let Some(on_billed) = summary {
             client
-                .chat_once_summary(system, messages, model, sampling, tools, json)
+                .chat_once_summary(system, messages, model, sampling, on_billed)
                 .await
         } else {
             client.chat_once(system, messages, model, sampling, tools, json).await

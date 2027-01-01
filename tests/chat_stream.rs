@@ -359,6 +359,24 @@ async fn a_composed_fetch_waits_for_the_operator_and_reads_only_on_approval() {
     task.abort();
 }
 
+/// A turn cancelled while its composed-URL question is open still closes that
+/// question in the audit, as an abandoned MCP or browser call does.
+#[tokio::test]
+async fn a_composed_fetch_cancelled_while_waiting_is_audited_as_abandoned() {
+    let (s, reads, task) = composed_fetch_server().await;
+    let (_, session) = s.post_json("/api/sessions", json!({})).await;
+    let id = session["session_id"].as_str().unwrap().to_string();
+    let mut response = start(&s, &id, "read the docs").await;
+    let mut text = String::new();
+    confirm_question(&mut response, &mut text).await;
+    let (status, body) = s.post_json("/api/chat/cancel", json!({})).await;
+    assert_eq!((status, &body["cancelled"]), (200, &json!(true)), "{body}");
+    text.push_str(&response.text().await.unwrap());
+    assert_eq!(reads.load(Ordering::SeqCst), 0, "nothing was read");
+    assert_eq!(provenance_outcomes(&s).await, ["asked", "abandoned"], "{text}");
+    task.abort();
+}
+
 /// #772 provenance matrix: a session goal (`/goal`) does not make a turn
 /// detached. A typed streamed turn under the goal still pauses for the
 /// operator; a streamed `/loop` turn toward the same goal is refused at once,
@@ -591,13 +609,22 @@ async fn a_plain_stream_stops_at_the_next_chunk_once_the_account_changes() {
 async fn disconnect_and_explicit_cancel_stop_upstream_without_saving_partial_text() {
     let (url, active, task) = model().await;
     let s = spawn_server(&url, ServerOptions::default()).await;
-    for web in [true, false] {
+    let mut expected = 0;
+    for web in [false, true] {
         s.post_json("/api/web", json!({"enabled":web})).await;
         for explicit in [true, false] {
             let (_, session) = s.post_json("/api/sessions", json!({})).await;
             let id = session["session_id"].as_str().unwrap();
             let mut response = start(&s, id, "slow").await;
-            response.chunk().await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let mut received = String::new();
+                while !received.contains("hello") {
+                    let chunk = response.chunk().await.unwrap().unwrap();
+                    received.push_str(&String::from_utf8_lossy(&chunk));
+                }
+            })
+            .await
+            .expect("first model delta before cancellation");
             assert_eq!(s.post_json("/api/chat", json!({"message":"busy"})).await.0, 409);
             if explicit {
                 assert_eq!(s.post_json("/api/chat/cancel", json!({})).await.0, 200);
@@ -607,6 +634,14 @@ async fn disconnect_and_explicit_cancel_stop_upstream_without_saving_partial_tex
                 drop(response);
             }
             released(&s, &active).await;
+            expected += 1;
+            s.state.audit.flush_async().await;
+            let ledger = std::fs::read_to_string(s.home.join("logs/spend.jsonl")).unwrap_or_default();
+            let rows: Vec<Value> = ledger.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(rows.len(), expected, "web={web}, explicit={explicit}");
+            let last = rows.last().unwrap();
+            assert_eq!(last["outcome"], "failed_after_billing");
+            assert_eq!(last["usage_missing"], true);
             assert!(s.state.store.for_owner("local").get(id).unwrap().messages.is_empty());
         }
     }
