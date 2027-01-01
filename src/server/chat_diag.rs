@@ -533,10 +533,10 @@ pub async fn run(
                 .zip(reported.get(field).filter(|v| v.is_number()))
                 .map(|(sum, count)| sum.saturating_add(crate::llm::openai_chat::token_count(Some(count))));
         }
-        *usage_snapshot.lock().unwrap() = UsageSnapshot {
-            pending: Some(totals.clone()),
-            known_completion_tokens,
-        };
+        usage_snapshot
+            .lock()
+            .unwrap()
+            .update_reply(totals.clone(), known_completion_tokens);
         if round == 0 {
             initial_prompt_tokens = crate::llm::openai_chat::initial_prompt_tokens(&response);
         }

@@ -705,10 +705,28 @@ fn check_current_evidence(
 #[derive(Default)]
 pub struct UsageSnapshot {
     pub(crate) pending: Option<crate::llm::spend::UsageTokens>,
+    pub(crate) summary: Option<crate::llm::spend::UsageTokens>,
     pub(crate) known_completion_tokens: u64,
 }
 
 impl UsageSnapshot {
+    // A tool round replaces the reply subtotal. Summary usage is independent
+    // and must be added exactly once, when the turn consumes its ledger row.
+    pub(crate) fn update_reply(&mut self, tokens: crate::llm::spend::UsageTokens, known: u64) {
+        self.pending = Some(tokens);
+        self.known_completion_tokens = known;
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Option<crate::llm::spend::UsageTokens> {
+        let Some(mut tokens) = self.pending.take() else {
+            return self.summary.take();
+        };
+        if let Some(summary) = self.summary.take() {
+            tokens.add_call(&summary);
+        }
+        Some(tokens)
+    }
+
     /// The normal response replaces this provisional row with the round totals.
     /// On cancellation the turn owns one row, with unknown counts.
     pub(crate) fn mark_billed(snapshot: &std::sync::Mutex<Self>) {
@@ -1227,18 +1245,19 @@ async fn run_inner(
                         failure.details["completion_tokens"].as_u64(),
                     ),
                 };
-                *usage = Some(crate::llm::spend::UsageTokens {
+                let initial = crate::llm::spend::UsageTokens {
                     input_tokens: input,
                     output_tokens: output,
                     ..Default::default()
-                });
+                };
+                *usage = Some(initial.clone());
                 prompt_tokens = input.unwrap_or(0);
                 completion_tokens = output.unwrap_or(0);
                 *known_completion_tokens = completion_tokens;
-                *usage_snapshot.lock().unwrap() = UsageSnapshot {
-                    pending: usage.clone(),
-                    known_completion_tokens: *known_completion_tokens,
-                };
+                usage_snapshot
+                    .lock()
+                    .unwrap()
+                    .update_reply(initial, *known_completion_tokens);
                 check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
                 revision_plan = result
                     .ok()
@@ -1401,10 +1420,10 @@ async fn run_inner(
                 totals.input_tokens = totals.input_tokens.zip(input).map(|(a, b)| a.saturating_add(b));
                 totals.output_tokens = totals.output_tokens.zip(output).map(|(a, b)| a.saturating_add(b));
                 *known_completion_tokens = known_completion_tokens.saturating_add(output.unwrap_or(0));
-                *usage_snapshot.lock().unwrap() = UsageSnapshot {
-                    pending: Some(totals.clone()),
-                    known_completion_tokens: *known_completion_tokens,
-                };
+                usage_snapshot
+                    .lock()
+                    .unwrap()
+                    .update_reply(totals.clone(), *known_completion_tokens);
                 check_evidence(state, web, owner, sign_in, &sources, &authorized).await?;
                 let (parsed, drop_reasons) = match digest {
                     Ok(reply) => super::web_research::Answer::parse_with_reasons(&reply.body_text, &selected),
@@ -1668,10 +1687,10 @@ async fn run_inner(
                 .zip(reported.get(field).filter(|v| v.is_number()))
                 .map(|(sum, count)| sum.saturating_add(crate::llm::openai_chat::token_count(Some(count))));
         }
-        *usage_snapshot.lock().unwrap() = UsageSnapshot {
-            pending: Some(totals.clone()),
-            known_completion_tokens: *known_completion_tokens,
-        };
+        usage_snapshot
+            .lock()
+            .unwrap()
+            .update_reply(totals.clone(), *known_completion_tokens);
         if turn == 0 {
             initial_prompt_tokens = crate::llm::openai_chat::initial_prompt_tokens(&response);
         }

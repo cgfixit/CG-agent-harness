@@ -513,13 +513,29 @@ impl ChatClient {
         max_tokens: u64,
         temperature: f64,
     ) -> Result<ChatResult> {
+        self.chat_summary_with_usage(system_prompt, messages, model, max_tokens, temperature, None)
+            .await
+    }
+
+    pub(crate) async fn chat_summary_with_usage(
+        &self,
+        system_prompt: &str,
+        messages: &[ChatMessage],
+        model: Option<&str>,
+        max_tokens: u64,
+        temperature: f64,
+        on_billed: Option<&(dyn Fn() + Sync)>,
+    ) -> Result<ChatResult> {
         self.chat_inner(
             system_prompt,
             messages,
             model,
             max_tokens,
             temperature,
-            ReplyTarget::default(),
+            ReplyTarget {
+                stream: None,
+                on_billed,
+            },
             None,
             false,
             true,
@@ -697,7 +713,7 @@ impl ChatClient {
         tools: &[Value],
         json: bool,
     ) -> Result<Value> {
-        self.complete_once(system, messages, model, sampling, tools, json, false)
+        self.complete_once(system, messages, model, sampling, tools, json, None)
             .await
     }
 
@@ -708,10 +724,9 @@ impl ChatClient {
         messages: &[Value],
         model: &str,
         sampling: TurnSampling,
-        tools: &[Value],
-        json: bool,
+        on_billed: &(dyn Fn() + Sync),
     ) -> Result<Value> {
-        self.complete_once(system, messages, model, sampling, tools, json, true)
+        self.complete_once(system, messages, model, sampling, &[], false, Some(on_billed))
             .await
     }
 
@@ -724,12 +739,20 @@ impl ChatClient {
         sampling: TurnSampling,
         tools: &[Value],
         json: bool,
-        summary: bool,
+        summary: Option<&(dyn Fn() + Sync)>,
     ) -> Result<Value> {
         let mut all = vec![json!({"role":"system","content":system})];
         all.extend_from_slice(messages);
-        let payload = self.completion(model, &all, sampling, tools, true, json, summary);
-        self.send_payload(payload, ReplyTarget::default(), None).await
+        let payload = self.completion(model, &all, sampling, tools, true, json, summary.is_some());
+        self.send_payload(
+            payload,
+            ReplyTarget {
+                stream: None,
+                on_billed: summary,
+            },
+            None,
+        )
+        .await
     }
 
     /// The OpenAI chat body. A summary call to Ollama also sets `think` to
