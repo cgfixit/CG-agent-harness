@@ -24,10 +24,10 @@ YAML gate → slash name (prerequisite): `episode_capture` → `capture`;
 
 ## Prompt budget
 
-Pins and facts share 3,000 characters including separators.
-`pinned_prompt_chars` and `selected_fact_prompt_chars` reserve 1,500 each
-by default. Either alone gets 3,000. Selections precede matches.
-Drops include `over_budget` and `reserved_marker`.
+Pins and facts share 4,800 characters with separators (5% of the
+compaction trigger); `pinned_prompt_chars` reserves 1,500 and
+`selected_fact_prompt_chars` 3,300. Either alone gets 4,800.
+Selections precede matches. Drops: `over_budget`, `reserved_marker`.
 
 ## Completion suggestions
 

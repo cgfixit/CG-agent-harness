@@ -529,3 +529,36 @@ fn phase7_direct_add_refuses_injection_and_does_not_scan_as_secret_store() {
         .unwrap();
     assert!(kept.active);
 }
+
+/// Ten short facts, the most auto-retrieval can offer, fit beside a full
+/// pinned-note share under the shipped limits.
+#[test]
+fn shipped_budget_admits_ten_short_facts_beside_pinned_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = cgagentharness::server::structured_memory::Limits::from_config(&cfg(dir.path()));
+    let injected = (0..10)
+        .map(|i| RecalledFact {
+            id: format!("{i:032x}"),
+            revision: 1,
+            category: "pref".into(),
+            content: format!("{i:02} {}", "f".repeat(197)),
+            source: "fts",
+        })
+        .collect();
+    let assembled = assemble_memory_sections(
+        &"N".repeat(limits.pinned_prompt_chars),
+        RecallResult {
+            injected,
+            dropped: Vec::new(),
+        },
+        MemoryBudget::from_limits(limits.pinned_prompt_chars, limits.selected_fact_prompt_chars),
+    );
+    assert_eq!(
+        assembled.recalled.injected.len(),
+        10,
+        "{:?}",
+        assembled.recalled.dropped
+    );
+    assert!(assembled.recalled.dropped.is_empty());
+    assert!(assembled.combined.chars().count() <= MAX_MEMORY_CHARS);
+}

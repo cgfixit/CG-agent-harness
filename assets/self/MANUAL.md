@@ -357,7 +357,7 @@ Tests and CI/CD: Workflow index owns the matrix. Bundle packages Linux and macOS
 
 Two memory systems: Pinned notes (`memory/notes.json`) are home-wide (`/memory on`). The structured store (`memory/structured.sqlite3`) owns account-private facts, pending proposals, episodes and runs; only active,…
 Gates: All nine `structured_memory.*` flags ship true; missing and quoted values are off. The store opens with `enabled: true` at restart; administrators can then override sub-gates live (`/memory <name>…
-Prompt budget: Pins and facts share 3,000 characters including separators. `pinned_prompt_chars` and `selected_fact_prompt_chars` reserve 1,500 each by default. Either alone gets 3,000. Selections precede matches.…
+Prompt budget: Pins and facts share 4,800 characters with separators (5% of the compaction trigger); `pinned_prompt_chars` reserves 1,500 and `selected_fact_prompt_chars` 3,300. Either alone gets 4,800. Selections…
 Completion suggestions: `completion-suggestions-v2` keeps bounded redacted evidence in RAM. After recall, chat scans both roles but uses only user evidence. Chat rechecks permission before capture and enqueue. Coding uses…
 Ownership: Operations use the signed-in account ID (`local` without accounts); administrators get no cross-owner access. Episode IDs and turn references are opaque; episodes hold bounded metadata. The human…
 
@@ -665,8 +665,8 @@ Diagnostics: `netconnect diag`, `/net diag` and guarded `GET /api/netconnect/dia
   - structured_memory.max_retrieval_tokens: clamped to 1–16 search words, not model tokens
   - structured_memory.max_retrieval_token_chars: clamped to 1–64
   - structured_memory.max_search_time_ms: clamped to 10–5000; a slower search is discarded, not interrupted
-  - structured_memory.pinned_prompt_chars: clamped to 1–3000
-  - structured_memory.selected_fact_prompt_chars: clamped to 1–3000
+  - structured_memory.pinned_prompt_chars: clamped to 1–4800
+  - structured_memory.selected_fact_prompt_chars: clamped to 1–4800
   - structured_memory.max_consolidation_episodes: clamped to 1–16
   - structured_memory.max_consolidation_candidates: clamped to 1–16
   - structured_memory.min_consolidation_confidence: clamped to 0–1

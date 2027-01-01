@@ -10,7 +10,8 @@ use std::path::Path;
 /// system prompt all read it. The console mirrors it as `MAX_GOAL_CHARS`.
 pub const MAX_GOAL_CHARS: usize = 2000;
 pub const MAX_WEB_CHARS: usize = 4000;
-pub const MAX_MEMORY_CHARS: usize = 3000;
+/// 5% of the shipped compaction trigger, at the 4 bytes a token `estimate_tokens` counts.
+pub const MAX_MEMORY_CHARS: usize = (super::compaction::DEFAULT_PROMPT_TOKENS * 4 / 20) as usize;
 /// Hard cap shared by chat, preview, and persona save so those paths cannot diverge.
 pub const SOUL_CHARS_HARD_CAP: u64 = 65_536;
 
@@ -687,13 +688,15 @@ mod tests {
                 source: "selected",
             });
         }
-        assemble_memory_sections(pinned, recall, MemoryBudget::from_limits(1_500, 1_500))
+        assemble_memory_sections(pinned, recall, MemoryBudget::from_limits(1_500, 3_300))
     }
 
     #[test]
     fn whole_rows_count_headers_separators_and_unicode_before_delivery() {
         let overhead = memory("", "界").facts.chars().count() - 1;
-        for (note, cap) in [("", 3000), ("short", 1500), (&"N".repeat(8000), 1498)] {
+        // Alone, shared, and held to what the clipped note leaves.
+        let clipped = MAX_MEMORY_CHARS - 1500 - 2;
+        for (note, cap) in [("", MAX_MEMORY_CHARS), ("short", 3300), (&"N".repeat(8000), clipped)] {
             let body = "界".repeat(cap - overhead);
             let exact = memory(note, &body);
             assert_eq!(exact.pinned.chars().count(), note.chars().count().min(1500));
@@ -717,7 +720,7 @@ mod tests {
         let mut big = recall.injected[0].clone();
         big.id = "b".repeat(32);
         big.source = "fts";
-        big.content = "B".repeat(3000);
+        big.content = "B".repeat(MAX_MEMORY_CHARS);
         recall.injected.push(big.clone());
         let selected = assemble_memory_sections("", recall.clone(), MemoryBudget::from_limits(1500, 1500));
         assert!(selected.facts.contains("explicitly selected by the operator."));
