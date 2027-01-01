@@ -1209,6 +1209,27 @@ async fn adversarial_note_and_fact_share_exact_reserved_budget() {
     assert!(!prompt.contains(&full_note.chars().take(1501).collect::<String>()));
 }
 
+/// Pinned notes alone, loaded from the notes store, fill the whole memory
+/// body, and the preview reports that body as its limit.
+#[tokio::test]
+async fn pinned_notes_alone_fill_the_memory_body() {
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), recall()).await;
+    s.post_json("/api/memory", json!({"enabled": true})).await;
+    // Twelve 500-character notes are more than the body holds.
+    for i in 0..12 {
+        let (code, _) = s
+            .post_json("/api/memory/add", json!({"text": format!("{}{i:02}", "N".repeat(498))}))
+            .await;
+        assert_eq!(code, 200);
+    }
+    let (status, preview) = s.post_json("/api/prompt/preview", json!({})).await;
+    assert_eq!(status, 200, "{preview}");
+    let max = cgagentharness::server::prompts::MAX_MEMORY_CHARS;
+    assert_eq!(preview["limits"]["memory"], max);
+    assert_eq!(preview["structured_facts"]["budget"]["pinned_used"], max);
+}
+
 #[tokio::test]
 async fn fact_search_is_bounded_literal_substring() {
     let model = start_mock_model().await;

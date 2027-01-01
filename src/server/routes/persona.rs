@@ -638,7 +638,7 @@ pub async fn preview(
         })),
         "live_state": live_block.is_some(),
         "diag": diag.as_ref().map(|staged| json!({"source":"diag","file":staged.file,"chars":staged.chars,"sha256":staged.sha256})),
-        "limits":{"goal":2000,"web":4000,"memory":3000,"pinned_reserved":memory_budget.pinned_reserved,"facts_reserved":memory_budget.facts_reserved,"soul":max_chars(&state)},
+        "limits":{"goal":2000,"web":4000,"memory":crate::server::prompts::MAX_MEMORY_CHARS,"pinned_reserved":memory_budget.pinned_reserved,"facts_reserved":memory_budget.facts_reserved,"soul":max_chars(&state)},
         "structured_facts":{
             "explicit_recall": crate::server::structured_memory::recall_available(&state.cfg, state.structured_memory.is_some(), &crate::server::structured_memory::current_gates(&state)),
             "retrieval": crate::server::structured_memory::retrieval_available(&state.cfg, state.structured_memory.is_some(), &crate::server::structured_memory::current_gates(&state)),
