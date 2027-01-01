@@ -24,7 +24,7 @@ Trailers bind to diffs.
 
 ## Main protection
 
-[`protect-main`](../rulesets/main-protection.json) requires up-to-date PRs and squash merges.
+[`protect-main`](../rulesets/main-protection.json) requires squash merges (up-to-date branches optional).
 The base approval count is zero. Extra approval for unattributed Copilot changes is enabled.
 Admin bypass requires a PR. Deletion and force pushes are blocked.
 No signature or queue requirement.
