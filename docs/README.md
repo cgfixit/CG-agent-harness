@@ -52,6 +52,6 @@ Read the owning guide, then the code and
 
 ## Folders
 
-[Learning](learning/README.md) is operator reading;
-[screenshots](screenshots/README.md) holds evidence. Edits follow the
-[docs policy](../AGENTS.md#docs-policy).
+[Learning](learning/README.md) · [Screenshots](screenshots/README.md) · [Reference PDFs](../assets/learning/)
+
+[Docs policy](../AGENTS.md#docs-policy): keep new PDFs outside `docs/`.

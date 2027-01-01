@@ -86,7 +86,7 @@ One home (`~/.CGagentHarness` or `CGAGENTHARNESS_HOME`) per app or server. macOS
 
 ## Commands and docs
 
-Every CLI command has `--help`; see [console commands](docs/CONSOLE.md#78-slash-command-quick-reference). [Defaults](assets/config.default.yaml) seed new `config.yaml` files; after edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). See the [guides](docs/README.md) and [contributor manual](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
+Every CLI command supports `--help`. [Console commands](docs/CONSOLE.md#78-slash-command-quick-reference) · [PDF guide](assets/learning/CG-Agent-Harness-User-Guide.pdf). [Defaults](assets/config.default.yaml) seed new `config.yaml` files; after edits, restart or [reload limits](docs/INSTALL.md#reload-limits-without-a-restart). [Guides](docs/README.md) · [Contributor manual](AGENTS.md). Windows is unsupported ([#1222](https://github.com/cgfixit/CG-agent-harness/issues/1222)).
 
 ## License
 
