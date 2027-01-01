@@ -395,6 +395,15 @@ class RepositoryTests(unittest.TestCase):
         self.write("src/lib.rs", 'fn main() { let _ = "https://example.org"; }\n')
         self.assertEqual(self.lint()[0], 0)
 
+    def test_a_contributors_diff_prefix_setting_hides_no_added_line(self):
+        self.write("src/lib.rs", 'fn main() { let _ = "http' + '://site.fixture/a"; }\n')
+        for key in ("diff.mnemonicPrefix", "diff.noprefix"):
+            self.git("config", key, "true")
+            code, out = self.lint()
+            self.assertEqual(code, 1, key + "\n" + out)
+            self.assertIn("src/lib.rs:1: error CG001", out)
+            self.git("config", "--unset", key)
+
     def test_each_mistake_is_reported_once(self):
         self.write("src/lib.rs", "\n".join([
             'fn main() {',

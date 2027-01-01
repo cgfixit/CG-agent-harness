@@ -148,7 +148,10 @@ def git(*args, check=True):
 
 def added_lines(diff_args):
     """{path: {line number: text}} for every line the diff adds."""
-    out = git("diff", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filter=AM", "-U0", *diff_args)
+    # The prefixes are pinned: `parse_added` reads `+++ b/` headers, which
+    # `diff.noprefix` and `diff.mnemonicPrefix` would otherwise rename.
+    out = git("diff", "--no-color", "--no-ext-diff", "--no-renames", "--diff-filter=AM", "--src-prefix=a/",
+              "--dst-prefix=b/", "-U0", *diff_args)
     return parse_added(out)
 
 
