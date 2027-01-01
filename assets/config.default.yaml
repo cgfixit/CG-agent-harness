@@ -788,8 +788,8 @@ structured_memory:
   max_selected_facts: 8 # clamped to 1–32
   max_search_query_chars: 64 # clamped to 1–256; a longer typed query is refused, not trimmed
   max_search_results: 32 # clamped to 1–64
-  max_retrieval_results: 4 # clamped to 1–16
-  max_retrieval_tokens: 8 # clamped to 1–16 search words, not model tokens
+  max_retrieval_results: 10 # clamped to 1–16; hits that overflow the memory prompt body are omitted
+  max_retrieval_tokens: 16 # clamped to 1–32 search words, not model tokens
   max_retrieval_token_chars: 32 # clamped to 1–64
   max_search_time_ms: 250 # clamped to 10–5000; a slower search is discarded, not interrupted
   # Pinned notes and facts share one 3000-character prompt body, fixed in code. Either

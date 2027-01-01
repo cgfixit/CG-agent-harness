@@ -124,6 +124,15 @@ pub fn prompt_memory(
     let selected = assemble_selected_facts(state.structured_memory.as_ref(), &state.cfg, owner, selections, &gates);
     let (retrieved, retrieval_error) =
         assemble_retrieval_facts(state.structured_memory.as_ref(), &state.cfg, owner, &intent, &gates);
+    // The turn goes on without retrieved facts; the log keeps why (class only).
+    if let Some(code) = &retrieval_error {
+        audit(
+            state,
+            "structured_memory_retrieval_failed",
+            owner,
+            json!({"error_class": code, "forced": intent.force}),
+        );
+    }
     let max = limits.max_selected_facts.max(limits.max_retrieval_results);
     let recalled = merge_recall(selected, retrieved, max);
     (assemble_memory_sections(&pinned, recalled, budget), retrieval_error)
@@ -203,6 +212,14 @@ pub async fn status(
 pub struct FactListQuery {
     q: Option<String>,
     category: Option<String>,
+    limit: Option<u64>,
+}
+
+/// `/search` is FTS over every category: a `category` it would ignore is refused.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FactSearchQuery {
+    q: Option<String>,
     limit: Option<u64>,
 }
 
@@ -622,7 +639,7 @@ pub async fn list_episodes(
 pub async fn search_facts(
     State(state): State<Arc<AppState>>,
     user: Option<axum::Extension<UserSummary>>,
-    Query(query): Query<FactListQuery>,
+    Query(query): Query<FactSearchQuery>,
 ) -> ApiResult<Json<Value>> {
     off_worker(move || {
         let owner = owner(user);
