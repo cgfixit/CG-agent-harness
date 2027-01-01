@@ -15,8 +15,8 @@ Product Markdown is exempt from documentation budgets; folder indexes are not.
 - [`self/MANUAL.md`](self/MANUAL.md): generated, embedded background for local
   chat, loaded by `src/server/self_manual.rs`. Regenerate with
   [`build-self-manual.py`](../scripts/build-self-manual.py); never edit by hand.
-- [`CG-Agent-Harness-User-Guide.pdf`](CG-Agent-Harness-User-Guide.pdf): a PDF user
-  guide; no code embeds or references it.
+
+The [PDF guides](../docs/learning/README.md) are for readers, not part of the embedded manual.
 
 Related: [docs/CONSOLE.md](../docs/CONSOLE.md), [docs/INSTALL.md](../docs/INSTALL.md#8-persistence-optional-keys-and-recovery)
 (which copy of the config takes effect).

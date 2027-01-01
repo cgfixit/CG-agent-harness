@@ -52,6 +52,6 @@ Read the owning guide, then the code and
 
 ## Folders
 
-[Learning](learning/README.md) is operator reading;
+[Learning materials](learning/README.md) include PDF guides;
 [screenshots](screenshots/README.md) holds evidence. Edits follow the
 [docs policy](../AGENTS.md#docs-policy).
