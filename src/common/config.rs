@@ -202,7 +202,7 @@ pub const NUMERIC_LIMITS: &[Limit<u64>] = &[
     clamp("structured_memory.max_reason_chars", 1000, 1, 1000),
     clamp("structured_memory.max_retrieval_results", 4, 1, 16),
     clamp("structured_memory.max_retrieval_token_chars", 32, 1, 64),
-    clamp("structured_memory.max_retrieval_tokens", 8, 1, 16),
+    clamp("structured_memory.max_retrieval_tokens", 16, 1, 32),
     clamp("structured_memory.max_search_query_chars", 64, 1, 256),
     clamp("structured_memory.max_search_results", 32, 1, 64),
     clamp("structured_memory.max_search_time_ms", 250, 10, 5000),

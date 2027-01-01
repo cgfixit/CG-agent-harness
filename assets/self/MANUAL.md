@@ -662,7 +662,7 @@ Diagnostics: `netconnect diag`, `/net diag` and guarded `GET /api/netconnect/dia
 - structured_memory.max_search_query_chars: clamped to 1–256; a longer typed query is refused, not trimmed
   - structured_memory.max_search_results: clamped to 1–64
   - structured_memory.max_retrieval_results: clamped to 1–16
-  - structured_memory.max_retrieval_tokens: clamped to 1–16 search words, not model tokens
+  - structured_memory.max_retrieval_tokens: clamped to 1–32 search words, not model tokens
   - structured_memory.max_retrieval_token_chars: clamped to 1–64
   - structured_memory.max_search_time_ms: clamped to 10–5000; a slower search is discarded, not interrupted
   - structured_memory.pinned_prompt_chars: clamped to 1–3000

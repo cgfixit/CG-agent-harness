@@ -1280,10 +1280,18 @@ async fn fts_search_is_candidates_only_and_owner_isolated() {
     assert_eq!(operators["count"], 1);
     // All terms must match: more words than it can match are refused, not dropped.
     let (status, long) = s
-        .get_json("/api/structured-memory/search?q=prefer%20metric%20units%20in%20examples%20a%20b%20c%20d")
+        .get_json(&format!(
+            "/api/structured-memory/search?q=metric%20{}",
+            "abcdefghijklmnop"
+                .chars()
+                .map(String::from)
+                .collect::<Vec<_>>()
+                .join("%20")
+        ))
         .await;
     assert_eq!(status, 400, "{long}");
     assert_eq!(code(&long), "STRUCTURED_MEMORY_SEARCH", "{long}");
+    assert!(long.to_string().contains("more words"), "{long}");
     let (status, filtered) = s
         .get_json("/api/structured-memory/search?q=metric&category=style")
         .await;
