@@ -95,7 +95,7 @@ impl StickyRoute {
     }
 
     fn observe_notes_in_prompt(&mut self, system: &str) {
-        if system.contains("source=notes_corpus") {
+        if crate::server::attachments::holds_read_note(system) {
             self.local_answered = true;
         }
     }
@@ -2806,12 +2806,40 @@ mod tests {
         assert!(urls.iter().any(|u| u == "https://example.com/a"), "fully trimmed");
     }
 
+    /// A notes fence as prompts carry it, with `budget` characters for notes.
+    fn notes_fence(budget: usize) -> String {
+        use crate::server::attachments::{whole_file_fence, AttachmentBlob, VerifiedAttachment};
+        let note = VerifiedAttachment {
+            blob: AttachmentBlob {
+                id: "n1".into(),
+                owner: "local".into(),
+                sha256: "00".into(),
+                magic_mime: "text/markdown".into(),
+                byte_len: 8,
+            },
+            text: "cedar: 5".into(),
+            sentinels_removed: 0,
+            injection_hits: 0,
+        };
+        whole_file_fence(&[note], budget, crate::server::passage_index::SourceKind::NotesCorpus)
+    }
+
     #[test]
     fn sticky_route_denies_web_search_after_a_local_read() {
+        let read = notes_fence(100);
         let mut route = StickyRoute::from_user_message("What does my note say about cedar?");
         assert!(route.allows_web_search());
-        route.observe_notes_in_prompt("source=notes_corpus\ncedar: 5");
+        route.observe_notes_in_prompt(&read);
         assert!(!route.allows_web_search());
+        // A note the budget left out was not read: web search stays offered.
+        let left_out = notes_fence(0);
+        assert!(
+            left_out.contains("omitted=true") && !left_out.contains("cedar: 5"),
+            "{left_out}"
+        );
+        let mut omitted = StickyRoute::from_user_message("What does my note say about cedar?");
+        omitted.observe_notes_in_prompt(&left_out);
+        assert!(omitted.allows_web_search());
         assert!(narrow_tools(&tools(), &route)
             .iter()
             .all(|tool| tool["function"]["name"] != "web_search"));
@@ -2819,10 +2847,10 @@ mod tests {
             .iter()
             .any(|tool| tool["function"]["name"] == "web_fetch"));
         let mut asked = StickyRoute::from_user_message("Please search the web for cedar prices");
-        asked.observe_notes_in_prompt("source=notes_corpus\ncedar: 5");
+        asked.observe_notes_in_prompt(&read);
         assert!(asked.allows_web_search());
         let mut sources = StickyRoute::from_user_message("Compare my notes with web sources.");
-        sources.observe_notes_in_prompt("source=notes_corpus\ncedar: 5");
+        sources.observe_notes_in_prompt(&read);
         assert!(sources.allows_web_search());
         assert!(narrow_tools(&tools(), &sources)
             .iter()
