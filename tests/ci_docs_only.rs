@@ -170,19 +170,19 @@ fn plain_docs_may_skip() {
         std::fs::read_to_string(repo_root().join("scripts/package-desktop.sh")).expect("package-desktop.sh");
     let bundled = bundled_docs(&packaging);
     assert!(
-        !bundled.iter().any(|path| path == "docs/INSTALL.md"),
-        "docs/INSTALL.md is the unbundled docs fixture, got {bundled:?}"
+        !bundled.iter().any(|path| path == "docs/RELEASING.md"),
+        "docs/RELEASING.md is the unbundled docs fixture, got {bundled:?}"
     );
     let generator =
         std::fs::read_to_string(repo_root().join("scripts/build-self-manual.py")).expect("build-self-manual.py");
     let inputs = manual_inputs(&generator);
-    for fixture in ["docs/INSTALL.md", "SECURITY.md"] {
+    for fixture in ["docs/RELEASING.md", "SECURITY.md"] {
         assert!(
             !inputs.iter().any(|path| path == fixture),
             "{fixture} is the docs-only fixture and must stay outside the self-manual inputs, got {inputs:?}"
         );
     }
-    assert_exit("unbundled docs/INSTALL.md", &script, &["docs/INSTALL.md"], 0);
+    assert_exit("unbundled docs/RELEASING.md", &script, &["docs/RELEASING.md"], 0);
     assert_exit("SECURITY.md", &script, &["SECURITY.md"], 0);
 }
 
