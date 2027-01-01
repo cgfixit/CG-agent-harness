@@ -427,6 +427,56 @@ async fn local_upstream_http_error_does_not_invent_spend() {
     task.abort();
 }
 
+/// A 2xx was metered even when its body cannot be read: an unparseable JSON
+/// reply or a stream that stops before it finishes still leaves one billed row,
+/// with unknown counts, as a well-formed but non-object body already does.
+#[tokio::test]
+async fn local_2xx_with_an_unreadable_body_records_billing_without_counts() {
+    let cases = [
+        ("application/json", "{", false),
+        (
+            "text/event-stream",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            true,
+        ),
+    ];
+    for (content_type, body, streamed) in cases {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let app = common::ollama_router().route(
+                "/v1/chat/completions",
+                axum::routing::post(move || async move { ([("content-type", content_type)], body) }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let s = spawn_server(&format!("http://{address}/v1"), ServerOptions::default()).await; // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+        let mut request = s.req(reqwest::Method::POST, "/api/chat");
+        if streamed {
+            request = request.header("Accept", "text/event-stream");
+        }
+        let response = request.json(&json!({"message":"private"})).send().await.unwrap();
+        let (status, reply) = (response.status().as_u16(), response.text().await.unwrap());
+        assert!(
+            status == 502 || streamed && reply.contains("\"type\":\"error\""),
+            "{content_type}: {status} {reply}"
+        );
+        s.state.audit.flush_async().await;
+        let text = std::fs::read_to_string(s.home.join("logs/spend.jsonl"))
+            .unwrap_or_else(|_| panic!("{content_type}: a billed 2xx leaves a row"));
+        let rows: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(rows.len(), 1, "{content_type}: {text}");
+        assert_eq!(rows[0]["outcome"], "failed_after_billing", "{content_type}");
+        assert_eq!(rows[0]["usage_missing"], true, "{content_type}");
+        assert!(
+            rows[0]["input_tokens"].is_null() && rows[0]["output_tokens"].is_null(),
+            "{content_type}"
+        );
+        assert!(!text.contains("private"));
+        task.abort();
+    }
+}
+
 /// Another process may hold the ledger's lease. A failed turn waits for it on
 /// the blocking pool, as a finished one does: here the async thread stays free,
 /// so this test can release the lease and the row is still written.

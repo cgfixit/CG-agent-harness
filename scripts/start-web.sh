@@ -52,7 +52,8 @@ if [ ! -x "$bin" ]; then
     echo "start-web: CGAH_BIN is not executable: $bin" >&2
     exit 3
   fi
-  (cd "$root" && cargo build --release --locked)
+  # $bin is in this clone's target/, so an inherited target directory must not move the build.
+  (cd "$root" && CARGO_TARGET_DIR="$root/target" cargo build --release --locked)
 fi
 
 # Fresh homes serve HTTPS. An existing config serves HTTPS only with a literal

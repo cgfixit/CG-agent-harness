@@ -61,8 +61,9 @@ impl Output<'_> {
         Ok(())
     }
 }
+/// Every stream error follows a 2xx, so the call was metered.
 fn invalid(message: &str) -> HarnessError {
-    HarnessError::new(super::openai_chat::LLM_ERROR_CODE, message)
+    super::openai_chat::billed_without_usage(message)
 }
 
 /// Ends a local reply early when one sentence or line repeats `limit` times in

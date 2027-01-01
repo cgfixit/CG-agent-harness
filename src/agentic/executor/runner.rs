@@ -63,6 +63,11 @@ impl Check {
         if argv.is_empty() {
             return Err(HarnessError::agentic(format!("Check '{name}': argv must be non-empty")));
         }
+        if timeout_sec == 0 {
+            return Err(HarnessError::agentic(format!(
+                "Check '{name}': timeout_sec must be a positive integer"
+            )));
+        }
         Ok(Self {
             name: name.to_string(),
             argv,
@@ -395,6 +400,12 @@ pub fn run_verification(
         };
         let outcome: SandboxOutcome =
             backend.run_prepared(&argv, worktree, &env, check.timeout_sec, home.path(), reads);
+        let ok = outcome.exit_code == 0 && !outcome.timed_out;
+        // Before the refusals below, so the check that ends a run is recorded too.
+        audit.log(json!({
+            "event": "agentic_executor_check_result", "check": check.name, "exit_code": outcome.exit_code,
+            "ok": ok, "timed_out": outcome.timed_out, "sandbox": backend.name(),
+        }));
         if outcome.exit_code == -3 {
             return Err(HarnessError::config(format!(
                 "verification capture failed for '{}': {}; inspect the check before retrying",
@@ -407,17 +418,12 @@ pub fn run_verification(
         if outcome.exit_code != 0 && check.cargo_subcommand().is_some() && cargo_preparation_failure(&outcome.stderr) {
             return Err(super::prepared::missing("check could not use locked sources, toolchain, or permitted output paths; review preparation and sandbox-compatible test paths"));
         }
-        let ok = outcome.exit_code == 0 && !outcome.timed_out;
-        audit.log(json!({
-            "event": "agentic_executor_check_result", "check": check.name, "exit_code": outcome.exit_code,
-            "ok": ok, "timed_out": outcome.timed_out, "sandbox": backend.name(),
-        }));
         results.push(CheckResult {
             name: check.name.clone(),
             exit_code: outcome.exit_code,
             ok,
             stdout: outcome.stdout,
-            stderr: outcome.stderr,
+            stderr: super::sandbox::truncate_output(&outcome.stderr),
             timed_out: outcome.timed_out,
         });
     }
@@ -492,35 +498,28 @@ fn cargo_preparation_failure(stderr: &str) -> bool {
         // crate still aborts above via "no matching package", because it needs
         // operator-approved `--online` preparation (see the stale-lock test).
     ];
-    let lines: Vec<&str> = stderr.lines().collect();
-    let mut own = String::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if lines
-            .get(i + 1)
-            .is_some_and(|next| next.trim_start().starts_with("-->"))
-        {
-            while i < lines.len() && !lines[i].trim().is_empty() {
-                i += 1;
+    let mut lines = stderr.lines().peekable();
+    while let Some(line) = lines.next() {
+        if lines.peek().is_some_and(|next| next.trim_start().starts_with("-->")) {
+            if !line.trim().is_empty() {
+                for snippet in lines.by_ref() {
+                    if snippet.trim().is_empty() {
+                        break;
+                    }
+                }
             }
             continue;
         }
-        // A failing build script: the header quotes the package, and the `Caused by:`
-        // block holds the script path and its own `--- stdout`/`--- stderr` text.
+        // The build script owns the indented stdout and stderr, including blank lines.
         if line.starts_with("error: failed to run custom build command for `") {
-            i += 1;
-            while i < lines.len() && (lines[i].is_empty() || lines[i].starts_with(' ') || lines[i] == "Caused by:") {
-                i += 1;
-            }
+            while lines
+                .next_if(|l| l.is_empty() || l.starts_with(' ') || *l == "Caused by:")
+                .is_some()
+            {}
             continue;
         }
-        // `error: 2 targets failed:` lists each failed target's rerun arguments.
         if line.starts_with("error: ") && line.ends_with(" targets failed:") {
-            i += 1;
-            while i < lines.len() && lines[i].starts_with("    `") {
-                i += 1;
-            }
+            while lines.next_if(|l| l.starts_with("    `")).is_some() {}
             continue;
         }
         let status = line
@@ -528,12 +527,13 @@ fn cargo_preparation_failure(stderr: &str) -> bool {
             .split_once(' ')
             .is_some_and(|(verb, _)| line.starts_with(' ') && CARGO_STATUS_VERBS.contains(&verb));
         if !status && !line.starts_with("error: could not compile `") && !quotes_repository_text(line) {
-            own.push_str(&line.to_lowercase());
-            own.push('\n');
+            let lower = line.to_lowercase();
+            if PREPARATION.iter().any(|word| lower.contains(word)) {
+                return true;
+            }
         }
-        i += 1;
     }
-    PREPARATION.iter().any(|s| own.contains(s))
+    false
 }
 
 #[cfg(test)]
@@ -658,6 +658,51 @@ process didn't exit successfully: `/w/target/debug/build/checksum-tool-1a2b3c4d5
         ] {
             assert!(cargo_preparation_failure(stderr), "{stderr}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classify_cargo_before_clipping_a_source_location() {
+        use super::super::sandbox::{ArgvListSandbox, HardSandbox, MAX_OUTPUT_CHARS};
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostic = "error[E0425]: cannot find function `checksum` in this scope\n";
+        let full = format!(
+            "{}\n{diagnostic} --> src/lib.rs:1:14\n\n{}",
+            "w".repeat(MAX_OUTPUT_CHARS / 2 - diagnostic.len() - 1),
+            "warning: unused\n".repeat(1000)
+        );
+        std::fs::write(dir.path().join("diagnostic"), full).unwrap();
+        let result = ArgvListSandbox.run_prepared(
+            &["/bin/sh".into(), "-c".into(), "cat diagnostic >&2; exit 1".into()],
+            dir.path(),
+            &Default::default(),
+            10,
+            dir.path(),
+            &[],
+        );
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains("checksum"));
+        assert!(!cargo_preparation_failure(&result.stderr));
+    }
+
+    #[test]
+    fn long_cargo_diagnostics_preserve_preparation_and_build_script_context() {
+        // A preparation error past the cut still aborts.
+        let late = format!(
+            "{}\nerror: could not execute process `rustc -vV` (never executed)\n\nCaused by:\n  Permission denied (os error 13)\n",
+            "warning: unused\n".repeat(2_000)
+        );
+        assert!(cargo_preparation_failure(&late));
+        // Blank lines inside a long build script failure do not end its output.
+        let cut = format!(
+            "{}error: failed to run custom build command for `x v0.1.0 (/w)`\n\nCaused by:\n{}\nerror: test failed, to rerun pass `--lib`\n",
+            "w\n".repeat(10_000),
+            "  permission denied in the script's own stderr\n\n".repeat(250)
+        );
+        assert!(
+            !cargo_preparation_failure(&cut),
+            "whole, the block is the script's text"
+        );
     }
 
     #[test]

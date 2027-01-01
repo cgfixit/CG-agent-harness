@@ -776,6 +776,8 @@ pub async fn api_keys_set(
     let worker = Arc::clone(&state);
     let written = super::structured_memory::off_worker(move || {
         let path = worker.home.env_path();
+        // A refused request is not an update, and its names are the caller's text.
+        env_keys::clean_updates(&req.keys, &req.clear)?;
         // Fail closed: names only, never values. The store write runs only
         // after the record is queued, so a full queue leaves the keys untouched.
         let mut names: Vec<String> = req.keys.keys().cloned().chain(req.clear.iter().cloned()).collect();

@@ -11,10 +11,10 @@ best-effort writes can be missing. Cloud rows wait
 `logging.audit_lease_wait_ms` for a busy ledger (cancelled replies 50 ms); a
 torn tail is ended before the next row, so rows never merge.
 
-Local usage is unpriced; partial or missing counts, rates or models give unknown USD.
-Grok's reported cost wins. Bundled rates over 30 days old are
-marked stale. Reconcile with provider bills.
-Output includes reasoning, once.
+Unpriced local turns include reported compaction usage once.
+Incomplete counts, unknown models or missing rates leave USD unknown.
+Grok's reported cost wins. Rates over 30 days old are stale.
+Check invoices. Output includes reasoning once.
 
 ## Analytics: sessions, tokens and coding runs
 

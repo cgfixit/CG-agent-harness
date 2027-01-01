@@ -1908,6 +1908,7 @@ pub async fn summarize_turns(
         ratio,
         prompt_cap,
         None,
+        &Default::default(),
     )
     .await
 }
@@ -1928,6 +1929,7 @@ pub(super) async fn summarize_turns_with_budget(
     ratio: f64,
     prompt_cap: u64,
     budget: Option<&super::chat_web::revision_budget::Budget>,
+    usage: &std::sync::Mutex<super::chat_web::UsageSnapshot>,
 ) -> Result<Summary> {
     let unusable = |why: &str| HarnessError::new(SUMMARY_UNUSABLE, format!("compaction summary unusable: {why}"));
     let system = summary_system(summary_max_tokens);
@@ -1937,6 +1939,7 @@ pub(super) async fn summarize_turns_with_budget(
         summary_input_bytes(prompt_cap, reservation, ratio, &system),
     )
     .map_err(|e| unusable(&e.message))?;
+    let on_billed = || usage.lock().unwrap().summary = Some(Default::default());
     let reply = match budget {
         Some(b) => b
             .send_summary(
@@ -1948,14 +1951,12 @@ pub(super) async fn summarize_turns_with_budget(
                     max_tokens: reservation,
                     temperature: 0.0,
                 },
-                &[],
-                true,
-                false,
+                &on_billed,
             )
             .await
             .and_then(|v| crate::llm::openai_chat::parse_chat_response(&v, model)),
         None => {
-            chat.chat_summary(
+            chat.chat_summary_with_usage(
                 &system,
                 &[ChatMessage {
                     role: "user".into(),
@@ -1964,10 +1965,16 @@ pub(super) async fn summarize_turns_with_budget(
                 Some(model),
                 reservation,
                 0.0,
+                Some(&on_billed),
             )
             .await
         }
     }
+    .inspect_err(|e| {
+        if e.details.get("usage_reported").is_some() || e.code == "WEB_REVISION_USAGE" {
+            usage.lock().unwrap().summary = Some(crate::llm::spend::UsageTokens::from_failure(&e.details));
+        }
+    })
     .map_err(|e| {
         if cut_off(&e) {
             unusable(&e.message).with_details(e.details)
@@ -1975,6 +1982,13 @@ pub(super) async fn summarize_turns_with_budget(
             e
         }
     })?;
+    // Capture provider counts before an unusable summary can fall back to
+    // sending the original history. Session estimates never enter the ledger.
+    usage.lock().unwrap().summary = Some(crate::llm::spend::UsageTokens {
+        input_tokens: reply.reported_prompt_tokens,
+        output_tokens: reply.reported_completion_tokens,
+        ..Default::default()
+    });
     let mut sources: Vec<&str> = middle.iter().map(|m| m.text.as_str()).collect();
     sources.extend(pinned.first_user);
     sources.push(pinned.goal);
@@ -2039,6 +2053,7 @@ mod tests {
         let chat = ChatClient::new(&format!("http://{address}/local/v1"), "local", 3.0, "", None).unwrap(); // DevSkim: ignore DS137138 because the synthetic server is loopback only.
         let credits = super::super::chat_web::revision_budget::Budget::new(64, 64);
         let turns = [msg("user", "Retain the earlier source.")];
+        let usage = Default::default();
         let summarize = || {
             summarize_turns_with_budget(
                 &chat,
@@ -2053,13 +2068,17 @@ mod tests {
                 4.0,
                 32768,
                 Some(&credits),
+                &usage,
             )
         };
         let summary = summarize().await.unwrap();
         assert!(summary.text.contains("earlier source"));
         assert_eq!(summary.completion_tokens, 32);
+        let row = usage.lock().unwrap().take_pending().unwrap();
+        assert_eq!((row.input_tokens, row.output_tokens), (Some(20), Some(32)));
         assert_eq!(credits.remaining(), 32);
         assert_eq!(summarize().await.unwrap_err().code, "WEB_REVISION_RESERVE");
+        assert!(usage.lock().unwrap().take_pending().is_none());
         assert_eq!(credits.remaining(), 32);
         server.abort();
     }

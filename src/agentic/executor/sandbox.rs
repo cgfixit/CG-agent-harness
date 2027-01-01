@@ -40,10 +40,9 @@ pub trait HardSandbox {
     fn name(&self) -> &'static str;
 }
 
-/// `truncate_output` for stdout, where test runners print failures last: half
-/// the budget from each end. Stderr keeps its head only, because
-/// `cargo_preparation_failure` would misread a tail that starts mid-diagnostic.
-fn truncate_stdout(text: &str) -> String {
+/// Half the budget from each end: test runners and Cargo print the failure
+/// that matters last, and the planner is fed the end of each stream.
+pub fn truncate_output(text: &str) -> String {
     if text.chars().count() <= MAX_OUTPUT_CHARS {
         return text.to_string();
     }
@@ -51,16 +50,6 @@ fn truncate_stdout(text: &str) -> String {
         "{}\n... [output truncated at {MAX_OUTPUT_CHARS} chars] ...\n{}",
         crate::common::clip_chars(text, MAX_OUTPUT_CHARS / 2),
         crate::common::tail_chars(text, MAX_OUTPUT_CHARS / 2)
-    )
-}
-
-pub fn truncate_output(text: &str) -> String {
-    if text.chars().count() <= MAX_OUTPUT_CHARS {
-        return text.to_string();
-    }
-    format!(
-        "{}\n... [output truncated at {MAX_OUTPUT_CHARS} chars]",
-        crate::common::clip_chars(text, MAX_OUTPUT_CHARS)
     )
 }
 
@@ -76,8 +65,9 @@ fn run_argv(argv: &[String], cwd: &Path, env: &BTreeMap<String, String>, timeout
     }) {
         Ok(out) => SandboxOutcome {
             exit_code: out.status.unwrap_or(-1),
-            stdout: truncate_stdout(&out.stdout),
-            stderr: truncate_output(&out.stderr),
+            stdout: truncate_output(&out.stdout),
+            // Keep the bounded capture intact until Cargo diagnostics have been classified.
+            stderr: out.stderr,
             timed_out: false,
         },
         Err(process::ProcessError::Timeout { .. }) => SandboxOutcome {

@@ -96,16 +96,24 @@ async fn api_keys_panel_writes_dotenv_and_never_returns_values() {
     assert!(audit.contains("harness_api_keys_updated"));
     assert!(!audit.contains("second-value"));
     // Rejections: unknown key, control char, empty, batch atomicity.
+    let saves = audit.matches("harness_api_keys_updated").count();
+    // A key pasted into the name field by mistake.
+    let swapped = "k".repeat(64);
     for (keys, needle) in [
         (json!({"AWS_SECRET": "x".repeat(20)}), "not a settable"),
         (json!({"GROK_API_KEY": "line\nbreak"}), "control character"),
         (json!({"GROK_API_KEY": "   "}), "empty"),
+        (json!({swapped.as_str(): "SERPAPI_API_KEY"}), "not a settable"),
     ] {
         let (status, body) = s.post_json("/api/keys", json!({"keys": keys})).await;
         assert_eq!(status, 400, "{body}");
         assert_eq!(code(&body), "ENV_KEY_REJECTED");
         assert!(message(&body).contains(needle), "{body}");
     }
+    // A refused save changed nothing, so the trail records no update and never the name it refused.
+    let audit = s.audit_log();
+    assert_eq!(audit.matches("harness_api_keys_updated").count(), saves, "{audit}");
+    assert!(!audit.contains(&swapped));
     let (status, _) = s
         .post_json(
             "/api/keys",
