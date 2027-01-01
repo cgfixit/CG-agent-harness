@@ -1,0 +1,106 @@
+# Local model notes: 48 GB M5 Pro, 32k context
+
+Checked December 31, 2026 against v0.1.142, Ollama's docs and the model pages.
+Operator guidance only. If this disagrees with assets/config.default.yaml, the
+config wins. An existing home keeps its older settings.
+
+## Short version
+
+- Use qwen3.8:27b-mlx-cg at 32,768 for chat, research and planning.
+- 32k is the window the shipped budgets are sized for. It is a setting, not the
+  memory limit of this Mac.
+- Don't switch to a 7B or 8B Qwen for more context. Ollama lists them at 32k-40k.
+- If replies get cut off, check the loaded window before changing models.
+
+## Three things called "memory"
+
+1. Harness memory: files under ~/.CGagentHarness. Private (0600), not encrypted.
+   Summarizing a long chat shortens the next prompt. It does not free RAM.
+2. KV cache: the model's working memory inside Ollama. Grows with the window.
+   For this 27B at 32k, about 2 GB by calculation, on top of 19 GB of weights.
+   Only 16 of its 64 layers keep a growing cache, so it is smaller than usual.
+3. Mac memory pressure: weights + cache + macOS + Chrome + everything else.
+   Too much and replies stall, time out, or report the model server unreachable.
+   Check Activity Monitor. On a VMware guest the cause is ballooning or swap.
+
+## Set and check the window
+
+The harness never sends num_ctx. The window comes from Ollama:
+
+- The -cg tag pins 32768 in its Modelfile, which overrides the environment.
+- For other tags, set OLLAMA_CONTEXT_LENGTH=32768 before `ollama serve`. For
+  Ollama.app: `launchctl setenv OLLAMA_CONTEXT_LENGTH 32768`, then quit and reopen.
+- The variable is OLLAMA_CONTEXT_LENGTH, not OLLAMA_CONTEXT.
+
+To check, send a short chat, then:
+
+    curl http://127.0.0.1:11434/api/ps
+
+context_length should be 32768. /model profile shows the same, plus speed.
+With auto_tune on (shipped), a smaller window shrinks the budgets automatically.
+
+## Which model
+
+| Model             | Size    | Listed context | Use                           |
+|-------------------|---------|----------------|-------------------------------|
+| qwen3.8:27b-mlx   | 19 GB   | 256k           | Default, run at 32k           |
+| gpt-oss:20b       | 14 GB   | 128k           | Long-context option, untested |
+| qwen2.5-coder:14b | 9 GB    | 32k            | No context gain               |
+| qwen3:8b          | 5.2 GB  | 40k            | Smaller, little context gain  |
+| qwen2.5:7b        | 4.7 GB  | 32k            | Smaller, no context gain      |
+
+/model use changes chat and browser tasks only. The coding planner has its own
+setting, agentic.deepagent_github.model. Keep both on the same tag.
+
+## When a reply is cut off
+
+Only finish_reason "stop" counts as a finished reply. "length" means it hit a
+token limit, and the partial text is not saved.
+
+- Ordinary chat: the turn fails. Ask for less, or in parts.
+- Server-run /loop: the turn is retried after a pause. Five failures in a row
+  end the run.
+- Web evidence digest: the digest is dropped, the passages are kept, and the
+  turn continues.
+
+Fix in this order:
+
+1. Confirm the loaded window is 32768.
+2. Start a new session or ask for a shorter answer.
+3. Lower web.evidence_tokens if web turns are the problem.
+4. Only then raise models.local_llm.max_tokens (4096). It takes the same tokens
+   from the prompt.
+
+## Shipped settings that matter
+
+| Setting                                     | Value              |
+|---------------------------------------------|--------------------|
+| models.local_llm.max_tokens                 | 4096               |
+| models.local_llm.reasoning_effort           | none (leave it)    |
+| models.local_llm.warmup.keep_alive_sec      | 300 (1-3600)       |
+| chat.compact_prompt_tokens                  | 24000              |
+| chat.compact_keep_messages                  | 10                 |
+| web.total_tokens                            | 28000              |
+| web.evidence_tokens                         | 6000               |
+| web.model_tokens                            | 2048 (the maximum) |
+| api.harness_loop_rate_limit                 | 34 per 500 seconds |
+| agentic.deepagent_github.retrieval.enabled  | true               |
+
+web.total_tokens accepts up to 128000, but is held at 32000 until auto_tune
+measures a larger window. At 32k, leave it at 28000.
+
+Raise keep_alive_sec toward 1800-3600 if the model keeps unloading between uses.
+
+## Ollama settings (not harness keys)
+
+- OLLAMA_NUM_PARALLEL=1: set it explicitly. MLX on a Mac otherwise picks its own
+  number, and each parallel request needs more memory.
+- OLLAMA_FLASH_ATTENTION: leave unset. Ollama turns it on when supported.
+- OLLAMA_KV_CACHE_TYPE=q8_0: not needed at 32k. Saves about 1 GB at best, may
+  cost quality, and I have not confirmed it applies to MLX models.
+
+## Don't
+
+- Don't add num_ctx to harness requests or its model list.
+- Don't assume an -mlx tag proves which backend is running.
+- Don't accept a null or "eos" finish reason as a completed reply.
