@@ -541,6 +541,60 @@ fn sandbox_runs_checks_kills_on_timeout_and_scrubs_env() {
     }
 }
 
+/// The planner is fed the end of a failed check's stderr, so a long one must
+/// keep its last error; a check that ends the run must still be audited.
+#[cfg(unix)]
+#[test]
+fn long_check_stderr_keeps_its_last_error_and_an_aborting_check_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_with(dir.path(), &[]);
+    let audit_path = dir.path().join("audit.jsonl");
+    let audit = Audit::new(audit_path.clone(), &cfg);
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let sh = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+    let noisy = Check::new(
+        "noisy",
+        sh(
+            "i=0; while [ $i -lt 2000 ]; do echo 'warning: unused' 1>&2; i=$((i+1)); done; \
+            echo 'error: the last failure' 1>&2; exit 1",
+        ),
+    )
+    .unwrap();
+    let report = run_verification(&work, &[noisy], &audit, Some(&ArgvListSandbox), None, false).unwrap();
+    let stderr = &report.results[0].stderr;
+    assert!(stderr.contains("[output truncated at"), "{stderr}");
+    assert!(
+        stderr.trim_end().ends_with("error: the last failure"),
+        "{}",
+        &stderr[stderr.len() - 200..]
+    );
+
+    // Output past the capture ceiling ends verification as a setup error.
+    let flood = Check::new("flood", sh("head -c 5000000 /dev/zero | tr '\\0' x")).unwrap();
+    let error = run_verification(&work, &[flood], &audit, Some(&ArgvListSandbox), None, false).unwrap_err();
+    assert!(
+        error.message.contains("verification capture failed for 'flood'"),
+        "{}",
+        error.message
+    );
+    let logged = std::fs::read_to_string(&audit_path).unwrap();
+    let entry = logged
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|e| e["event"] == "agentic_executor_check_result" && e["check"] == "flood")
+        .unwrap_or_else(|| panic!("the aborting check left no audit line: {logged}"));
+    assert_eq!(entry["ok"], false);
+    assert_eq!(entry["exit_code"], -3);
+}
+
+#[test]
+fn a_zero_check_timeout_is_refused_naming_the_field() {
+    let error = Check::with_timeout("t", vec!["true".into()], 0).unwrap_err();
+    assert!(error.message.contains("timeout_sec"), "{}", error.message);
+    assert!(Check::with_timeout("t", vec!["true".into()], 1).is_ok());
+}
+
 // ---------------------------------------------------------------- manifest
 
 #[test]

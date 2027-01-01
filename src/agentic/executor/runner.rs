@@ -63,6 +63,11 @@ impl Check {
         if argv.is_empty() {
             return Err(HarnessError::agentic(format!("Check '{name}': argv must be non-empty")));
         }
+        if timeout_sec == 0 {
+            return Err(HarnessError::agentic(format!(
+                "Check '{name}': timeout_sec must be a positive integer"
+            )));
+        }
         Ok(Self {
             name: name.to_string(),
             argv,
@@ -395,6 +400,12 @@ pub fn run_verification(
         };
         let outcome: SandboxOutcome =
             backend.run_prepared(&argv, worktree, &env, check.timeout_sec, home.path(), reads);
+        let ok = outcome.exit_code == 0 && !outcome.timed_out;
+        // Before the refusals below, so the check that ends a run is recorded too.
+        audit.log(json!({
+            "event": "agentic_executor_check_result", "check": check.name, "exit_code": outcome.exit_code,
+            "ok": ok, "timed_out": outcome.timed_out, "sandbox": backend.name(),
+        }));
         if outcome.exit_code == -3 {
             return Err(HarnessError::config(format!(
                 "verification capture failed for '{}': {}; inspect the check before retrying",
@@ -407,11 +418,6 @@ pub fn run_verification(
         if outcome.exit_code != 0 && check.cargo_subcommand().is_some() && cargo_preparation_failure(&outcome.stderr) {
             return Err(super::prepared::missing("check could not use locked sources, toolchain, or permitted output paths; review preparation and sandbox-compatible test paths"));
         }
-        let ok = outcome.exit_code == 0 && !outcome.timed_out;
-        audit.log(json!({
-            "event": "agentic_executor_check_result", "check": check.name, "exit_code": outcome.exit_code,
-            "ok": ok, "timed_out": outcome.timed_out, "sandbox": backend.name(),
-        }));
         results.push(CheckResult {
             name: check.name.clone(),
             exit_code: outcome.exit_code,
@@ -492,6 +498,11 @@ fn cargo_preparation_failure(stderr: &str) -> bool {
         // crate still aborts above via "no matching package", because it needs
         // operator-approved `--online` preparation (see the stale-lock test).
     ];
+    // Only whole diagnostics: the head, and the tail from its first block boundary.
+    let stderr = match stderr.split_once(super::sandbox::TRUNCATED) {
+        None => stderr.to_string(),
+        Some((head, tail)) => format!("{head}\n\n{}", tail.split_once("\n\n").map_or("", |(_, rest)| rest)),
+    };
     let lines: Vec<&str> = stderr.lines().collect();
     let mut own = String::new();
     let mut i = 0;
@@ -658,6 +669,37 @@ process didn't exit successfully: `/w/target/debug/build/checksum-tool-1a2b3c4d5
         ] {
             assert!(cargo_preparation_failure(stderr), "{stderr}");
         }
+    }
+
+    #[test]
+    fn truncated_stderr_is_read_as_whole_diagnostics_from_both_ends() {
+        use super::super::sandbox::truncate_output;
+        // A preparation error past the cut still aborts.
+        let late = format!(
+            "{}\nerror: could not execute process `rustc -vV` (never executed)\n\nCaused by:\n  Permission denied (os error 13)\n",
+            "warning: unused\n".repeat(2_000)
+        );
+        assert!(cargo_preparation_failure(&truncate_output(&late)));
+        // The tail starts mid-block: that fragment is not read as cargo's own text.
+        let cut = format!(
+            "{}error: failed to run custom build command for `x v0.1.0 (/w)`\n\nCaused by:\n{}\nerror: test failed, to rerun pass `--lib`\n",
+            "w\n".repeat(10_000),
+            "  permission denied in the script's own stderr\n".repeat(250)
+        );
+        assert!(
+            !cargo_preparation_failure(&cut),
+            "whole, the block is the script's text"
+        );
+        let shown = truncate_output(&cut);
+        assert!(
+            !shown.contains("custom build command"),
+            "the fixture must cut off the block's header"
+        );
+        assert!(
+            shown.contains("permission denied"),
+            "the fixture must cut inside the quoted block"
+        );
+        assert!(!cargo_preparation_failure(&shown));
     }
 
     #[test]
