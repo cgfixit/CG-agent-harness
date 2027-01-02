@@ -380,15 +380,17 @@ async fn pdf_text_reaches_preview_and_local_chat_through_the_worker() {
 /// own stderr line is what makes that abort `PDF_LIMIT`, the one abort a
 /// Firecrawl fallback may act on; an abort without it is `PDF_WORKER_FAILED`
 /// and stays local (the unit tests in `pdf_text` and `web_firecrawl`).
+/// `run_worker`, not `extract`: a slow macOS runner could spend extract's 5 s
+/// `FILE_DEADLINE` before the ceiling trips, and that is `PDF_TIMEOUT`.
 #[cfg(unix)]
 #[test]
 fn a_heap_ceiling_abort_in_the_real_worker_is_a_document_limit() {
-    use cgagentharness::common::pdf_text::{extract, set_test_worker_exe};
+    use cgagentharness::common::pdf_text::{run_worker, set_test_worker_exe};
     set_test_worker_exe(env!("CARGO_BIN_EXE_cgagentharness").into());
     let mut pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n3 0 obj\n[".to_vec();
     pdf.extend(b"0 ".repeat(7_000_000));
     pdf.extend(b"]\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    let failure = extract(&pdf, std::time::Instant::now() + std::time::Duration::from_secs(30)).unwrap_err();
+    let failure = run_worker(&pdf, std::time::Instant::now() + std::time::Duration::from_secs(30)).unwrap_err();
     assert_eq!(failure.code, "PDF_LIMIT", "{failure}");
 }
 

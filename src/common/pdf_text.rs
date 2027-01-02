@@ -136,6 +136,14 @@ pub fn set_test_worker_exe(path: std::path::PathBuf) {
     let _ = TEST_WORKER_EXE.set(path);
 }
 
+/// Test hook: one worker run under the caller's deadline, without the cache,
+/// the slots or [`extract`]'s cut to [`FILE_DEADLINE`], so a test of how the
+/// child ends does not race that cut on a slow runner.
+#[cfg(any(test, feature = "test-support"))]
+pub fn run_worker(data: &[u8], deadline: Instant) -> Result<String> {
+    run_isolated(data, deadline)
+}
+
 /// This binary's path, resolved once. Linux reports a replaced executable as
 /// `<path> (deleted)`, which cannot be spawned, so a lookup per read would
 /// refuse every PDF after an in-place upgrade until the server restarts.
