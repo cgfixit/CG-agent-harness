@@ -1220,6 +1220,12 @@ pub(crate) async fn chat_inner(
         })
         .await?
     };
+    // Any refusal from here on would leave that new session empty.
+    let mut unanswered = UnansweredSession {
+        state: state.clone(),
+        owner: owner.clone(),
+        created: new_session.then(|| session.clone()),
+    };
     // Validate the same snapshot used below for system context, not a separate load.
     if expected_loop_goal.is_some_and(|goal| goal != session.goal) {
         return Err(loop_error(
@@ -2481,6 +2487,9 @@ pub(crate) async fn chat_inner(
     Ok(Json(response))
         } => result,
     };
+    if result.is_ok() {
+        unanswered.created = None;
+    }
     // A failed turn may have paid only for its summary. Consume the pending
     // row once, before awaiting the write, so a disconnect cannot repeat it.
     if result.is_err() {
@@ -2576,6 +2585,29 @@ fn failed_local_spend<'a>(
 /// Only usage not already consumed by success/failure accounting is recorded.
 /// A drop cannot await, so it writes the row itself: nothing would wait for a
 /// queued one, and an exit could lose it.
+/// A new chat's session, removed again unless its turn answers: the console
+/// keeps a refused draft and sends the retry as another new chat.
+struct UnansweredSession {
+    state: Arc<AppState>,
+    owner: String,
+    created: Option<crate::server::sessions::Session>,
+}
+
+impl Drop for UnansweredSession {
+    fn drop(&mut self) {
+        let Some(created) = self.created.take() else {
+            return;
+        };
+        let (state, owner) = (self.state.clone(), std::mem::take(&mut self.owner));
+        // Off the async worker. A failed removal leaves the empty session, as before.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || {
+                let _ = state.store.for_owner(&owner).discard_unchanged(&created);
+            });
+        }
+    }
+}
+
 struct PendingLocalSpend<'a> {
     state: &'a AppState,
     usage: &'a std::sync::Mutex<crate::server::chat_web::UsageSnapshot>,
