@@ -1954,7 +1954,16 @@ pub(super) async fn summarize_turns_with_budget(
                 &on_billed,
             )
             .await
-            .and_then(|v| crate::llm::openai_chat::parse_chat_response(&v, model)),
+            .and_then(|v| {
+                // A refused leak was still billed: keep what the server reported.
+                crate::llm::openai_chat::parse_chat_response(&v, model).map_err(|failure| {
+                    if failure.details["think_leak"] == true {
+                        crate::llm::openai_chat::with_leak_usage(failure, &v)
+                    } else {
+                        failure
+                    }
+                })
+            }),
         None => {
             chat.chat_summary_with_usage(
                 &system,
@@ -2080,6 +2089,45 @@ mod tests {
         assert_eq!(summarize().await.unwrap_err().code, "WEB_REVISION_RESERVE");
         assert!(usage.lock().unwrap().take_pending().is_none());
         assert_eq!(credits.remaining(), 32);
+        server.abort();
+    }
+
+    /// A summary refused as leaked thinking was still billed: its failed row
+    /// keeps the counts the server reported, as the revision digest's does.
+    #[tokio::test]
+    async fn a_leaked_thinking_summary_under_revision_credits_keeps_its_reported_usage() {
+        use axum::{routing::post, Json, Router};
+        use serde_json::{json, Value};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route("/local/v1/chat/completions", post(|Json(_): Json<Value>| async move {
+            Json(json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Thinking process: I should summarize the sources."}}], "usage":{"prompt_tokens":20,"completion_tokens":32}}))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let chat = ChatClient::new(&format!("http://{address}/local/v1"), "local", 3.0, "", None).unwrap(); // DevSkim: ignore DS137138 because the synthetic server is loopback only.
+        let credits = super::super::chat_web::revision_budget::Budget::new(64, 64);
+        let turns = [msg("user", "Retain the earlier source.")];
+        let usage = Default::default();
+        let failure = summarize_turns_with_budget(
+            &chat,
+            "local",
+            PinnedContext {
+                goal: "Compare the sources",
+                first_user: None,
+            },
+            &turns,
+            128,
+            128,
+            4.0,
+            32768,
+            Some(&credits),
+            &usage,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.details["think_leak"], true, "{failure:?}");
+        let row = usage.lock().unwrap().take_pending().unwrap();
+        assert_eq!((row.input_tokens, row.output_tokens), (Some(20), Some(32)));
         server.abort();
     }
 
