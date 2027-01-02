@@ -753,6 +753,31 @@ impl OwnedSessionStore<'_> {
         Ok(session)
     }
 
+    /// The session directory, opened without following a symlink.
+    #[cfg(unix)]
+    fn session_dir(&self) -> std::io::Result<cap_std::fs::Dir> {
+        use std::os::unix::fs::OpenOptionsExt;
+        Ok(cap_std::fs::Dir::from_std_file(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&self.dir)?,
+        ))
+    }
+
+    /// Remove a session that nothing changed since `created` wrote it: a new
+    /// chat that never answered. A saved exchange, rename or goal keeps it.
+    pub fn discard_unchanged(&self, created: &Session) -> Result<bool> {
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.get(&created.session_id).ok().as_ref() != Some(created) {
+            return Ok(false);
+        }
+        self.session_dir()
+            .and_then(|dir| dir.remove_file(format!("{}.json", created.session_id)))
+            .map_err(|_| session_error("could not remove the unanswered session", &created.session_id))?;
+        Ok(true)
+    }
+
     /// Serialize deletion with every writer. Late replies re-read the missing
     /// session and fail instead of restoring its history. Never recurse or follow
     /// a leaf symlink; remove only session files and our interrupted atomic writes.
@@ -763,15 +788,7 @@ impl OwnedSessionStore<'_> {
                 return Err(std::io::Error::other("session directory is not a directory"));
             }
             #[cfg(unix)]
-            let dir = {
-                use std::os::unix::fs::OpenOptionsExt;
-                cap_std::fs::Dir::from_std_file(
-                    std::fs::OpenOptions::new()
-                        .read(true)
-                        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                        .open(&self.dir)?,
-                )
-            };
+            let dir = self.session_dir()?;
             let mut count = 0;
             for entry in dir.entries()? {
                 let name = entry?.file_name();
@@ -1126,6 +1143,23 @@ mod id_tests {
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn only_an_untouched_session_is_discarded() {
+        let home = tempfile::tempdir().unwrap();
+        let root = SessionStore::new(&home.path().join("sessions")).unwrap();
+        let store = root.for_owner("local");
+        let untouched = store.create("m", "").unwrap();
+        assert!(store.discard_unchanged(&untouched).unwrap());
+        assert!(store.get(&untouched.session_id).is_err());
+        assert!(!store.discard_unchanged(&untouched).unwrap(), "already gone");
+        let renamed = store.create("m", "").unwrap();
+        store.rename(&renamed.session_id, Some("kept"), None).unwrap();
+        assert!(!store.discard_unchanged(&renamed).unwrap());
+        assert!(store.get(&renamed.session_id).is_ok());
+        // Another owner's view never removes it.
+        assert!(!root.for_owner("other").discard_unchanged(&renamed).unwrap());
+    }
 
     #[test]
     fn clearing_never_follows_links_or_recurses_into_unrelated_data() {

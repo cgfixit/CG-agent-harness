@@ -2079,3 +2079,59 @@ async fn chat_caches_a_failed_loaded_window_read() {
     assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 1);
     task.abort();
 }
+
+async fn listed_sessions(s: &TestServer) -> usize {
+    let (status, listed) = s.get_json("/api/sessions").await;
+    assert_eq!(status, 200, "{listed}");
+    listed["sessions"].as_array().unwrap().len()
+}
+
+/// The unanswered session is removed on the blocking pool after the refusal
+/// returns, so wait a bounded time for the listing to show it gone.
+async fn sessions_once_settled(s: &TestServer, want: usize) -> usize {
+    for _ in 0..100 {
+        let listed = listed_sessions(s).await;
+        if listed == want {
+            return listed;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    listed_sessions(s).await
+}
+
+/// A chat without a session id creates its session before the turn can still be
+/// refused, and the console keeps the draft and sends the retry as another new
+/// chat. So a refusal after that point must leave no empty session behind:
+/// neither one inside the turn (prompt too large) nor one before the model is
+/// claimed (a memory suggestion that does not let go in time).
+#[tokio::test]
+async fn a_refused_new_chat_leaves_no_empty_session() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default()
+            .with("models.local_llm.provider", "lmstudio")
+            .with("models.local_llm.max_tokens", "12952"),
+    )
+    .await;
+    s.seed_default_soul();
+    let (status, body) = s.post_json("/api/chat", json!({"message": "x".repeat(400)})).await;
+    assert_eq!((status, code(&body).as_str()), (422, "CHAT_PROMPT_TOO_LARGE"), "{body}");
+    assert_eq!(sessions_once_settled(&s, 0).await, 0, "prompt too large");
+
+    let model = start_mock_model().await;
+    let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
+    let gate = s
+        .state
+        .generation_gate
+        .claim(cgagentharness::server::structured_memory_suggest::GATE_OWNER)
+        .unwrap();
+    let (status, body) = s.post_json("/api/chat", json!({"message": "hello"})).await;
+    assert_eq!((status, code(&body).as_str()), (409, "CHAT_BUSY"), "{body}");
+    assert_eq!(sessions_once_settled(&s, 0).await, 0, "a suggestion that did not yield");
+    drop(gate);
+    // The cleanup keeps what a turn saved: a new chat that answers stays listed.
+    let (status, body) = s.post_json("/api/chat", json!({"message": "hello"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(listed_sessions(&s).await, 1);
+}
