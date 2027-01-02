@@ -3,7 +3,7 @@
 ## Routing design
 
 Loops inherit [goal web mode](CONSOLE.md#71-sessions-and-bounded-chat-continuation);
-notes withhold search until outside sources are asked for; sources supply
+excerpted notes withhold search until outside sources are requested; sources supply
 publication dates. Standalone [research](SECURE_RESEARCH.md#fetch-discovery-and-research)
 is separate.
 

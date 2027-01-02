@@ -216,7 +216,10 @@ fn block_match_form(url: &Url) -> Url {
                 .then(|| std::str::from_utf8(&bytes[i + 1..i + 3]).ok())
                 .flatten()
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~'));
+                // An escaped dot reaches only a query: paths refuse it.
+                .filter(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~') || (!merge_slashes && *b == b'.')
+                });
             if let Some(b) = decoded {
                 out.push(b as char);
                 i += 3;
@@ -676,13 +679,19 @@ impl Policy {
         if self.blocks(target) {
             return false;
         }
-        (group.is_none() && self.granted.contains(target.as_str())) || self.rules_permit(target, group)
+        (group.is_none() && self.grants(target)) || self.rules_permit(target, group)
+    }
+
+    /// A grant outlives no emptied allowlist: a recheck after a wait reloads
+    /// the policy without asking `refuses_all` again.
+    fn grants(&self, target: &Url) -> bool {
+        !self.refuses_all() && self.granted.contains(target.as_str())
     }
 
     /// Mark a listed URL only when this read needed its grant. Check the
     /// same snapshot that admitted the read, including its blocked rules.
     pub(super) fn read_by_search_grant(&self, target: &Url) -> bool {
-        self.granted.contains(target.as_str()) && !self.blocks(target) && !self.rules_permit(target, None)
+        self.grants(target) && !self.blocks(target) && !self.rules_permit(target, None)
     }
 
     fn rules_permit(&self, target: &Url, group: Option<&str>) -> bool {
@@ -1323,6 +1332,41 @@ mod tests {
             ..Policy::empty()
         };
         assert!(empty.refuses_all());
+    }
+
+    #[test]
+    fn a_grant_permits_nothing_once_the_allowlist_is_empty() {
+        let listed = "https://news.example.net/story";
+        let target = canonical_url(listed).unwrap();
+        let mut policy = Policy {
+            rules: vec![Rule::new("https://docs.example.org/*", "docs", &[]).unwrap()],
+            granted: std::sync::Arc::new([listed.to_string()].into()),
+            ..Policy::empty()
+        };
+        assert!(policy.permits(&target, None) && policy.read_by_search_grant(&target));
+        policy.rules.clear();
+        assert!(!policy.permits(&target, None));
+        assert!(!policy.read_by_search_grant(&target));
+        assert_eq!(policy.authorize(listed, None).unwrap_err().code, "WEB_HOST_DENIED");
+    }
+
+    #[test]
+    fn an_escaped_dot_in_a_query_stays_blocked() {
+        let mut policy = Policy::empty();
+        policy.mode = Mode::Denylist;
+        policy
+            .blocked
+            .push(Policy::block_rule("https://docs.example.org/export?file=report.csv").unwrap());
+        for url in [
+            "https://docs.example.org/export?file=report%2Ecsv",
+            "https://docs.example.org/export?file=report%2ecsv",
+        ] {
+            assert_eq!(policy.authorize(url, None).unwrap_err().code, "WEB_BLOCKED", "{url}");
+            assert!(policy.blocks_request(url), "{url}");
+        }
+        assert!(policy
+            .authorize("https://docs.example.org/export?file=report%2Etxt", None)
+            .is_ok());
     }
 
     #[test]

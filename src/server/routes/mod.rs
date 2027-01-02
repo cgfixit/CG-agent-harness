@@ -160,16 +160,8 @@ pub const REGISTERED_PATHS: [&str; 125] = [
 ];
 
 /// Stream a worker's JSON events as SSE. Dropping the response (client gone)
-/// aborts the worker task.
-fn sse_from_channel(
-    receiver: tokio::sync::mpsc::Receiver<serde_json::Value>,
-    task: tokio::task::JoinHandle<()>,
-) -> axum::response::Response {
-    map_sse_from_channel(receiver, task, Some)
-}
-
-/// Apply delivery policy as events leave the bounded channel, including
-/// events that waited behind a slow client.
+/// aborts the worker task. `map` applies delivery policy as events leave the
+/// bounded channel, including events that waited behind a slow client.
 fn map_sse_from_channel(
     receiver: tokio::sync::mpsc::Receiver<serde_json::Value>,
     task: tokio::task::JoinHandle<()>,

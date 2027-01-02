@@ -141,6 +141,55 @@ mod tests {
     }
 
     #[test]
+    fn notes_an_attachment_leaves_no_room_for_are_stated_not_dropped() {
+        use crate::server::attachments::IncomingFile;
+        use crate::server::notes_corpus::{NotesCorpus, NotesLimits};
+        let dir = tempfile::tempdir().unwrap();
+        let attachments = AttachmentStore::open(&dir.path().join("blobs")).unwrap();
+        let limits = NotesLimits {
+            enabled: true,
+            max_files_per_owner: 8,
+            max_file_bytes: 65_536,
+            max_pdf_bytes: 65_536,
+            max_home_bytes: 1_048_576,
+            max_files_per_request: 8,
+            max_concurrent_ingests: 2,
+        };
+        let notes = NotesCorpus::open(&dir.path().join("notes"), limits).unwrap();
+        let file = |name: &str, body: String| IncomingFile {
+            filename: name.into(),
+            data: body.into_bytes(),
+        };
+        notes.store("alice", &[file("cedar.md", "cedar: 5".into())]).unwrap();
+        let assemble = |body: String| {
+            let ids: Vec<String> = attachments
+                .store("alice", &[file("big.md", body)])
+                .unwrap()
+                .into_iter()
+                .map(|b| b.id)
+                .collect();
+            assemble_local_untrusted(
+                RetrievalSurface::LocalChat,
+                &attachments,
+                &notes,
+                "alice",
+                &ids,
+                Some("cedar"),
+            )
+            .unwrap()
+        };
+        let roomy = assemble("word ".repeat(20));
+        assert!(roomy.contains("cedar: 5"), "{roomy}");
+        let full = assemble("word ".repeat(1_200));
+        assert!(!full.contains("cedar: 5"));
+        assert!(
+            full.contains("### notes omitted (count=1, source=notes_corpus, omitted=true)"),
+            "{full}"
+        );
+        assert!(!crate::server::attachments::holds_read_note(&full));
+    }
+
+    #[test]
     fn prompt_ids_keep_live_pins_then_request_deduped_and_capped() {
         let pinned: Vec<String> = (0..10).map(|i| format!("pin-{i}")).collect();
         let request = vec!["pin-1".into(), "new-a".into(), "new-b".into(), "new-c".into()];

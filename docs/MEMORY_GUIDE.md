@@ -6,7 +6,7 @@
 |---|---|
 | Session history | Account-owned; the selected session adds bounded recent messages. |
 | Pinned notes | Shared-home `memory/notes.json`, included when `/memory on`. |
-| Uploaded notes | Markdown, text or PDF (**Memory → Manage uploaded notes**). Uploads recheck ownership. Local excerpts exclude over-limit notes. |
+| Uploaded notes | Markdown, text or PDF (**Memory → Manage uploaded notes**). Uploads recheck ownership. Local excerpts exclude over-limit notes and count other omissions. |
 | Persona | Shared-home `soul.md`, controlled by `/soul on\|off`. |
 | Structured memory | Account-owned facts, proposals and episodes; only eligible facts enter prompts. |
 
@@ -16,8 +16,8 @@ Recalled text is untrusted background ([contract](STRUCTURED_MEMORY.md),
 ## Pinned notes
 
 Administrators manage pins: `/memory add <note>` saves literal text;
-`/memory on|off` includes or excludes (keeping) notes later; `/memory forget <id>` removes one, `/memory clear` all. The store
-holds 20 notes of up to 500 characters and shares the
+`/memory on|off` includes or excludes (keeping) notes; `/memory forget <id>` removes one, `/memory clear` all. The store
+holds 20 notes of up to 500 characters, sharing the
 [prompt budget](STRUCTURED_MEMORY.md#prompt-budget) with structured facts.
 `/memory` (administrators) and `/prompt` show inclusion.
 
@@ -56,7 +56,7 @@ Saving a proposal may create or change a fact.
 
 - `/memory facts` lists facts. **Use in this session** pins an ID and revision.
 - `/memory search <query>` lists candidates. `/memory retrieve <query>` requests matches once.
-- Automatic retrieval matches local message terms. Both paths recheck
+- Automatic retrieval matches message terms. Both paths recheck
   ownership, activity and revision.
 - Chat, `/loop` and `/prompt` report whole facts included and reasons for omissions.
   Preview cannot predict future queries.

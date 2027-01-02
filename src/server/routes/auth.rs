@@ -245,6 +245,26 @@ pub(super) fn context_owner(user: Option<Extension<UserSummary>>) -> String {
     user.map(|u| u.user_id.clone()).unwrap_or_else(|| "local".into())
 }
 
+/// Whether this request's sign-in still holds `capability`, for long work to
+/// ask after every wait. Keeps only the cookie's digest, and reads committed
+/// state without a SQLite touch. A home without accounts always does.
+pub(super) fn sign_in_permits(
+    state: &AppState,
+    user: Option<Extension<UserSummary>>,
+    headers: &axum::http::HeaderMap,
+    capability: authz::Capability,
+) -> Arc<dyn Fn() -> bool + Send + Sync> {
+    let auth = state.auth.clone();
+    let owner = context_owner(user);
+    let key = session_cookie(headers).map(|t| crate::common::authn::hash_token(&t));
+    Arc::new(move || {
+        auth.as_ref().is_none_or(|mgr| {
+            key.as_ref()
+                .is_some_and(|key| mgr.session_permits(key, &owner, capability))
+        })
+    })
+}
+
 /// Whether this caller's web turns may read the exact URLs their own searches
 /// list (`web.search.result_reads`). Only an administrator, who could add the
 /// same URL to the policy anyway, so a listing grants nothing the account

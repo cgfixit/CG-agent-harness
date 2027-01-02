@@ -330,7 +330,7 @@ Audit lines name its origin only; a turn that ends mid-wait logs `abandoned`. `w
 Chat exposes only two read-only model tools while web is enabled: configured-provider
 search and permitted URL fetch. The dispatcher bounds calls, tokens, time and
 arguments and rechecks current account/URL permissions before reads and evidence
-delivery. A turn that already holds a notes-corpus read (`source=notes_corpus`) does not offer or run `web_search` or its `search_web`/`websearch` aliases unless that user message asks for outside, web, or internet sources. `web.chat_tool_calls` (default 30, range 1–30) remains the tool-round ceiling. Every hop writes up to the chat token ceiling at the configured temperature, since the model may answer on a hop that offers tools instead of calling one. When a hop that offers no tools returns no text after web activity, the harness asks once more in that turn with a note that no tools remain: no tool is offered, no call is spent, the usage is counted and the note is never stored. If that is empty too, the harness writes a reply listing what the web calls did and, when something had succeeded, marks the turn `WEB_FINAL_EMPTY`, which a `/loop` counts toward `loop.max_failures`. It cannot mutate policy, credentials, accounts or repositories, including
+delivery. A turn that already holds a notes-corpus read (a `source=notes_corpus` note section, not an omission line) does not offer or run `web_search` or its `search_web`/`websearch` aliases unless that user message asks for outside, web, or internet sources. `web.chat_tool_calls` (default 30, range 1–30) remains the tool-round ceiling. Every hop writes up to the chat token ceiling at the configured temperature, since the model may answer on a hop that offers tools instead of calling one. When a hop that offers no tools returns no text after web activity, the harness asks once more in that turn with a note that no tools remain: no tool is offered, no call is spent, the usage is counted and the note is never stored. If that is empty too, the harness writes a reply listing what the web calls did and, when something had succeeded, marks the turn `WEB_FINAL_EMPTY`, which a `/loop` counts toward `loop.max_failures`. It cannot mutate policy, credentials, accounts or repositories, including
 local `/loop` turns. Search-provider snippets are listings, not fetched
 linked pages; each content fetch still requires its own URL permission.
 Restart-only `web.search.result_reads.enabled` (ships true; operator decision,
@@ -575,7 +575,7 @@ against hostile filesystem races or later remote changes is claimed
 
 ## Secrets never reach a response or a log line
 
-Audit records are redacted recursively (emails, IPs, secret shapes, startup-loaded key values);
+Audit records are redacted recursively (emails, IPs, checked financial numbers, secret shapes, startup-loaded key values);
 model error bodies are never echoed; `AppConfig`/MCP Debug output omits raw
 secrets and local-backend Debug/Serialize omit API keys. `/api/keys` returns presence and a masked
 tail only; the tool broker logs an argv digest, never argv; validation errors
@@ -874,7 +874,8 @@ best-effort, not containment ([limits and tests](docs/PROCESS_LIFECYCLE.md)).
 CSRF-guarded (admin). `POST /api/ollama/pull` streams NDJSON (SSE on
 `Accept: text/event-stream`) to a derived loopback origin. The pull is
 single-flighted, abortable (`POST /api/ollama/pull/cancel` or disconnect), and
-never sends `num_ctx`. It takes only `name` or `ns/name`; Ollama dials `host` in
+never sends `num_ctx`. Once its sign-in loses `manage_models` it stops at the next
+progress line and withholds progress and result (401 `AUTH_REQUIRED`). It takes only `name` or `ns/name`; Ollama dials `host` in
 `host/ns/name`. Startup warmup and the `models.local_llm.auto_tune` speed sample
 (one raw generate) are `flag_is_true`, send no `num_ctx` and never fail `serve`.
 Provider errors are not echoed.

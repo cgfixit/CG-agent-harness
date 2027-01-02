@@ -17,8 +17,8 @@ use crate::common::injection::Scanner;
 use crate::common::pdf_text;
 use crate::common::sha256_bytes_hex;
 use crate::server::attachments::{
-    atomic_write_in_jail, neutralize_sentinels, open_jail, owner_rel, unlink_all, whole_file_fence, IncomingFile,
-    VerifiedAttachment,
+    atomic_write_in_jail, neutralize_sentinels, omitted_section, open_jail, owner_rel, unlink_all, whole_file_fence,
+    wrap_fence, IncomingFile, VerifiedAttachment, FENCE_CLOSE,
 };
 use crate::server::passage_index::SourceKind;
 
@@ -322,16 +322,28 @@ impl NotesCorpus {
     /// or other owners' prompts. A note deleted meanwhile, or over a limit
     /// lowered since its upload, is left out.
     pub fn verified_texts(&self, owner: &str) -> Result<Vec<VerifiedAttachment>> {
+        Ok(self
+            .verified_texts_until(owner, std::time::Instant::now() + PDF_EXTRACTION_BUDGET)?
+            .0)
+    }
+
+    /// [`Self::verified_texts`], plus how many PDF notes were not read by
+    /// `deadline` (or found every extraction worker busy until then).
+    fn verified_texts_until(
+        &self,
+        owner: &str,
+        deadline: std::time::Instant,
+    ) -> Result<(Vec<VerifiedAttachment>, usize)> {
         let snapshot = {
             let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
             self.verified_bytes_locked(owner)?
         };
         if snapshot.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
         let scanner = Scanner::core();
-        let deadline = std::time::Instant::now() + PDF_EXTRACTION_BUDGET;
         let mut out = Vec::with_capacity(snapshot.len());
+        let mut unread = 0;
         for (blob, bytes) in snapshot {
             let pdf = blob.magic_mime == pdf_text::MIME;
             let text = match classify_note(&bytes, &self.limits, pdf, deadline) {
@@ -339,6 +351,11 @@ impl NotesCorpus {
                 // Stored under a higher limit than today's: this note stays out
                 // of the prompt, and the owner's other notes and chat go on.
                 Err(e) if e.code == "NOTES_TOO_LARGE" => continue,
+                // Load, not the note: a later turn reads it, this one says so.
+                Err(e) if e.code == "PDF_TIMEOUT" || e.code == "PDF_BUSY" => {
+                    unread += 1;
+                    continue;
+                }
                 Err(e) => return Err(e),
             };
             drop(bytes);
@@ -369,7 +386,7 @@ impl NotesCorpus {
                 .iter()
                 .any(|n| n.owner == item.blob.owner && n.id == item.blob.id && n.sha256 == item.blob.sha256)
         });
-        Ok(out)
+        Ok((out, unread))
     }
 
     fn verified_bytes_locked(&self, owner: &str) -> Result<Vec<(NoteBlob, Vec<u8>)>> {
@@ -391,26 +408,42 @@ impl NotesCorpus {
         Ok(out)
     }
 
+    /// `budget` is what the turn's attachments left. Notes it cannot hold, or
+    /// whose PDF text was not ready in time, are stated in the fence, never
+    /// dropped silently.
     pub fn fence_for_query(&self, owner: &str, query: &str, budget: usize) -> Result<String> {
-        if budget == 0 || !self.limits.enabled {
+        self.fence_for_query_until(owner, query, budget, std::time::Instant::now() + PDF_EXTRACTION_BUDGET)
+    }
+
+    fn fence_for_query_until(
+        &self,
+        owner: &str,
+        query: &str,
+        budget: usize,
+        deadline: std::time::Instant,
+    ) -> Result<String> {
+        if !self.limits.enabled {
             return Ok(String::new());
         }
-        let verified = self.verified_texts(owner)?;
-        if verified.is_empty() {
-            return Ok(String::new());
+        if budget == 0 {
+            // Counted from the index: no note is read or parsed for a line.
+            let count = self.list_for_owner(owner)?.len();
+            let omitted: Vec<String> = omitted_section(count, SourceKind::NotesCorpus).into_iter().collect();
+            return Ok(wrap_fence(&omitted, SourceKind::NotesCorpus));
         }
-        if query.trim().is_empty() {
-            return Ok(whole_file_fence(&verified, budget, SourceKind::NotesCorpus));
-        }
-        match super::attachment_index::passage_fence(&verified, query, budget, SourceKind::NotesCorpus) {
-            Ok(Some(fence)) => Ok(fence),
-            Ok(None) => Ok(super::attachment_index::spread_fence(
-                &verified,
-                budget,
-                SourceKind::NotesCorpus,
-            )),
-            Err(_) => Ok(whole_file_fence(&verified, budget, SourceKind::NotesCorpus)),
-        }
+        let (verified, unread) = self.verified_texts_until(owner, deadline)?;
+        let fence = if verified.is_empty() {
+            String::new()
+        } else if query.trim().is_empty() {
+            whole_file_fence(&verified, budget, SourceKind::NotesCorpus)
+        } else {
+            match super::attachment_index::passage_fence(&verified, query, budget, SourceKind::NotesCorpus) {
+                Ok(Some(fence)) => fence,
+                Ok(None) => super::attachment_index::spread_fence(&verified, budget, SourceKind::NotesCorpus),
+                Err(_) => whole_file_fence(&verified, budget, SourceKind::NotesCorpus),
+            }
+        };
+        Ok(with_unread(fence, unread))
     }
 
     fn load_manifest(&self) -> Result<Manifest> {
@@ -428,6 +461,23 @@ impl NotesCorpus {
         let payload = serde_json::to_vec_pretty(manifest)
             .map_err(|e| HarnessError::new("IO_ERROR", format!("cannot serialize notes index: {e}")))?;
         write_in_jail(&self.jail, Path::new(INDEX_NAME), &payload)
+    }
+}
+
+/// Adds one line for PDF notes not read this turn to the notes fence, inside
+/// it when there is one. Note text cannot hold `FENCE_CLOSE` (sentinels are
+/// neutralized), so the last one is the fence's own.
+fn with_unread(fence: String, unread: usize) -> String {
+    if unread == 0 {
+        return fence;
+    }
+    let notes = if unread == 1 { "note was" } else { "notes were" };
+    let section = format!(
+        "### notes unread (count={unread}, source=notes_corpus, omitted=true)\n\n[omitted: {unread} PDF {notes} not read in time; do not describe the notes as fully read]"
+    );
+    match fence.rfind(FENCE_CLOSE) {
+        Some(at) => format!("{}\n{section}\n{}", &fence[..at], &fence[at..]),
+        None => wrap_fence(&[section], SourceKind::NotesCorpus),
     }
 }
 
@@ -568,6 +618,60 @@ mod tests {
             filename: name.into(),
             data: body.as_bytes().to_vec(),
         }
+    }
+
+    #[test]
+    fn a_pdf_note_not_read_in_time_is_stated_and_the_turn_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NotesCorpus::open(dir.path(), limits()).unwrap();
+        let pdf = |text: &str| IncomingFile {
+            filename: "slow.pdf".into(),
+            data: crate::common::pdf_text::fixture_pdf(&[&[text]], false),
+        };
+        // Unique text, so no other test puts these digests back in the cache.
+        let alice = store
+            .store(
+                "alice",
+                &[pdf("UNREAD_PDF_NOTE_ALICE_7F3A"), file("fast.md", "FAST_NOTE_TEXT")],
+            )
+            .unwrap();
+        let bob = store.store("bob", &[pdf("UNREAD_PDF_NOTE_BOB_7F3A")]).unwrap();
+        crate::common::pdf_text::forget(&[alice[0].sha256.clone(), bob[0].sha256.clone()]);
+        let spent = std::time::Instant::now();
+        let fence = store.fence_for_query_until("alice", "", 4000, spent).unwrap();
+        assert!(fence.contains("FAST_NOTE_TEXT"), "{fence}");
+        assert!(!fence.contains("UNREAD_PDF_NOTE_ALICE"));
+        let unread = "### notes unread (count=1, source=notes_corpus, omitted=true)";
+        let inside = fence.find(unread).expect("unread line");
+        assert!(inside < fence.rfind(FENCE_CLOSE).unwrap(), "{fence}");
+        let only = store.fence_for_query_until("bob", "", 4000, spent).unwrap();
+        assert!(
+            only.contains(unread) && only.contains("## Operator notes corpus (read-only)"),
+            "{only}"
+        );
+        assert!(!crate::server::attachments::holds_read_note(&only));
+        // With time to extract, the same note is read.
+        let later = store.fence_for_query("bob", "", 4000).unwrap();
+        assert!(
+            later.contains("UNREAD_PDF_NOTE_BOB_7F3A") && !later.contains("notes unread"),
+            "{later}"
+        );
+    }
+
+    #[test]
+    fn notes_past_a_spent_budget_are_counted_without_being_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NotesCorpus::open(dir.path(), limits()).unwrap();
+        store
+            .store("alice", &[file("a.md", "ALPHA"), file("b.md", "BETA")])
+            .unwrap();
+        let fence = store.fence_for_query("alice", "ALPHA", 0).unwrap();
+        assert!(
+            fence.contains("### notes omitted (count=2, source=notes_corpus, omitted=true)"),
+            "{fence}"
+        );
+        assert!(!fence.contains("ALPHA"));
+        assert!(store.fence_for_query("bob", "ALPHA", 0).unwrap().is_empty());
     }
 
     #[test]

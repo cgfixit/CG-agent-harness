@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 use tantivy::collector::TopDocs;
-use tantivy::query::QueryParser;
+use tantivy::query::{AllQuery, Query, QueryParser, QueryParserError};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, TantivyDocument, Term, TextFieldIndexing, TextOptions, Value as _, STORED,
 };
@@ -48,9 +48,7 @@ pub fn search_sessions(store: &OwnedSessionStore<'_>, query: &str) -> Result<Vec
     if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
         return Ok(Vec::new());
     }
-    let Some(expression) = super::retrieval_ranking::tantivy_expression(query) else {
-        return Ok(Vec::new());
-    };
+    let expression = super::retrieval_ranking::tantivy_expression(query);
     let lower_query = query.to_lowercase();
     let overlap = lower_query.chars().count() - 1;
 
@@ -67,7 +65,7 @@ pub fn search_sessions(store: &OwnedSessionStore<'_>, query: &str) -> Result<Vec
     let query_started = std::time::Instant::now();
     let hits = run_query(
         guard.as_ref().expect("index"),
-        &expression,
+        expression.as_deref(),
         query,
         &lower_query,
         overlap,
@@ -436,7 +434,7 @@ fn chunk_session(session: &Session, bytes_before: usize) -> (usize, Vec<StoredCh
 
 fn run_query(
     index: &OwnerIndex,
-    expression: &str,
+    expression: Option<&str>,
     query: &str,
     lower_query: &str,
     overlap: usize,
@@ -446,9 +444,14 @@ fn run_query(
     }
     let searcher = index.reader.searcher();
     let parser = QueryParser::for_index(&index.index, vec![index.fields.title, index.fields.body]);
-    let parsed = parser
-        .parse_query(expression)
-        .map_err(|_| failed("query cannot be indexed"))?;
+    // Symbols and words of 40 bytes or more leave the index no term (Tantivy
+    // reports the latter as `AllButQueryForbidden`), so the literal check
+    // below reads every chunk of the bounded index.
+    let parsed: Box<dyn Query> = match expression.map(|e| parser.parse_query(e)) {
+        Some(Ok(parsed)) => parsed,
+        None | Some(Err(QueryParserError::AllButQueryForbidden)) => Box::new(AllQuery),
+        Some(Err(_)) => return Err(failed("query cannot be indexed")),
+    };
     // A short query can match only in the chunk tail. Those documents are
     // discarded below, and they outscore the chunk that owns the same text.
     // Cap hits after that discard, not before it.
@@ -612,6 +615,25 @@ mod tests {
             assert_eq!(hits[0].session_id, session.session_id);
             assert_eq!(hits[0].role, "user");
             assert!(hits[0].snippet.contains("needle"), "{hits:?}");
+        }
+    }
+
+    #[test]
+    fn search_finds_a_literal_the_index_has_no_terms_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path()).unwrap();
+        let owned = store.for_owner("user_search_literal");
+        let session = owned.create("test", "fixture").unwrap();
+        let commit = &crate::common::sha256_hex("deployed")[..40];
+        let absent = &crate::common::sha256_hex("absent")[..40];
+        say(&owned, &session.session_id, &format!("deploy {commit} => done 🙂"));
+        for query in [commit, "=>", "🙂"] {
+            let hits = search_sessions(&owned, query).unwrap();
+            assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+            assert!(hits[0].snippet.contains(query), "{hits:?}");
+        }
+        for query in ["<=", absent] {
+            assert!(search_sessions(&owned, query).unwrap().is_empty(), "{query}");
         }
     }
 

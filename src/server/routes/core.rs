@@ -971,19 +971,10 @@ pub async fn chat(
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|part| part.trim() == "text/event-stream"));
-    // Keep only a digest for the lifetime of the turn. A single logout or
-    // idle expiry does not change the account-wide revocation counter.
-    let live: DeliveryCheck = {
-        let auth = state.auth.clone();
-        let owner = super::auth::context_owner(user.clone());
-        let key = super::auth::session_cookie(&headers).map(|t| crate::common::authn::hash_token(&t));
-        Arc::new(move || {
-            auth.as_ref().is_none_or(|mgr| {
-                key.as_ref()
-                    .is_some_and(|key| mgr.session_permits(key, &owner, crate::common::authz::Capability::Chat))
-            })
-        })
-    };
+    // Per sign-in: a single logout or idle expiry does not change the
+    // account-wide revocation counter.
+    let live: DeliveryCheck =
+        super::auth::sign_in_permits(&state, user.clone(), &headers, crate::common::authz::Capability::Chat);
     if !streaming {
         return chat_inner(state, peer, user, req, None, ChatTurn::Http(live))
             .await
@@ -2375,9 +2366,11 @@ pub(crate) async fn chat_inner(
     if let Some(spend) = cloud_spend {
         spend.landed().await;
     }
-    let (updated, owner_live, historical_source_note) = written.map_err(|e| ApiError::from_err(StatusCode::BAD_GATEWAY, &e))?;
     // Account for the reply even on a late refusal. The outer error path
     // adds summary tokens separately. The writer audited its own refusal.
+    let (updated, owner_live, historical_source_note) = written.map_err(|e| {
+        ApiError::from_err(StatusCode::BAD_GATEWAY, &e.detail("known_completion_tokens", reply.completion_tokens))
+    })?;
     let check_delivery = || {
         if owner_live && authorized() {
             return Ok(());

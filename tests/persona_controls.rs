@@ -54,6 +54,43 @@ async fn chat_and_preview_report_effective_suggestion_gates() {
 }
 
 #[tokio::test]
+async fn a_proposal_at_the_persona_size_limit_can_be_reviewed_and_decided() {
+    let model = start_mock_model().await;
+    let s = spawn_server(
+        &model.base_url(),
+        ServerOptions::default().with("personality.soul_max_chars", "65536"),
+    )
+    .await;
+    let (_, doc) = s.get_json("/api/soul/document").await;
+    // 256 KiB of text, and text whose JSON escaping is six bytes a character.
+    for (content, apply) in [("\u{1}".repeat(65536), false), ("🙂".repeat(65536), true)] {
+        let (status, proposal) = s
+            .post_json(
+                "/api/soul/proposals",
+                json!({"content":content, "base_revision":doc["revision"], "reason":"Review"}),
+            )
+            .await;
+        assert_eq!(status, 200, "{}", proposal["detail"]);
+        let id = proposal["id"].as_str().unwrap();
+        let path = format!("/api/soul/proposals/{id}");
+        let (_, listed) = s.get_json("/api/soul/document").await;
+        assert_eq!(listed["pending_proposals"], json!([id]));
+        let (status, reviewed) = s.get_json(&path).await;
+        assert_eq!(status, 200, "{}", reviewed["detail"]);
+        assert!(reviewed["content"] == content.as_str());
+        let (status, decided) = s
+            .post_json(
+                &path,
+                json!({"revision":proposal["revision"],"reason":"Reviewed","confirm":true,"apply":apply}),
+            )
+            .await;
+        assert_eq!(status, 200, "{}", decided["detail"]);
+        assert_eq!(decided["status"], if apply { "applied" } else { "rejected" });
+        assert_eq!(s.get_json(&path).await.1["status"], decided["status"]);
+    }
+}
+
+#[tokio::test]
 async fn failed_persona_apply_retains_intent_and_recovery_failures_block_later_writes() {
     let model = start_mock_model().await;
     let s = spawn_server(&model.base_url(), ServerOptions::default()).await;
