@@ -1303,8 +1303,8 @@ async fn fts_search_is_candidates_only_and_owner_isolated() {
         .await
         .1;
     assert_eq!(operators["count"], 1);
-    // All terms must match: more words than it can match are refused, not dropped.
-    let (status, long) = s
+    // All terms must match, past the words chat retrieval may search.
+    let (status, many) = s
         .get_json(&format!(
             "/api/structured-memory/search?q=metric%20{}",
             "abcdefghijklmnop"
@@ -1314,9 +1314,20 @@ async fn fts_search_is_candidates_only_and_owner_isolated() {
                 .join("%20")
         ))
         .await;
+    assert_eq!(status, 200, "{many}");
+    assert_eq!(many["count"], 0, "{many}");
+    let bound = s
+        .state
+        .structured_memory
+        .as_ref()
+        .unwrap()
+        .limits()
+        .max_search_query_chars;
+    let (status, long) = s
+        .get_json(&format!("/api/structured-memory/search?q={}", "a".repeat(bound + 1)))
+        .await;
     assert_eq!(status, 400, "{long}");
     assert_eq!(code(&long), "STRUCTURED_MEMORY_SEARCH", "{long}");
-    assert!(long.to_string().contains("more words"), "{long}");
     let (status, filtered) = s
         .get_json("/api/structured-memory/search?q=metric&category=style")
         .await;

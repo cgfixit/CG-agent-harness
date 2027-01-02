@@ -365,7 +365,7 @@ Ownership: Operations use the signed-in account ID (`local` without accounts); a
 
 Proposal contract: Propose creates pending state; apply, reject, direct add and deactivate need confirmation and a reason; decisions also take `revision` and boolean `apply`. Apply checks owner, proposal revision and…
 Explicit recall: Pick a fact's `id` and `expected_revision` for a session, one chat or a preview; assembly rechecks owner, active state and revision. Local chat fences facts before the new message, outside stored…
-FTS retrieval: A contentless, Porter-stemmed FTS5 index tracks active facts; bounded, quoted tokens keep input out of MATCH syntax. Explicit searches match all terms whole, refusing over `max_retrieval_tokens`…
+FTS retrieval: A contentless, Porter-stemmed FTS5 index tracks active facts; bounded, quoted tokens keep input out of MATCH syntax. Explicit searches match all terms whole, refusing over `max_search_query_chars`;…
 Consolidation: Manual runs take chosen episodes; auto runs need an eligible, nonblank human summary and idle model. Extraction uses only local episode evidence (no tools, web or recalled facts), yielding pending…
 Threat model (at rest): Private permissions and no-follow checks protect the plaintext database. Owner-scoped export is escaped, bounded HTML. Audit omits content and reasons.
 
@@ -659,10 +659,10 @@ Diagnostics: `netconnect diag`, `/net diag` and guarded `GET /api/netconnect/dia
 
 ## config: sections and keys (values omitted) (part 15)
 
-- structured_memory.max_search_query_chars: clamped to 1–256; a longer typed query is refused, not trimmed
+- structured_memory.max_search_query_chars: clamped to 1–256; a longer typed query is refused, not trimmed; /search requires every word in it
   - structured_memory.max_search_results: clamped to 1–64
   - structured_memory.max_retrieval_results: clamped to 1–16; hits that overflow the memory prompt body are omitted
-  - structured_memory.max_retrieval_tokens: clamped to 1–32 search words, not model tokens
+  - structured_memory.max_retrieval_tokens: clamped to 1–128 search words per chat message, not model tokens; more words find more facts, loosely…
   - structured_memory.max_retrieval_token_chars: clamped to 1–64
   - structured_memory.max_search_time_ms: clamped to 10–5000; a slower search is discarded, not interrupted
   - structured_memory.pinned_prompt_chars: clamped to 1–4800
