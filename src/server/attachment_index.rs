@@ -95,7 +95,8 @@ pub(crate) fn passage_fence(
                 }
                 body.push_str(&p.text);
             }
-            sections.push(blob_section(item, &body, remaining, source));
+            let from_file = passages.iter().map(|p| p.text.chars().count()).sum();
+            sections.push(blob_section(item, &body, remaining, source, Some(from_file)));
             let shown = crate::common::clip_chars(&body, remaining).chars().count();
             remaining = remaining.saturating_sub(shown);
         }
@@ -108,7 +109,7 @@ pub(crate) fn passage_fence(
             omitted += 1;
             continue;
         }
-        sections.push(blob_section(item, item.text.as_str(), remaining, source));
+        sections.push(blob_section(item, item.text.as_str(), remaining, source, None));
         let shown = crate::common::clip_chars(&item.text, remaining).chars().count();
         remaining = remaining.saturating_sub(shown);
     }
@@ -135,7 +136,7 @@ pub(crate) fn spread_fence(verified: &[VerifiedAttachment], budget: usize, sourc
         }
         let share = (remaining / (verified.len() - i)).max(SPREAD_SLICE_CHARS.min(remaining));
         let body = spread_text(&item.text, share);
-        sections.push(blob_section(item, &body, share, source));
+        sections.push(blob_section(item, &body, share, source, None));
         let shown = crate::common::clip_chars(&body, share).chars().count();
         remaining = remaining.saturating_sub(shown);
     }
@@ -216,6 +217,35 @@ mod tests {
         let blobs = store.store(owner, &incoming).unwrap();
         let ids = blobs.into_iter().map(|b| b.id).collect();
         (dir, store, ids)
+    }
+
+    #[test]
+    fn an_excerpt_that_leaves_a_tail_out_says_so() {
+        let mut shapes = 0;
+        for pad in 180..240 {
+            for tail in ["end.", "ok", "fin.\nz"] {
+                let first = format!("# Guide\nneedle alpha {}\n", "alpha ".repeat(pad));
+                let second = format!("needle beta {}\n", "beta ".repeat(pad + 40));
+                let text = format!("{first}{second}{tail}");
+                let chunks = crate::server::passage_index::chunk_text(&text);
+                if chunks.len() != 3 || chunks[2].3.contains("needle") {
+                    continue;
+                }
+                let (_dir, store, ids) = store_with("local", &[("a.md", &text)]);
+                let fence = fence_for_query(&store, "local", &ids, "needle").unwrap();
+                if fence.contains(chunks[2].3.trim()) {
+                    continue;
+                }
+                shapes += 1;
+                assert!(
+                    fence.contains("truncated=true"),
+                    "pad {pad} tail {tail:?}: an excerpt without the last {} characters must say it is partial",
+                    chunks[2].3.chars().count()
+                );
+                assert!(!fence.contains("[truncated: 0 of"), "pad {pad} tail {tail:?}: {fence}");
+            }
+        }
+        assert!(shapes > 0, "no fixture left the tail chunk out");
     }
 
     #[test]
