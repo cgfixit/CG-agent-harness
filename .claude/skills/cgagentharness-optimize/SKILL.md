@@ -135,7 +135,8 @@ fix reverted, and a console or route change is driven through a real server, in
 Chromium when the page changes.
 
 Run single tests with the provider keys and
-`CGAGENTHARNESS_AGENTIC_WRITE_DISABLE` blanked; full suites are CI's, so leave
+`CGAGENTHARNESS_AGENTIC_WRITE_DISABLE` unset (`env -u`), not empty: an empty
+value still counts as set and fails key tests; full suites are CI's, so leave
 that PR row unchecked and name the skip and head SHA under Risks. `desktop/` is a
 separate crate that a Linux host cannot compile: say the compile is
 `desktop-check.yml`'s. Workflow edits: `scripts/lint-workflows.sh`. Performance
