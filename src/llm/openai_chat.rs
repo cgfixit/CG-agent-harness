@@ -284,7 +284,10 @@ fn merge_usage(mut kept: Value, first: &Value) -> Value {
         kept["usage"]["completion_tokens"] = json!(base.saturating_add(extra));
     }
     if let Some(prompt) = first["usage"]["prompt_tokens"].as_u64() {
-        if kept.get("usage").is_some() {
+        if kept
+            .get("usage")
+            .is_some_and(|usage| usage.is_object() || usage.is_null())
+        {
             kept["usage"]["prompt_tokens"] = json!(prompt);
         }
     }
@@ -1443,6 +1446,20 @@ mod tests {
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         server.abort();
         server_both.abort();
+    }
+
+    #[test]
+    fn a_retry_whose_usage_is_not_an_object_reports_no_usage() {
+        let first = json!({"usage":{"prompt_tokens":10,"completion_tokens":2}});
+        let reply =
+            |usage: Value| json!({"choices":[{"finish_reason":"stop","message":{"content":"Five."}}],"usage":usage});
+        for usage in [json!("n/a"), json!(7), json!([]), json!(true)] {
+            let parsed = parse_chat_response(&merge_usage(reply(usage), &first), "m").unwrap();
+            assert_eq!(parsed.body_text, "Five.");
+            assert!(!parsed.usage_reported);
+        }
+        let parsed = parse_chat_response(&merge_usage(reply(Value::Null), &first), "m").unwrap();
+        assert_eq!(parsed.prompt_tokens, 10);
     }
 
     #[test]

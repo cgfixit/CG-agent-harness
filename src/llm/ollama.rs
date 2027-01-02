@@ -506,17 +506,20 @@ pub async fn pull_model(
         let Some(chunk) = chunk else {
             break;
         };
-        if chunk.len() > limits.max_bytes.saturating_sub(bytes.len()) {
-            return Err(static_err("pull stream exceeded the configured byte bound"));
-        }
-        bytes.extend_from_slice(&chunk);
-        while let Some(idx) = bytes.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = bytes.drain(..=idx).collect();
-            if let Some(event) = sanitize_pull_line(&line) {
-                if event.get("status").and_then(Value::as_str) == Some("success") {
-                    saw_success = true;
+        // The bound is per line: one chunk may carry many short lines.
+        for part in chunk.split_inclusive(|b| *b == b'\n') {
+            if part.len() > limits.max_bytes.saturating_sub(bytes.len()) {
+                return Err(static_err("pull stream exceeded the configured byte bound"));
+            }
+            bytes.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                if let Some(event) = sanitize_pull_line(&bytes) {
+                    if event.get("status").and_then(Value::as_str) == Some("success") {
+                        saw_success = true;
+                    }
+                    on_event(event);
                 }
-                on_event(event);
+                bytes.clear();
             }
         }
     }
@@ -561,6 +564,65 @@ fn sanitize_pull_line(line: &[u8]) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use axum::routing::post;
+    use axum::Router;
+    use futures_util::stream;
+
+    /// Pull from a fixture that sends `chunks` as separate body chunks.
+    async fn pull_chunks(chunks: Vec<String>, max_bytes: usize) -> (Result<()>, usize) {
+        let app = Router::new().route(
+            "/api/pull",
+            post(move || {
+                let chunks = chunks.clone();
+                async move {
+                    let body = stream::unfold(chunks.into_iter(), |mut rest| async move {
+                        let chunk = rest.next()?;
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Some((Ok::<_, std::io::Error>(chunk), rest))
+                    });
+                    Body::from_stream(body)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this unit test serves a loopback Ollama fixture.
+        let native = format!("http://{}", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 because this unit test reaches only its own loopback fixture.
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let limits = PullLimits {
+            timeout: Duration::from_secs(5),
+            max_bytes,
+        };
+        let mut events = 0;
+        let result = pull_model(&native, "tinyllama", limits, "", CancellationToken::new(), |_| {
+            events += 1
+        })
+        .await;
+        server.abort();
+        (result, events)
+    }
+
+    #[tokio::test]
+    async fn the_pull_byte_bound_applies_to_each_line_however_the_body_is_chunked() {
+        let line = |len: usize| format!("{{\"status\":\"{}\"}}\n", "x".repeat(len - 14));
+        let done = "{\"status\":\"success\"}\n".to_string();
+        let body = format!("{}{}{done}", line(1024), line(600));
+        let (whole, events) = pull_chunks(vec![body.clone()], 1024).await;
+        assert!(whole.is_ok(), "{whole:?}");
+        assert_eq!(events, 3);
+        let (split, events) = pull_chunks(vec![body[..500].into(), body[500..].into()], 1024).await;
+        assert!(split.is_ok(), "{split:?}");
+        assert_eq!(events, 3);
+
+        let long = format!("{}{done}", line(1025));
+        for chunks in [
+            vec![long.clone()],
+            vec![long[..500].into(), long[500..].into()],
+            vec![format!("{done}{}", line(1026).trim_end())],
+        ] {
+            let (refused, _) = pull_chunks(chunks, 1024).await;
+            assert_eq!(refused.unwrap_err().code, OLLAMA_ERROR);
+        }
+    }
 
     #[tokio::test]
     async fn a_failed_tag_query_is_none_not_an_empty_install() {

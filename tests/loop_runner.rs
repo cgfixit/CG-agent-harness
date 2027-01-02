@@ -4,6 +4,11 @@
 
 mod common;
 
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use axum::routing::post;
+use axum::Json;
 use common::{code, ok_reply, shipped_u64, spawn_server, start_mock_model, ServerOptions};
 use serde_json::{json, Value};
 
@@ -245,6 +250,42 @@ async fn late_cancellation_counts_toward_detached_loop_budget() {
     assert_eq!(run["stats"]["consecutive_failures"], 1, "{run}");
     assert_eq!(run["state"], "done", "{run}");
     assert_cancelled_spend(&s, &sid, "loop").await;
+    mock.abort();
+}
+
+#[tokio::test]
+async fn a_reply_that_cannot_be_stored_still_counts_toward_the_loop_budget() {
+    let doomed: Arc<OnceLock<PathBuf>> = Arc::default();
+    let target = doomed.clone();
+    let app = common::ollama_router().route(
+        "/v1/chat/completions",
+        post(move || {
+            let _ = std::fs::remove_file(target.get().unwrap());
+            async { Json(ok_reply("completed answer", 100, 220)) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // DevSkim: ignore DS162092 because this fixture must bind only to loopback.
+    let addr = listener.local_addr().unwrap();
+    let mock = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = spawn_server(&format!("http://{addr}/v1"), ServerOptions::default()).await; // DevSkim: ignore DS137138 because this synthetic model uses no credentials and binds only to loopback.
+    assert_eq!(s.post_json("/api/web", json!({"enabled":false})).await.0, 200);
+    let sid = session_with_goal(&s).await;
+    doomed.set(s.home.join("sessions").join(format!("{sid}.json"))).unwrap();
+    let (status, body) = s
+        .post_json(
+            "/api/loop/start",
+            json!({"session_id":sid,"max_turns":3,"max_total_completion_tokens":200,"max_failures":3,"cooldown_ms":0}),
+        )
+        .await;
+    assert_eq!(status, 200, "the loop starts");
+    let run_id = body["run"]["run_id"].as_str().unwrap();
+    let run = wait_for(&s, run_id, "the unstored turn's budget stop", |run| {
+        run["state"] == "done" || run["state"] == "failed"
+    })
+    .await;
+    assert_eq!(run["stats"]["turns_completed"], 0, "{run}");
+    assert_eq!(run["stats"]["total_completion_tokens"], 220, "{run}");
+    assert_eq!(run["state"], "done", "{run}");
     mock.abort();
 }
 

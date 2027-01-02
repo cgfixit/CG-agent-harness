@@ -26,7 +26,7 @@ Contracts: [INVARIANTS.md](../../INVARIANTS.md); process rules:
 - [`home.rs`](home.rs): `~/.CGagentHarness` layout, seeding, `harness.json`, `LOOPBACK_HOSTS`, `validate_port`.
 - [`home_lock.rs`](home_lock.rs): `HomeLock`: advisory single-server ownership of a home.
 - [`identity.rs`](identity.rs): agent committer defaults and `TEMPLATE_BRANCH_PREFIXES`; env override fails closed.
-- [`injection.rs`](injection.rs): `Scanner` over core, OWASP and configured prompt-injection patterns.
+- [`injection.rs`](injection.rs): `Scanner` over core, OWASP and configured prompt-injection patterns; `scan_normalized` also sees through invisible characters and Cyrillic or Greek look-alikes.
 - [`local_tls.rs`](local_tls.rs): exact-certificate rustls trust for the loopback portal; also compiled into `desktop/`.
 - [`mcp.rs`](mcp.rs): MCP JSON-RPC `StdioClient` and stdio spawn; `SECRET_ENV` names never reach children.
 - [`mcp_policy.rs`](mcp_policy.rs): `StdioCapabilities`: operator-owned network, containment, filesystem and resource grants.

@@ -94,8 +94,9 @@ const FINANCIAL_PATTERNS: [(&str, Check); 5] = [
     // Payment card numbers: 13–19 digits, optional single spaces or dashes, Luhn-valid.
     (r"\b(?:\d[ -]?){12,18}\d\b", card_number_valid),
     // IBANs: country code, check digits, 11–30 more characters, mod-97 valid.
+    // ASCII only: `iban_valid` splits the text at byte 4.
     (
-        r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b",
+        r"\b[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b",
         iban_valid,
     ),
     // US ABA routing numbers only beside their label, checksum-valid.
@@ -1274,6 +1275,22 @@ mod tests {
             &AppConfig::from_str("policy: {privacy: {redact_financial: false}}", Path::new("c.yaml")).unwrap(),
         );
         assert_eq!(off.redact("card 4111 1111 1111 1111"), "card 4111 1111 1111 1111");
+    }
+
+    #[test]
+    fn non_ascii_digits_in_an_iban_shape_are_left_alone() {
+        let cfg = AppConfig::from_str(AppConfig::embedded_default(), Path::new("config.yaml")).unwrap();
+        let r = Redactors::from_config(&cfg);
+        for text in [
+            "ref GB\u{0668}\u{0662} WEST 1234 5698 7654 32",
+            "ref GB\u{FF18}2WEST12345698765432",
+        ] {
+            assert_eq!(r.redact(text), text);
+        }
+        assert_eq!(
+            r.redact("GB\u{0668}\u{0662} GB82 WEST 1234 5698 7654 32"),
+            "GB\u{0668}\u{0662} [REDACTED_PII]"
+        );
     }
 
     #[test]
