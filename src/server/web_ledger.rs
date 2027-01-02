@@ -254,7 +254,9 @@ pub fn record_turn(
             let delivered = result["text"].as_str().map_or(0, |t| t.chars().count() as u64);
             source.delivered_chars = delivered;
             source.source_chars = result["source_chars"].as_u64().unwrap_or(delivered);
-            if delivered < source.source_chars {
+            // A read hands over selected passages, not the page: only text cut
+            // from that selection was cut by the budget.
+            if delivered < result["selected_chars"].as_u64().unwrap_or(source.source_chars) {
                 source.truncated += 1;
                 summary.truncated += 1;
             }
