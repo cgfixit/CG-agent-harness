@@ -10,10 +10,9 @@ The private `<home>/setup-code` bootstraps `admin`, to be replaced by a
 12+ character password. Bootstrap sessions allow only identity, password
 change, logout. Administrators manage accounts in **USERS**. Session validation
 binds role and account ID. Reusing a name never transfers sessions.
-Password
-reset, role change, disablement and deletion revoke sessions and stop the
-account's running chat turn and Ollama pull (401 `AUTH_REQUIRED`); a cloud turn rechecks
-account and consent before counting tokens and before generating. The last
+Password reset, role change, disablement and deletion revoke sessions and stop the
+account's chat turn and Ollama pull (401 `AUTH_REQUIRED`); a cloud turn rechecks
+account and consent before counting tokens and generating. The last
 enabled administrator cannot be removed, disabled or demoted.
 
 Roles: `admin`: accounts, credentials, web policy, guarded operations;
@@ -56,13 +55,13 @@ stay hidden until administrator adoption with confirmation and reason
 
 Generated `tls/server.pem` holds a private P-256 key and leaf for
 `localhost`, `127.0.0.1` and `::1`; invalid or expired material fails
-startup. TLS 1.3 only; `tls.enabled: false` explicitly selects HTTP.
+startup. TLS 1.3 only; `tls.enabled: false` selects HTTP.
 WKWebView pins its own leaf; a browser needs **Setup → Export public browser
 certificate** and a check of the shown SHA-256 (CLI: `cgagentharness tls
 certificate`). Run `cgagentharness tls renew` with the server stopped,
 then renew browser trust and CLI login.
 
-HttpOnly, SameSite=Strict cookies lack port isolation. HTTPS adds Secure.
+HttpOnly, SameSite=Strict cookies lack port isolation; two session cookies mean signed out. HTTPS adds Secure.
 Use trusted loopback. Forwarding headers and reverse proxies are unsupported.
 
 ## Terminal access
@@ -96,7 +95,7 @@ be retracted. Matching and canonicalization:
 ## Search, fetch and research
 
 `/web search` lists, `/web fetch <URL>` reads (`--crawl`, console only,
-also follows permitted links), `/web pages` searches permitted pages,
+follows permitted links), `/web pages` searches permitted pages,
 `/web research` synthesizes
 ([commands](CONSOLE.md#78-slash-command-quick-reference)).
 
@@ -115,7 +114,7 @@ recheck before prompt use and grant no lasting URL permission.
 
 ### Chat capture for offline evaluation
 
-Opt-ins for disposable single-account macOS/Linux homes; each ships off,
+Opt-ins for disposable single-account homes; each ships off,
 restart-only.
 
 - `web.capture.enabled` writes successful calls’ fitted strings and
@@ -136,8 +135,8 @@ restart-only.
 
 `web.search.provider` changes need a restart; keys apply next search.
 Google's public search URL must be permitted (seeded
-`https://www.google.com/*`); see
-[provider rules](WEB_DECISION_ROUTER.md#provider-selection). The API
+`https://www.google.com/*`;
+[provider rules](WEB_DECISION_ROUTER.md#provider-selection)). The API
 defaults to permitted pages; `engine: "google"` requests listings.
 
 ### Fetch, discovery and research
