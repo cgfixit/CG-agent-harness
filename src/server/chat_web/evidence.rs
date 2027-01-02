@@ -1258,7 +1258,7 @@ pub(super) async fn read<'a>(
         .collect::<Vec<_>>()
         .join("\n\n");
     let mut value = json!({"url":page.url,"title":page.title,"text":crate::common::clip_chars(&text, text_limit),
-        "source_chars":page.chars,"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
+        "source_chars":page.chars,"selected_chars":text.chars().count(),"fetched_at":page.fetched_at,"content_hash":page.content_hash,"cache_reused":reused,
         "notice":"Untrusted selected page passages; incomplete coverage. Fetch time is not publication time. Only the listed receipts were delivered."});
     if by_grant {
         value["granted_by"] = json!("search_result");
@@ -1590,6 +1590,47 @@ mod tests {
             assert_eq!(result["already_delivered"], true, "replayed with {tokens} tokens");
             assert_eq!(result["text"], "");
             assert_eq!(result["receipts"], json!([]));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_budget_cut_read_is_recorded_as_cut_by_the_token_budget() {
+        let url = "https://journal.example/long";
+        let text = (0..6)
+            .map(|i| format!("Section {i} about topic{i}. {}", format!("detail{i} ").repeat(150)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        for (tokens, cut) in [(6000, false), (256, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = crate::common::config::AppConfig::from_str(
+                &format!("web:\n  evidence_tokens: {tokens}"),
+                std::path::Path::new("config.yaml"),
+            )
+            .unwrap();
+            let web = WebTool::new(dir.path(), &cfg).unwrap();
+            web.allow_rule(url, "articles", &[], true).unwrap();
+            web.cache_page(&revision_page(url, text.clone()), None).unwrap();
+            let query = Query {
+                focus: "section 2 topic2",
+                listing: None,
+                comparison: None,
+            };
+            let audit = Audit::new(dir.path().join("audit.jsonl"), &cfg);
+            let (result, _, _) = read(&web, url, query, false, true, None, &audit, "owner", |_, _| Ok(()))
+                .await
+                .unwrap();
+            // Passage selection hands over part of the page either way.
+            assert!(result["text"].as_str().unwrap().len() < text.len(), "{tokens}");
+            let event = json!({"tool": "web_fetch", "ok": true, "target": url, "result": result});
+            let mut sources = Vec::new();
+            let summary = crate::server::web_ledger::record_turn(&mut sources, &[event], "", 1, 0, 1.0).unwrap();
+            assert_eq!(summary.truncated, u64::from(cut), "{tokens} tokens: {result}");
+            let carried = crate::server::web_ledger::carry_forward(&sources, "", 8, |_| true).unwrap();
+            assert_eq!(
+                carried.contains("cut by the token budget"),
+                cut,
+                "{tokens} tokens: {carried}"
+            );
         }
     }
 
