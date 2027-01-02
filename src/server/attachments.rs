@@ -711,7 +711,7 @@ pub(crate) fn whole_file_fence(verified: &[VerifiedAttachment], budget: usize, s
             omitted += 1;
             continue;
         }
-        sections.push(blob_section(item, item.text.as_str(), remaining, source));
+        sections.push(blob_section(item, item.text.as_str(), remaining, source, None));
         let shown = crate::common::clip_chars(&item.text, remaining).chars().count();
         remaining = remaining.saturating_sub(shown);
     }
@@ -742,11 +742,14 @@ pub(crate) fn holds_read_note(text: &str) -> bool {
 }
 
 /// Callers pass a nonzero `remaining`; files past the budget go to [`omitted_section`].
+/// `from_file` counts the file's own characters in `shown_text` when that text
+/// also carries added headings or separators (an excerpt); `None` means all of it is the file's.
 pub(crate) fn blob_section(
     item: &VerifiedAttachment,
     shown_text: &str,
     remaining: usize,
     source: SourceKind,
+    from_file: Option<usize>,
 ) -> String {
     let blob = &item.blob;
     let label = match source {
@@ -756,7 +759,9 @@ pub(crate) fn blob_section(
     let source = source.as_str();
     let total_chars = item.text.chars().count();
     let body = crate::common::clip_chars(shown_text, remaining);
-    let shown_chars = body.chars().count();
+    let clipped = shown_text.chars().count() - body.chars().count();
+    // What the clip removed may have been file text: count it as not shown.
+    let shown_chars = from_file.map_or(body.chars().count(), |n| n.saturating_sub(clipped));
     let mut header = format!(
         "### {label} {} ({}, sha256={}, bytes={}, source={source}, injection_phrases={}",
         blob.id, blob.magic_mime, blob.sha256, blob.byte_len, item.injection_hits
@@ -782,7 +787,7 @@ pub(crate) fn blob_section(
         ));
         trailer = format!(
             "\n\n[truncated: {} of {total_chars} characters omitted; do not describe this file as fully read]",
-            total_chars - shown_chars
+            total_chars.saturating_sub(shown_chars)
         );
     }
     header.push(')');
