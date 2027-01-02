@@ -823,8 +823,8 @@ fn fts_insert(tx: &rusqlite::Transaction<'_>, rowid: i64, category: &str, conten
 const OWNER_RANKED_FACTS: usize = 256;
 
 /// How much of a chat message auto-retrieval scans for terms. Separate from
-/// `max_search_query_chars`, which bounds typed keyword searches; the MATCH
-/// expression stays bounded by `max_retrieval_tokens` either way.
+/// `max_search_query_chars`, which alone bounds typed keyword searches; here
+/// `max_retrieval_tokens` bounds the MATCH expression.
 const MAX_PROMPT_SCAN_CHARS: usize = 4096;
 
 /// The shared index's columns and tokenizer, for an index of one owner's
@@ -1358,25 +1358,15 @@ impl StructuredMemoryStore {
                 "search query exceeds the configured character bound",
             ));
         }
-        let max_tokens = self.limits.max_retrieval_tokens;
         let matched = if natural_language {
             crate::server::structured_memory_fts::safe_prompt_match(
                 query,
-                max_tokens,
+                self.limits.max_retrieval_tokens,
                 self.limits.max_retrieval_token_chars,
             )
         } else {
-            // Every term must match, so a clipped one would hide the fact that
-            // stores the whole word. The query bound above bounds each term.
-            // A dropped term would widen the match: refuse it instead.
-            let terms = crate::server::structured_memory_fts::tokenize_query(query, max_tokens + 1, max_chars);
-            if terms.len() > max_tokens {
-                return Err(HarnessError::new(
-                    "STRUCTURED_MEMORY_SEARCH",
-                    "search query has more words than the configured bound",
-                ));
-            }
-            crate::server::structured_memory_fts::match_expression(&terms)
+            // Every term is matched; the query bound above bounds their number.
+            crate::server::structured_memory_fts::safe_match(query)
         };
         let Some(expr) = matched else {
             self.record_retrieval_health(&Ok(0), true);
@@ -5007,25 +4997,64 @@ mod tests {
         }
     }
 
+    /// A typed search is bounded by its length alone: every word that fits is
+    /// matched, however few words chat retrieval may search.
     #[test]
-    fn explicit_search_refuses_more_words_than_it_can_match() {
+    fn explicit_search_matches_every_word_its_length_bound_holds() {
         let dir = tempfile::tempdir().unwrap();
-        let store = store(dir.path());
-        let cap = store.limits.max_retrieval_tokens;
-        let words: Vec<String> = (0..=cap).map(|i| format!("w{i}")).collect();
-        store
-            .add_fact("user_alice", &words[..cap].join(" "), "", "add")
-            .unwrap();
-        assert_eq!(
-            store
-                .search_facts_fts("user_alice", &words[..cap].join(" "), 4)
-                .unwrap()
-                .len(),
-            1
-        );
+        let mut store = store(dir.path());
+        let sentence =
+            "nightly backups of the staging database run from our build server then stay offsite very safely";
+        let fact = store.add_fact("user_alice", sentence, "", "add").unwrap();
+        let hits = store.search_facts_fts("user_alice", sentence, 4).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].fact.id, fact.id);
+
+        store.limits.max_retrieval_tokens = 1;
+        let words: Vec<String> = (0..40).map(|i| format!("w{i}")).collect();
+        let all = words.join(" ");
+        store.add_fact("user_alice", &all, "", "add").unwrap();
+        assert_eq!(store.search_facts_fts("user_alice", &all, 4).unwrap().len(), 1);
         // The fact lacks the last word, so an all-terms search must not return it.
-        let err = store.search_facts_fts("user_alice", &words.join(" "), 4).unwrap_err();
+        assert!(store
+            .search_facts_fts("user_alice", &format!("{all} absent"), 4)
+            .unwrap()
+            .is_empty());
+        let over = "a".repeat(store.limits.max_search_query_chars + 1);
+        let err = store.search_facts_fts("user_alice", &over, 4).unwrap_err();
         assert_eq!(err.code, "STRUCTURED_MEMORY_SEARCH");
+
+        // The most distinct words the largest allowed query can hold still run.
+        let ceiling = crate::common::config::NUMERIC_LIMITS
+            .iter()
+            .find(|row| row.key == "structured_memory.max_search_query_chars")
+            .unwrap()
+            .max as usize;
+        store.limits.max_search_query_chars = ceiling;
+        let densest: Vec<String> = ('\u{4e00}'..).take(ceiling.div_ceil(2)).map(String::from).collect();
+        let densest = densest.join(" ");
+        store.add_fact("user_alice", &densest, "", "add").unwrap();
+        assert_eq!(store.search_facts_fts("user_alice", &densest, 4).unwrap().len(), 1);
+    }
+
+    /// The largest `max_retrieval_tokens` reaches a short keyword behind a
+    /// long message's worth of longer words.
+    #[test]
+    fn auto_retrieval_at_its_ceiling_reaches_a_short_keyword_in_a_long_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = AppConfig::from_str(
+            "structured_memory: {enabled: true, retrieval: true, max_retrieval_tokens: 100000}",
+            &dir.path().join("config.yaml"),
+        )
+        .unwrap();
+        let store = StructuredMemoryStore::open(&dir.path().join("structured.sqlite3"), &cfg).unwrap();
+        let fact = store.add_fact("user_alice", "Use vim.", "", "add").unwrap();
+        let longer: Vec<String> = (0..100).map(|i| format!("background{i}")).collect();
+        let hits = store
+            .search_prompt_facts_fts("user_alice", &format!("{} vim", longer.join(" ")), 4)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].fact.id, fact.id);
     }
 
     #[test]
@@ -5489,8 +5518,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = cfg(dir.path());
         assert!(cfg.flag_is_true("structured_memory.auto_retrieval"));
-        assert!(cfg.limit("structured_memory.max_search_query_chars") < 80);
-        let store = StructuredMemoryStore::open(&dir.path().join("structured.sqlite3"), &cfg).unwrap();
+        let mut store = StructuredMemoryStore::open(&dir.path().join("structured.sqlite3"), &cfg).unwrap();
+        store.limits.max_search_query_chars = 64;
         let units = store
             .add_fact(
                 "user_alice",
@@ -5535,7 +5564,7 @@ mod tests {
         assert_eq!(recall("which unit system should the examples use?"), only_units);
         assert_eq!(recall("remind me of my preferences"), only_units);
         let long = "Hey, quick question before we start on the refactor today: which units do I like?";
-        assert!(long.chars().count() > cfg.limit("structured_memory.max_search_query_chars") as usize);
+        assert!(long.chars().count() > store.limits.max_search_query_chars);
         let hits = recall(long);
         assert_eq!(hits, only_units, "lesson {} must not ride on filler words", lesson.id);
         // Pasted hashes are longer than a token may be, so they can never

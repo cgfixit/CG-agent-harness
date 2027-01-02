@@ -100,7 +100,7 @@ excludes memory.
 A contentless, Porter-stemmed FTS5 index tracks active facts; bounded,
 quoted tokens keep input out of MATCH syntax.
 Explicit searches match all terms whole, refusing over
-`max_retrieval_tokens` words; `/search` returns candidates only.
+`max_search_query_chars`; `/search` returns candidates only.
 `retrieve: true` or `/memory retrieve` force-includes rechecked hits
 for one turn. `auto_retrieval` adds top hits unpicked matching a meaningful
 term in the message's first 4,096 characters, skipping filler and words

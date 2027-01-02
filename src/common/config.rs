@@ -202,8 +202,11 @@ pub const NUMERIC_LIMITS: &[Limit<u64>] = &[
     clamp("structured_memory.max_reason_chars", 1000, 1, 1000),
     clamp("structured_memory.max_retrieval_results", 10, 1, 16),
     clamp("structured_memory.max_retrieval_token_chars", 32, 1, 64),
-    clamp("structured_memory.max_retrieval_tokens", 16, 1, 32),
-    clamp("structured_memory.max_search_query_chars", 64, 1, 256),
+    // Ceiling: chat messages only. bm25() scoring grows with the term count
+    // and a search past `max_search_time_ms` is discarded.
+    clamp("structured_memory.max_retrieval_tokens", 16, 1, 128),
+    // The only bound on a typed search's term count.
+    clamp("structured_memory.max_search_query_chars", 256, 1, 256),
     clamp("structured_memory.max_search_results", 32, 1, 64),
     clamp("structured_memory.max_search_time_ms", 250, 10, 5000),
     clamp("structured_memory.max_selected_facts", 8, 1, 32),
