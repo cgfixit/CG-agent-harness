@@ -23,19 +23,15 @@ async fn empty_allowlist_and_invalid_grammar_fail_closed() {
     assert_eq!(status, 409, "{body}");
     assert_eq!(code(&body), "WEB_ALLOWLIST_EMPTY");
 
-    for bad in [
-        "https://*/*",
-        "https://*.com/*",
-        "https://u:p@example.com/",
-        "https://example.com/a/../b",
-        "https://example.com/%2e%2e/b",
+    for (bad, expected) in [
+        ("https://*/*", "WEB_BAD_URL"),
+        ("https://*.com/*", "WEB_SSRF_DENIED"),
+        ("https://u:p@example.com/", "WEB_BAD_URL"),
+        ("https://example.com/a/../b", "WEB_BAD_URL"),
+        ("https://example.com/%2e%2e/b", "WEB_BAD_URL"),
     ] {
         let (status, body) = s.post_json("/api/web/allow", json!({"url": bad})).await;
-        assert_eq!(status, 400, "{bad}: {body}");
-        assert!(
-            matches!(code(&body).as_str(), "WEB_BAD_URL" | "WEB_SSRF_DENIED"),
-            "{bad}: {body}"
-        );
+        assert_eq!((status, code(&body).as_str()), (400, expected), "{bad}: {body}");
     }
 }
 

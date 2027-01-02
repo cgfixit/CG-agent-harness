@@ -6,7 +6,7 @@ description: Assess Harness security contracts against a tree or diff, including
 # Invariant guard
 
 Read affected `INVARIANTS.md` sections. Select refusal checks by integration
-target. For a full audit, blank provider keys and run
+target. For a full audit, blank planner keys and run
 `cargo test --locked --test invariant_guard`.
 
 | Contract | Evidence |

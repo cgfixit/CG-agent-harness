@@ -719,25 +719,21 @@ async fn web_tool_is_allowlist_only_ssrf_safe_and_bounded() {
     assert_eq!(code(&body), "WEB_DISABLED");
     assert_eq!(s.post_json("/api/web", json!({"enabled": true})).await.0, 200);
     // SSRF refusals at allow time.
-    for bad in [
-        "http://127.0.0.1/",
-        "http://localhost/",
-        "http://10.0.0.1/",
-        "http://169.254.169.254/",
-        "http://[::1]/",
-        "http://metadata.google.internal/",
-        "http://printer.local/",
-        "ftp://example.com/",
-        "http://user:pw@example.com/",
-        "http://100.64.0.1/",
+    for (bad, expected) in [
+        ("http://127.0.0.1/", "WEB_SSRF_DENIED"),
+        ("http://localhost/", "WEB_SSRF_DENIED"),
+        ("http://10.0.0.1/", "WEB_SSRF_DENIED"), // DevSkim: ignore DS137138 because the policy must refuse this URL before any request.
+        ("http://169.254.169.254/", "WEB_SSRF_DENIED"), // DevSkim: ignore DS137138 because the policy must refuse this URL before any request.
+        ("http://[::1]/", "WEB_SSRF_DENIED"), // DevSkim: ignore DS137138 because the policy must refuse this URL before any request.
+        ("http://metadata.google.internal/", "WEB_SSRF_DENIED"), // DevSkim: ignore DS137138 because the policy must refuse this URL before any request.
+        ("http://printer.local/", "WEB_SSRF_DENIED"), // DevSkim: ignore DS137138 because the policy must refuse this URL before any request.
+        ("ftp://example.com/", "WEB_BAD_URL"),
+        ("http://user:pw@example.com/", "WEB_BAD_URL"), // DevSkim: ignore DS137138 because the policy must refuse this URL before any request.
+        ("http://100.64.0.1/", "WEB_SSRF_DENIED"), // DevSkim: ignore DS137138 because the policy must refuse this URL before any request.
     ] {
         let (status, body) = s.post_json("/api/web/allow", json!({"url": bad})).await;
-        assert_eq!(status, 400, "{bad}");
-        assert!(
-            matches!(code(&body).as_str(), "WEB_SSRF_DENIED" | "WEB_BAD_URL"),
-            "{bad}: {body}"
-        );
-        if code(&body) == "WEB_BAD_URL" {
+        assert_eq!((status, code(&body).as_str()), (400, expected), "{bad}: {body}");
+        if expected == "WEB_BAD_URL" {
             assert!(message(&body).contains("/help web"), "fixed actionable guidance");
             assert!(
                 !message(&body).contains(bad),
