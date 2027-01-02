@@ -87,7 +87,7 @@ The initial estimator is UTF-8 `bytes.div_ceil(4)`, not a tokenizer. Successful 
 
 ## invariant: Native Ollama pull stays on loopback and never sends num_ctx
 
-`GET /api/ollama/inventory` reuses the `/v1/models` readiness probe plus `GET /api/tags`; `/api/ollama/profile` reads `/api/show` and `/api/ps`. All are CSRF-guarded (admin). `POST /api/ollama/pull` streams NDJSON (SSE on `Accept: text/event-stream`) to a derived loopback origin. The pull is single-flighted, abortable (`POST /api/ollama/pull/cancel` or disconnect), and never sends `num_ctx`. It takes only `name` or `ns/name`; Ollama dials `host` in `host/ns/name`. Startup warmup and the…
+`GET /api/ollama/inventory` reuses the `/v1/models` readiness probe plus `GET /api/tags`; `/api/ollama/profile` reads `/api/show` and `/api/ps`. All are CSRF-guarded (admin). `POST /api/ollama/pull` streams NDJSON (SSE on `Accept: text/event-stream`) to a derived loopback origin. The pull is single-flighted, abortable (`POST /api/ollama/pull/cancel` or disconnect), and never sends `num_ctx`. Once its sign-in loses `manage_models` it stops at the next progress line and withholds progress and result (401…
 
 ## invariant: Session export and transcript search stay on the machine
 
@@ -330,7 +330,7 @@ Browser sessions: The backend writes its compiled-in `/browse` sidecar into `<ho
 
 ## guide: docs/WEB_DECISION_ROUTER.md: Web decision router
 
-Routing design: Loops inherit goal web mode; notes withhold search until outside sources are asked for; sources supply publication dates. Standalone research is separate.
+Routing design: Loops inherit goal web mode; excerpted notes withhold search until outside sources are requested; sources supply publication dates. Standalone research is separate.
 Behavior and limits: `web.search.provider: auto` picks active Tavily, else SerpAPI, else public Google; `tavily`, `serpapi` or `google-public` forces one. Fallback keeps that order (SerpAPI only when keyed); both…
 
 ## guide: docs/Browser-Use.md: Browser use and computer use
@@ -396,7 +396,7 @@ Desktop ownership and recovery: The desktop's control pipe requests backend shut
 
 ## guide: docs/MODELS.md: Select an installed model and check Ollama
 
-Run `ollama list` and check `http://127.0.0.1:11434/v1/models` before starting Ollama. The harness sends no `num_ctx`; for shipped web budgets set `OLLAMA_CONTEXT_LENGTH=32768` before `ollama serve` (Ollama.app: `launchctl setenv OLLAMA_CONTEXT_LENGTH 32768`, then relaunch) or use a derived tag. After a short generate on the exact tag, read `context_length` in `/api/ps`: tag names prove no loaded context. For a smaller window, reduce the web budgets.
+Run `ollama list` and check `http://127.0.0.1:11434/v1/models` before starting Ollama. The harness sends no `num_ctx`; for shipped web budgets set `OLLAMA_CONTEXT_LENGTH=32768` before `ollama serve` (Ollama.app: `launchctl setenv OLLAMA_CONTEXT_LENGTH 32768`, then relaunch) or use a derived tag. After a short generate on the exact tag, read `context_length` in `/api/ps`: tag names prove no loaded context. For a smaller window, reduce web budgets.
 Pin 32768 with a local derived tag: Daily driver (shipped default): `ollama create qwen3.8:27b-mlx-cg -f scripts/qwen3.8-27b-mlx-cg.Modelfile`
 Exact-model diagnostics and optional fallback: The desktop's **Setup and recovery → Check installed chat and planner models** probes `/models`: `installed` (listed exactly or in Ollama's form: `llama3.2` is `llama3.2:latest`; `library/` and…
 

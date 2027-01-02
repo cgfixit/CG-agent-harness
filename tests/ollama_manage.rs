@@ -1446,3 +1446,132 @@ async fn a_successful_pull_is_audited_before_inventory_refresh() {
         .collect();
     assert_eq!(outcomes, [json!(true)]);
 }
+
+/// Creates an administrator and returns its session cookie.
+async fn admin_cookie(s: &TestServer, name: &str) -> String {
+    let password = cgagentharness::common::random_urlsafe(24);
+    s.state
+        .auth
+        .as_ref()
+        .unwrap()
+        .create_user(name, &password, "admin")
+        .unwrap();
+    let r = s
+        .client
+        .post(s.url("/api/auth/login"))
+        .json(&json!({"username": name, "password": password}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+async fn disable(s: &TestServer, admin: &str, name: &str) {
+    let r = s
+        .req(Method::POST, &format!("/api/auth/users/{name}/disabled"))
+        .header("cookie", admin)
+        .json(&json!({"disabled": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{name}");
+}
+
+#[tokio::test]
+async fn a_pull_stops_when_its_admin_loses_the_account_and_reports_nothing_more() {
+    // 30 lines 100 ms apart: the pull is still downloading when the account goes.
+    let endpoint = start_paced_pull(30, 100, true).await;
+    let s = spawn_server(&endpoint, ServerOptions::default().with("auth.enabled", "true")).await;
+    let a = admin_cookie(&s, "admin-a").await;
+    for (name, streaming) in [("admin-b", true), ("admin-c", false)] {
+        let cookie = admin_cookie(&s, name).await;
+        let mut pull = s
+            .req(Method::POST, "/api/ollama/pull")
+            .header("cookie", &cookie)
+            .json(&json!({"model": "tinyllama:latest"}));
+        if streaming {
+            pull = pull.header("Accept", "text/event-stream");
+        }
+        let reply = tokio::spawn(async move {
+            let r = pull.send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        });
+        let started = s.audit_log().matches("ollama_pull_started").count();
+        eventually("the pull to start", || {
+            s.audit_log().matches("ollama_pull_started").count() > started
+        })
+        .await;
+        disable(&s, &a, name).await;
+        let (status, text) = tokio::time::timeout(Duration::from_secs(20), reply)
+            .await
+            .expect("the pull ends")
+            .unwrap();
+        assert!(text.contains("AUTH_REQUIRED"), "{name}: {text}");
+        assert!(
+            !text.contains("\"done\"") && !text.contains("installed"),
+            "{name}: {text}"
+        );
+        assert_eq!(status, if streaming { 200 } else { 401 }, "{name}: {text}");
+    }
+    let audit = s.audit_log();
+    assert_eq!(audit.matches("\"reason\":\"account_revoked\"").count(), 2, "{audit}");
+    assert!(!audit.contains("\"ollama_pull_finished\""), "{audit}");
+}
+
+#[tokio::test]
+async fn a_pull_that_ends_as_its_admin_loses_the_account_is_not_reported() {
+    // The pull succeeds at once; the account goes while the inventory loads.
+    let (refreshing, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let (signal, gate) = (refreshing.clone(), release.clone());
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": shipped_model()}]})) }),
+        )
+        .route("/api/pull", post(|| async { "{\"status\":\"success\"}\n" }))
+        .route(
+            "/api/tags",
+            get(move || async move {
+                signal.notify_one();
+                gate.notified().await;
+                Json(json!({"models": [{"name": "tinyllama:latest", "size": 1}]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap()); // DevSkim: ignore DS137138 because this test-only model has no credentials and binds only to loopback.
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let s = spawn_server(&endpoint, ServerOptions::default().with("auth.enabled", "true")).await;
+    let a = admin_cookie(&s, "admin-a").await;
+    let b = admin_cookie(&s, "admin-b").await;
+    let pull = s
+        .req(Method::POST, "/api/ollama/pull")
+        .header("cookie", &b)
+        .json(&json!({"model": "tinyllama:latest"}));
+    let reply = tokio::spawn(async move {
+        let r = pull.send().await.unwrap();
+        (r.status().as_u16(), r.text().await.unwrap())
+    });
+    tokio::time::timeout(Duration::from_secs(5), refreshing.notified())
+        .await
+        .unwrap();
+    disable(&s, &a, "admin-b").await;
+    release.notify_one();
+    let (status, text) = tokio::time::timeout(Duration::from_secs(10), reply)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, 401, "{text}");
+    assert!(text.contains("AUTH_REQUIRED") && !text.contains("tinyllama"), "{text}");
+    // Installed all the same, and audited as such.
+    assert!(s.audit_log().contains("\"ollama_pull_finished\""));
+}

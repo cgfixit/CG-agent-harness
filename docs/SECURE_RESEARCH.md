@@ -9,11 +9,11 @@ theirs ([installation](INSTALL.md),
 The private `<home>/setup-code` bootstraps `admin`, to be replaced by a
 12+ character password. Bootstrap sessions allow only identity, password
 change, logout. Administrators manage accounts in **USERS**. Session validation
-binds the role and account ID together. Reusing a name never transfers sessions.
+binds role and account ID. Reusing a name never transfers sessions.
 Password
 reset, role change, disablement and deletion revoke sessions and stop the
-account's running chat turn (401 `AUTH_REQUIRED`); a cloud turn rechecks
-account and consent before counting tokens and again before generating. The last
+account's running chat turn and Ollama pull (401 `AUTH_REQUIRED`); a cloud turn rechecks
+account and consent before counting tokens and before generating. The last
 enabled administrator cannot be removed, disabled or demoted.
 
 Roles: `admin`: accounts, credentials, web policy, guarded operations;

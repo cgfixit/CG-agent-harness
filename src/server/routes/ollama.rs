@@ -118,8 +118,11 @@ async fn refresh_inventory(state: &AppState) -> ApiResult<Value> {
     Ok(value)
 }
 
+type StillPermitted = Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub async fn pull(
     State(state): State<Arc<AppState>>,
+    user: Option<axum::Extension<crate::common::auth_store::UserSummary>>,
     headers: HeaderMap,
     ValidJson(req): ValidJson<OllamaPullRequest>,
 ) -> Response {
@@ -127,12 +130,15 @@ pub async fn pull(
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|part| part.trim() == "text/event-stream"));
+    // As a chat turn does: the pull keeps only the authority its sign-in still holds.
+    let live = super::auth::sign_in_permits(&state, user, &headers, crate::common::authz::Capability::ManageModels);
     if !streaming {
-        return pull_inner(state, req, None).await.into_response();
+        return pull_inner(state, req, None, live).await.into_response();
     }
     let (sender, receiver) = tokio::sync::mpsc::channel::<Value>(16);
+    let delivery = live.clone();
     let task = tokio::spawn(async move {
-        let result = pull_inner(state, req, Some(&sender)).await;
+        let result = pull_inner(state, req, Some(&sender), live).await;
         let event = match result {
             Ok(Json(data)) => json!({"type":"done","data":data}),
             Err(error) => {
@@ -141,13 +147,25 @@ pub async fn pull(
         };
         let _ = sender.send(event).await;
     });
-    super::sse_from_channel(receiver, task)
+    // Also checked as events leave the channel, for those queued before a revocation.
+    super::map_sse_from_channel(receiver, task, move |event| {
+        (event["type"] == "error" || delivery()).then_some(event)
+    })
+}
+
+fn pull_withheld() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "AUTH_REQUIRED",
+        "the sign-in or account changed during this pull; its progress and result are withheld",
+    )
 }
 
 async fn pull_inner(
     state: Arc<AppState>,
     req: OllamaPullRequest,
     sender: Option<&tokio::sync::mpsc::Sender<Value>>,
+    live: StillPermitted,
 ) -> ApiResult<Json<Value>> {
     if state.backend.provider != "ollama" {
         return Err(ApiError::new(
@@ -195,7 +213,10 @@ async fn pull_inner(
         &state.backend.api_key,
         cancel.clone(),
         |progress| {
-            if let Some(tx) = &send {
+            // The download stops at the first progress line after the starter lost it.
+            if !live() {
+                cancel.cancel();
+            } else if let Some(tx) = &send {
                 let _ = tx.try_send(json!({"type":"progress","data":progress}));
             }
         },
@@ -211,11 +232,22 @@ async fn pull_inner(
             let inventory = refresh_inventory(&state)
                 .await
                 .unwrap_or_else(|_| json!({"configured_state":"installed"}));
+            // After the last wait: the account can go while the pull ends or
+            // the inventory loads. Installed, then, but not reported.
+            if !live() {
+                return Err(pull_withheld());
+            }
             Ok(Json(json!({
                 "model": req.model,
                 "state": "installed",
                 "inventory": inventory,
             })))
+        }
+        Err(err) if err.message.contains("aborted") && !live() => {
+            state
+                .audit
+                .log(json!({"event":"ollama_pull_aborted","model":req.model,"reason":"account_revoked"}));
+            Err(pull_withheld())
         }
         Err(err) if err.message.contains("aborted") => {
             state

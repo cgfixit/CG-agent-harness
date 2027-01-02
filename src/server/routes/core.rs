@@ -971,19 +971,10 @@ pub async fn chat(
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|part| part.trim() == "text/event-stream"));
-    // Keep only a digest for the lifetime of the turn. A single logout or
-    // idle expiry does not change the account-wide revocation counter.
-    let live: DeliveryCheck = {
-        let auth = state.auth.clone();
-        let owner = super::auth::context_owner(user.clone());
-        let key = super::auth::session_cookie(&headers).map(|t| crate::common::authn::hash_token(&t));
-        Arc::new(move || {
-            auth.as_ref().is_none_or(|mgr| {
-                key.as_ref()
-                    .is_some_and(|key| mgr.session_permits(key, &owner, crate::common::authz::Capability::Chat))
-            })
-        })
-    };
+    // Per sign-in: a single logout or idle expiry does not change the
+    // account-wide revocation counter.
+    let live: DeliveryCheck =
+        super::auth::sign_in_permits(&state, user.clone(), &headers, crate::common::authz::Capability::Chat);
     if !streaming {
         return chat_inner(state, peer, user, req, None, ChatTurn::Http(live))
             .await

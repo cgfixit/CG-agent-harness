@@ -735,6 +735,12 @@ pub(crate) fn omitted_section(count: usize, source: SourceKind) -> Option<String
     })
 }
 
+/// Whether `text` holds a note that was read: only [`blob_section`]'s header
+/// puts these fields together, so an omission line alone reads nothing.
+pub(crate) fn holds_read_note(text: &str) -> bool {
+    text.contains("source=notes_corpus, injection_phrases=")
+}
+
 /// Callers pass a nonzero `remaining`; files past the budget go to [`omitted_section`].
 pub(crate) fn blob_section(
     item: &VerifiedAttachment,
