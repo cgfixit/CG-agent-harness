@@ -60,11 +60,11 @@ excludes setup codes and passwords.
 
 The app and `*-macos.sh` scripts are macOS-only. Building the server needs
 `pkg-config` and libdbus headers (`libdbus-1-dev` on Debian/Ubuntu). Coding
-checks need `bubblewrap`; without it they refuse unless
+checks need `bubblewrap`, else they refuse unless
 `agentic.sandbox.allow_linux_netns_fallback` is literal `true` (network
 isolation only). [Managed keys](#supported-managed-keys)
-need Secret Service with `DBUS_SESSION_BUS_ADDRESS`, else saving fails
-closed.
+need Secret Service with `DBUS_SESSION_BUS_ADDRESS`, else saves fail
+closed and startup warns.
 [Strict MCP containment](MCP.md#lifecycle-choices) adds systemd and cgroup v2.
 
 ## 5. Build or install
@@ -151,7 +151,7 @@ A non-bootstrap administrator may use **Reload limits**, CSRF-guarded
 (API rate, loop and selected web budgets). Success reports `changed` and
 `limits.revision`; new work takes the new snapshot, while in-flight work,
 rate-limit hits, claims and capacity carry over. A tighter ceiling
-can return 429 at once; SIGHUP works when the route is rate-limited. Audit
+can return 429 immediately; SIGHUP works when the route is rate-limited. Audit
 records `config_reloaded` or `config_reload_refused` without raw YAML; the
 route never saves edits. `/api/status` shows active loop limits.
 
@@ -175,7 +175,7 @@ zero warns as unbounded; a missing cap uses its shipped value.
 Use **API Keys** or `/api set <KEY> <value>` privately; clear with
 `/api clear <KEY>`. Keys default to macOS Keychain or Linux Secret Service.
 Updates verify by read-back. Failure restores prior values or removes new
-entries. Failed cleanup warns that keys may remain. **Unknown** means
+entries. Failed cleanup warns keys may remain. **Unknown** means
 unreadable. Failed imports stay withheld in `.env`. Verified saves and
 clears remove matching legacy lines. Literal
 `security.allow_plaintext_key_file: true` enables private plaintext

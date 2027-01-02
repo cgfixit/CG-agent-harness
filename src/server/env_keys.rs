@@ -388,6 +388,8 @@ pub fn without_inherited(saved: BTreeMap<String, String>, inherited: &BTreeSet<S
         .collect()
 }
 
+const STARTUP_STORE_UNAVAILABLE: &str = "OS credential store is unavailable, so provider keys saved there were not loaded. On Linux, start a Secret Service provider in a session that sets DBUS_SESSION_BUS_ADDRESS. On macOS, unlock Keychain. Then restart.";
+
 /// Plaintext opt-in reads the file, does not touch `store`, and always returns
 /// [`PLAINTEXT_STARTUP_WARNING`](crate::common::credential_store::PLAINTEXT_STARTUP_WARNING).
 /// Otherwise migrate, then read the store.
@@ -437,7 +439,10 @@ pub fn load_startup(
                     )),
                 },
                 Ok(None) => {}
-                Err(StoreError::Unavailable) => break,
+                Err(StoreError::Unavailable) => {
+                    warnings.push(STARTUP_STORE_UNAVAILABLE.to_string());
+                    break;
+                }
                 Err(_) => warnings.push(format!(
                     "{} could not be read from the OS credential store and was not loaded.",
                     spec.name
@@ -750,6 +755,15 @@ mod tests {
         fn delete(&self, _: &str) -> std::result::Result<(), StoreError> {
             panic!("unavailable snapshot must prevent mutation")
         }
+    }
+
+    #[test]
+    fn startup_warns_when_the_store_is_unavailable_and_no_line_needs_migrating() {
+        let dir = tempfile::tempdir().unwrap();
+        let loaded = load_startup(&dir.path().join(".env"), false, &DownStore).unwrap();
+        assert!(loaded.values.is_empty());
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(loaded.warnings[0].contains("unavailable"));
     }
 
     #[test]
